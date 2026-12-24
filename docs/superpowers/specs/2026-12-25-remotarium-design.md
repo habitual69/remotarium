@@ -49,7 +49,7 @@ Cargo workspace at `D:\PROJECTS\remotarium`:
 3. **No orphans.** On Windows, put the daemon in a Job Object with kill-on-close. On Linux use parent-death signalling; on macOS clean up stale daemons at launch.
 4. **Every long operation is an async job.** Send `_async: true` and our own `_group`. Poll `job/status` and `core/stats` (about 2 Hz while active, stopped when idle). Raise `--rc-job-expire-duration` from its 1-minute default so results aren't lost.
 5. **Job state is explicit:** `Queued → Starting → Running → Succeeded | Failed | Cancelled | Interrupted`. `executeId` changes when rclone restarts, so any unfinished job from an earlier one becomes `Interrupted`, with a Retry button.
-6. **Per-job options** use `_config` and `_filter`; global settings are never changed to run one job.
+6. **Per-job options** use `_config` and `_filter`; global settings are never changed to run one job. rclone silently ignores a per-job `BwLimit`, so per-job limits are per file (`BwLimitFile`) and the total limit is app-wide (`core/bwlimit`).
 7. **Command runner uses a direct child process**, not `core/command`. This gives reliable cancel, stdin and live output, with the same environment as the daemon. Arguments are always a list, never a shell string.
 8. **Destructive actions go through one gate** (`rt-core::safety`), so a screen can't skip it.
 9. **Secrets** (config password, proxy password) live in the OS credential store. A redactor covers logs, history and "copy command".
@@ -109,7 +109,7 @@ RcloneBrowser parity: tabs per pane, drag and drop, saved tasks, dry run, export
 
 ## Data safety
 
-- **Sync and bisync:** a dry run is offered first and required the first time a task runs. Show counts and names of files to be deleted.
+- **Sync and bisync:** a dry run is offered first and required the first time a task runs. Show counts and names of files to be deleted. Previews run through the CLI with JSON logs, because the API keeps only the last 100 entries.
 - **Purge / delete folder:** confirmation names the full path and shows item count and size when available.
 - **Whole-remote roots:** purge or sync onto a root needs the remote's name typed in.
 - **Scheduled sync:** a default `MaxDelete` limit. If hit, the task fails and notifies.
