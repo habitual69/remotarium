@@ -2,8 +2,12 @@
 pub mod cli;
 pub mod daemon;
 pub mod files;
+pub mod installer;
 pub mod jobs;
 pub mod location;
+pub mod paths;
+pub mod preview;
+pub mod remotes;
 pub mod safety;
 pub mod store;
 

@@ -108,6 +108,9 @@ pub struct Provider {
     pub options: Vec<ProviderOption>,
     #[serde(default)]
     pub hide: bool,
+    /// Used in environment variable names, e.g. `RCLONE_{PREFIX}_{OPTION}`.
+    #[serde(default)]
+    pub prefix: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
