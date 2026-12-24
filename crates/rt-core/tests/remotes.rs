@@ -197,12 +197,16 @@ async fn an_edited_remote_uses_its_new_settings_at_once() {
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let config = format!("[x]\ntype = alias\nremote = {}\n", path("one"));
+    let config = format!("[mine]\ntype = alias\nremote = {}\n", path("one"));
     std::fs::write(s.env.rclone.config.as_ref().unwrap(), config).unwrap();
     let client = s._daemon.client();
-    assert_eq!(client.list("x:", "").await.unwrap()[0].name, "a.txt");
+    assert_eq!(client.list("mine:", "").await.unwrap()[0].name, "a.txt");
     let v = values(&[("remote", &path("two"))]);
-    let (_, step) = s.remotes.edit("x", s.provider("alias"), &v).await.unwrap();
+    let (_, step) = s
+        .remotes
+        .edit("mine", s.provider("alias"), &v)
+        .await
+        .unwrap();
     assert_eq!(step, Step::Done);
-    assert_eq!(client.list("x:", "").await.unwrap()[0].name, "b.txt");
+    assert_eq!(client.list("mine:", "").await.unwrap()[0].name, "b.txt");
 }

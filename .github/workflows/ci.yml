@@ -10,11 +10,27 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        # The oldest version we support, and the newest.
+        rclone: [v1.72.0, current]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Get rclone
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Windows) os=windows ;; macOS) os=osx ;; *) os=linux ;; esac
+          case "$RUNNER_ARCH" in ARM64) arch=arm64 ;; *) arch=amd64 ;; esac
+          v=${{ matrix.rclone }}
+          if [ "$v" = current ]; then v=$(curl -sSf https://downloads.rclone.org/version.txt | cut -d' ' -f2); fi
+          name="rclone-$v-$os-$arch"
+          curl -sSfO "https://downloads.rclone.org/$v/$name.zip"
+          7z x -y "$name.zip" > /dev/null || unzip -q "$name.zip"
+          exe=rclone; if [ "$os" = windows ]; then exe=rclone.exe; fi
+          chmod +x "$name/$exe"
+          dir=$PWD; if [ "$os" = windows ]; then dir=$(cygpath -m "$PWD"); fi
+          echo "RCLONE_BIN=$dir/$name/$exe" >> "$GITHUB_ENV"
       # Snapshots need a GPU or software renderer and are recorded on Windows.
       - if: runner.os == 'Windows'
         run: cargo test --workspace
