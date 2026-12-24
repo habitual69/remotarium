@@ -55,6 +55,24 @@ pub struct JobSpec {
     pub dry_run: bool,
 }
 
+impl JobSpec {
+    /// Whether a copy or move makes sense at all.
+    pub fn check(&self) -> Result<(), SubmitError> {
+        if self.items.is_empty() {
+            return Err(SubmitError::Empty);
+        }
+        if self.from.contains(&self.to) && self.to.contains(&self.from) {
+            return Err(SubmitError::SamePlace);
+        }
+        for i in self.items.iter().filter(|i| i.is_dir) {
+            if self.from.join(&i.name).contains(&self.to) {
+                return Err(SubmitError::IntoItself(i.name.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
     Queued,
@@ -111,6 +129,8 @@ struct State {
 }
 
 struct Inner {
+    /// Lets callers outside the runtime, such as the interface, start jobs.
+    runtime: tokio::runtime::Handle,
     client: Client,
     daemon: watch::Receiver<DaemonState>,
     store: Arc<Store>,
@@ -135,6 +155,7 @@ impl JobManager {
             store.save_job(job)?;
         }
         let inner = Inner {
+            runtime: tokio::runtime::Handle::current(),
             client,
             daemon,
             store,
@@ -286,7 +307,7 @@ impl JobManager {
             let (tx, rx) = watch::channel(false);
             s.stops.insert(id, tx);
             let this = self.clone();
-            tokio::spawn(async move {
+            self.0.runtime.spawn(async move {
                 let end = this.run(id, &spec, rx).await;
                 this.state().stops.remove(&id);
                 this.update(id, |j| {
@@ -469,18 +490,7 @@ fn check(spec: &JobSpec, approved: Option<&Approved>) -> Result<(), SubmitError>
             _ => Err(SubmitError::NotApproved),
         };
     }
-    if spec.items.is_empty() {
-        return Err(SubmitError::Empty);
-    }
-    if spec.from.contains(&spec.to) && spec.to.contains(&spec.from) {
-        return Err(SubmitError::SamePlace);
-    }
-    for i in spec.items.iter().filter(|i| i.is_dir) {
-        if spec.from.join(&i.name).contains(&spec.to) {
-            return Err(SubmitError::IntoItself(i.name.clone()));
-        }
-    }
-    Ok(())
+    spec.check()
 }
 
 fn inputs(spec: &JobSpec) -> Vec<Map<String, Value>> {

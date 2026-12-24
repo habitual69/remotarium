@@ -1,0 +1,301 @@
+//! Whole tasks, done by clicking and typing, against the real rclone.
+mod common;
+use common::{Real, Ui, until};
+use eframe::egui::{Key, Modifiers};
+use egui_kittest::kittest::Queryable;
+use remotarium_app::{
+    pane::{Listing, Side},
+    state::Screen,
+};
+use rt_core::location::Location;
+
+/// The app with `left` and `right` of the test folder open.
+fn open(env: &Real) -> Ui {
+    for side in ["left", "right"] {
+        std::fs::create_dir_all(env.path(side)).unwrap();
+    }
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    for (side, name) in [(Side::Left, "left"), (Side::Right, "right")] {
+        let at = Location::local(&env.path(name));
+        h.state_mut().state.open(side, Some(at));
+    }
+    settle(&mut h);
+    h
+}
+fn settle(h: &mut Ui) {
+    until(h, "folders", |h| {
+        let s = &h.state().state;
+        [Side::Left, Side::Right]
+            .iter()
+            .all(|&p| s.pane(p).tab().listing != Listing::Loading)
+    });
+}
+fn names(h: &Ui, side: Side) -> Vec<String> {
+    let t = h.state().state.pane(side).tab();
+    t.shown
+        .iter()
+        .map(|&i| t.rows[i].entry.name.clone())
+        .collect()
+}
+fn sees(h: &Ui, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+/// Dialog buttons come last, after those behind it.
+fn press(h: &mut Ui, label: &str) {
+    h.get_all_by_label(label).last().unwrap().click();
+    h.run_steps(3);
+}
+
+#[test]
+fn f5_copies_to_other_pane() {
+    let env = Real::new("");
+    env.file("left/Trip é/a #1.txt", "hello");
+    let mut h = open(&env);
+    h.get_by_label("Trip é").click();
+    h.step();
+    h.key_press(Key::F5);
+    until(&mut h, "the copy to appear", |h| {
+        names(h, Side::Right) == ["Trip é"]
+    });
+    assert!(env.path("right/Trip é/a #1.txt").exists() && env.path("left/Trip é").exists());
+
+    // Tab switches panes, Enter opens, Backspace goes back up.
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.state().state.active, Side::Right);
+    h.key_press(Key::ArrowDown);
+    h.key_press(Key::Enter);
+    until(&mut h, "the folder", |h| {
+        names(h, Side::Right) == ["a #1.txt"]
+    });
+    h.key_press(Key::Backspace);
+    until(&mut h, "the parent", |h| {
+        names(h, Side::Right) == ["Trip é"]
+    });
+}
+
+#[test]
+fn replacing_a_file_asks_first() {
+    let env = Real::new("");
+    env.file("left/f.txt", "new text");
+    env.file("right/f.txt", "old");
+    let mut h = open(&env);
+    h.get_all_by_label("f.txt").next().unwrap().click();
+    h.step();
+    h.key_press(Key::F5);
+    until(&mut h, "the question", |h| {
+        sees(h, "1 file already there with different contents")
+    });
+    assert_eq!(
+        std::fs::read_to_string(env.path("right/f.txt")).unwrap(),
+        "old"
+    );
+    h.get_by_label("Keep them and skip these files").click();
+    h.step();
+    press(&mut h, "Copy");
+    until(&mut h, "the job", |h| {
+        let core = h.state().state.core().unwrap();
+        core.jobs
+            .jobs()
+            .first()
+            .is_some_and(|j| j.state.is_finished())
+    });
+    assert_eq!(
+        std::fs::read_to_string(env.path("right/f.txt")).unwrap(),
+        "old"
+    );
+}
+
+#[test]
+fn dragging_to_the_other_pane_copies() {
+    let env = Real::new("");
+    env.file("left/f.txt", "x");
+    let mut h = open(&env);
+    let from = h.get_by_label("f.txt").rect().center();
+    h.drag_at(from);
+    h.step();
+    for i in 1..=10 {
+        h.hover_at(from + eframe::egui::vec2(60.0 * i as f32, 20.0));
+        h.step();
+    }
+    assert!(sees(&h, "f.txt"));
+    h.drop_at(from + eframe::egui::vec2(600.0, 200.0));
+    until(&mut h, "the copy", |h| names(h, Side::Right) == ["f.txt"]);
+    assert!(env.path("left/f.txt").exists());
+}
+
+#[test]
+fn list_error_shows_message_and_retry() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    let missing = Location::local(&env.path("later"));
+    h.state_mut().state.open(Side::Left, Some(missing));
+    until(&mut h, "the message", |h| {
+        sees(h, "This folder could not be opened")
+    });
+    assert!(sees(&h, "It is no longer there."));
+    env.file("later/x.txt", "");
+    press(&mut h, "Try again");
+    until(&mut h, "the folder", |h| names(h, Side::Left) == ["x.txt"]);
+}
+
+#[test]
+fn folders_are_created_renamed_and_deleted() {
+    let env = Real::new("");
+    env.file("left/taken.txt", "keep");
+    let mut h = open(&env);
+    let name_box = |h: &Ui| {
+        h.query_all_by_role(eframe::egui::accesskit::Role::TextInput)
+            .last()
+            .is_some()
+    };
+
+    h.key_press(Key::F7);
+    until(&mut h, "the box", |h| name_box(h));
+    h.event(eframe::egui::Event::Text("Trip".into()));
+    h.step();
+    h.key_press(Key::Enter);
+    until(&mut h, "the folder", |h| {
+        names(h, Side::Left) == ["Trip", "taken.txt"]
+    });
+
+    // It is selected already, so it can be renamed at once.
+    h.key_press(Key::F2);
+    until(&mut h, "the box", |h| name_box(h));
+    h.event(eframe::egui::Event::Text("taken.txt".into()));
+    h.step();
+    h.key_press(Key::Enter);
+    until(&mut h, "the refusal", |h| sees(h, "already exists here"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.event(eframe::egui::Event::Text("Goa".into()));
+    h.step();
+    press(&mut h, "Rename");
+    until(&mut h, "the new name", |h| {
+        names(h, Side::Left) == ["Goa", "taken.txt"]
+    });
+
+    h.key_press(Key::Delete);
+    until(&mut h, "the count", |h| sees(h, "0 files, 0 B"));
+    assert!(env.path("left/Goa").exists());
+    press(&mut h, "Delete");
+    until(&mut h, "it to go", |h| {
+        names(h, Side::Left) == ["taken.txt"]
+    });
+    assert!(!env.path("left/Goa").exists());
+}
+
+#[test]
+fn sync_shows_deletions_before_doing_them() {
+    let env = Real::new("");
+    env.file("left/new.txt", "x");
+    env.file("right/only here.txt", "x");
+    let mut h = open(&env);
+    h.state_mut().state.sync(Side::Left);
+    until(&mut h, "the preview", |h| sees(h, "Delete 1 item:"));
+    assert!(env.path("right/only here.txt").exists());
+    press(&mut h, "Sync");
+    until(&mut h, "the sync", |h| names(h, Side::Right) == ["new.txt"]);
+}
+
+#[test]
+fn a_remote_is_added_and_opened() {
+    let env = Real::new("");
+    env.file("cloud/hi.txt", "x");
+    let mut h = open(&env);
+    h.state_mut().state.screen = Screen::Remotes;
+    h.run_steps(3);
+    press(&mut h, "Add a remote");
+    until(&mut h, "providers", |h| {
+        h.query_by_label("Alias for an existing remote").is_some()
+    });
+    h.get_by_label("Alias for an existing remote").click();
+    h.run_steps(3);
+
+    // Leaving out a required value says so and changes nothing.
+    press(&mut h, "Add remote");
+    assert!(sees(&h, "Enter the remote"));
+    h.get_by_label("Remote").focus();
+    h.step();
+    let path = env.path("cloud").to_string_lossy().replace('\\', "/");
+    h.event(eframe::egui::Event::Text(path));
+    h.step();
+    press(&mut h, "Add remote");
+    until(&mut h, "its files", |h| {
+        h.state().state.screen == Screen::Files && names(h, Side::Left) == ["hi.txt"]
+    });
+    assert!(env.config().contains("[alias]"));
+}
+
+#[test]
+fn abandoning_sign_in_leaves_no_remote() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    h.state_mut().state.screen = Screen::Remotes;
+    h.run_steps(3);
+    press(&mut h, "Add a remote");
+    until(&mut h, "providers", |h| {
+        h.query_by_label("Dropbox").is_some()
+    });
+    h.get_by_label("Dropbox").click();
+    h.run_steps(3);
+    press(&mut h, "Continue to sign in");
+    until(&mut h, "the page", |h| sees(h, "Open the page again"));
+    assert!(env.config().contains("[dropbox]"));
+    press(&mut h, "Cancel");
+    until(&mut h, "the clean-up", |_| {
+        !env.config().contains("[dropbox]")
+    });
+}
+
+#[test]
+fn an_encrypted_config_is_unlocked() {
+    let env = Real::new("[al]\ntype = alias\nremote = /\n");
+    let rclone = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
+    let echo = if cfg!(windows) {
+        "cmd /c echo right"
+    } else {
+        "echo right"
+    };
+    let done = std::process::Command::new(rclone)
+        .args(["config", "encryption", "set", "--config"])
+        .arg(env.path("rclone.conf"))
+        .env("RCLONE_PASSWORD_COMMAND", echo)
+        .output()
+        .unwrap();
+    assert!(done.status.success());
+
+    let mut h = env.app();
+    until(&mut h, "the question", |h| {
+        sees(h, "Unlock your rclone settings")
+    });
+    for word in ["wrong", "right"] {
+        h.event(eframe::egui::Event::Text(word.into()));
+        h.step();
+        h.key_press(Key::Enter);
+        if word == "wrong" {
+            until(&mut h, "the refusal", |h| {
+                sees(h, "That password is not right")
+            });
+        }
+    }
+    until(&mut h, "the remote", |h| {
+        h.state()
+            .state
+            .places
+            .remotes
+            .iter()
+            .any(|r| r.name == "al")
+    });
+}
+
+#[test]
+fn closing_the_app_leaves_no_rclone_running() {
+    let env = Real::new("");
+    let h = open(&env);
+    let daemon = h.state().state.core().unwrap().daemon.clone().unwrap();
+    assert!(daemon.pid().is_some());
+    drop(h);
+    assert_eq!(daemon.pid(), None);
+}

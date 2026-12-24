@@ -1,37 +1,34 @@
 //! Window frame: sidebar navigation and the transfer bar.
-use crate::theme::{RADIUS, Tokens, regular, semibold};
+use crate::{
+    dialogs::fold,
+    state::{Screen, State, job_title},
+    theme::{RADIUS, Tokens, regular, semibold},
+    widgets::job_row,
+};
 use eframe::egui::{
     self, Align2, Button, Color32, CornerRadius, Frame, Label, Margin, Panel, ProgressBar, Rect,
     RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
+use rt_core::daemon::DaemonState;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    Remotes,
-    Files,
-    Transfers,
-    Mounts,
-    Sync,
-    Serve,
-    Tasks,
-    Tools,
-    Settings,
-}
-
-const NAV: [(Screen, &str, &str, &str); 8] = [
-    (Screen::Files, icon::FOLDERS, "Files", ""),
-    (Screen::Remotes, icon::CLOUD, "Remotes", "5"),
-    (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers", "2"),
-    (Screen::Mounts, icon::HARD_DRIVES, "Mounts", "1"),
-    (Screen::Sync, icon::ARROWS_CLOCKWISE, "Sync", ""),
-    (Screen::Serve, icon::BROADCAST, "Serve", ""),
-    (Screen::Tasks, icon::CALENDAR_CHECK, "Tasks", ""),
-    (Screen::Tools, icon::WRENCH, "Tools", ""),
+const NAV: [(Screen, &str, &str); 3] = [
+    (Screen::Files, icon::FOLDERS, "Files"),
+    (Screen::Remotes, icon::CLOUD, "Remotes"),
+    (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
 ];
 
-pub fn sidebar(ui: &mut Ui, current: &mut Screen) {
+pub fn sidebar(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
+    let status = match s.daemon_state() {
+        Some(DaemonState::Ready { version }) => {
+            format!("rclone {}", version.trim_start_matches('v'))
+        }
+        Some(DaemonState::Restarting { .. }) => "Restarting rclone…".into(),
+        Some(DaemonState::Failed(_)) => "rclone stopped".into(),
+        _ => "Starting rclone…".into(),
+    };
+    let active = s.active_jobs();
     Panel::left("sidebar")
         .exact_size(184.0)
         .resizable(false)
@@ -47,20 +44,33 @@ pub fn sidebar(ui: &mut Ui, current: &mut Screen) {
                 ui.label(RichText::new("Remotarium").font(semibold(16.0)));
             });
             ui.add_space(14.0);
-            for (screen, glyph, label, count) in NAV {
-                nav_item(ui, current, screen, glyph, label, count);
+            for (screen, glyph, label) in NAV {
+                let count = match screen {
+                    Screen::Remotes => s.places.remotes.len(),
+                    Screen::Transfers => active,
+                    _ => 0,
+                };
+                let count = if count == 0 {
+                    String::new()
+                } else {
+                    count.to_string()
+                };
+                nav_item(ui, &mut s.screen, screen, glyph, label, &count);
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("rclone 1.74.3")
-                            .font(regular(12.0))
-                            .color(t.muted),
-                    );
+                    ui.label(RichText::new(status).font(regular(12.0)).color(t.muted));
                 });
                 ui.add_space(4.0);
-                nav_item(ui, current, Screen::Settings, icon::GEAR, "Settings", "");
+                nav_item(
+                    ui,
+                    &mut s.screen,
+                    Screen::Settings,
+                    icon::GEAR,
+                    "Settings",
+                    "",
+                );
             });
         });
 }
@@ -112,7 +122,15 @@ fn nav_item(ui: &mut Ui, current: &mut Screen, screen: Screen, glyph: &str, labe
     }
 }
 
-pub fn transfer_bar(ui: &mut Ui) {
+/// The running transfer, on every screen but Transfers. Hidden when there is none.
+pub fn transfer_bar(ui: &mut Ui, s: &mut State) {
+    let Some(jobs) = s.core().map(|c| c.jobs.clone()) else {
+        return;
+    };
+    let all = jobs.jobs();
+    let mut open = all.iter().rev().filter(|j| !j.state.is_finished());
+    let Some(job) = open.next() else { return };
+    let waiting = open.count();
     let t = Tokens::of(ui);
     Panel::bottom("transfer_bar")
         .exact_size(52.0)
@@ -124,22 +142,72 @@ pub fn transfer_bar(ui: &mut Ui) {
         )
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                icon_button(ui, icon::X, "Stop this transfer");
-                icon_button(
-                    ui,
-                    icon::PAUSE,
-                    "Pause the queue. The current transfer continues.",
-                );
-                ui.label(RichText::new("1 waiting").color(t.muted));
-                ui.label("2 min left");
-                ui.label("12.4 MB/s");
+                if icon_button(ui, icon::X, "Stop this transfer").clicked() {
+                    jobs.stop(job.id);
+                }
+                let paused = jobs.is_paused();
+                let (glyph, tip) = if paused {
+                    (icon::PLAY, "Resume the queue")
+                } else {
+                    (
+                        icon::PAUSE,
+                        "Pause the queue. The current transfer continues.",
+                    )
+                };
+                if icon_button(ui, glyph, tip).clicked() {
+                    jobs.set_paused(!paused);
+                }
+                if waiting > 0 {
+                    ui.label(RichText::new(format!("{waiting} more")).color(t.muted));
+                }
+                for text in job_row::rate(job) {
+                    ui.label(text);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(RichText::new(icon::ARROW_RIGHT).size(18.0).color(t.accent));
-                    ui.add(Label::new("Copying Goa trip to D:\\Backup").truncate());
-                    progress(ui, 0.68, 200.0);
-                    ui.label(RichText::new("68%").font(semibold(14.0)));
+                    let done = job_row::fraction(job);
+                    let title = format!("{} to {}", job_title(&job.spec), job.spec.to.display());
+                    let room = (ui.available_width() - 270.0).max(80.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(Label::new(title).truncate());
+                    });
+                    progress(ui, done, 180.0);
+                    ui.label(RichText::new(job_row::percent(done)).font(semibold(14.0)));
                 });
             });
+        });
+}
+
+/// Says that rclone is down, with a way out.
+pub fn trouble(ui: &mut Ui, s: &mut State) {
+    let t = Tokens::of(ui);
+    let (text, details) = match s.daemon_state() {
+        Some(DaemonState::Restarting { .. }) => ("rclone stopped. Restarting it…", None),
+        Some(DaemonState::Failed(e)) => (
+            "rclone keeps stopping, so nothing can be read or copied.",
+            Some(e),
+        ),
+        _ => return,
+    };
+    Panel::top("trouble")
+        .resizable(false)
+        .frame(
+            Frame::new()
+                .fill(t.panel)
+                .inner_margin(Margin::symmetric(16, 8)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::WARNING).size(18.0).color(t.warn));
+                ui.label(text);
+                if details.is_some() && ui.button("Start again").clicked() {
+                    s.locate();
+                }
+            });
+            if let Some(d) = details {
+                fold(ui, &d);
+            }
         });
 }
 
@@ -170,9 +238,19 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
 
 pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     let t = Tokens::of(ui);
+    filled(ui, text, t.accent, t.on_accent)
+}
+
+/// For actions that delete.
+pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let t = Tokens::of(ui);
+    filled(ui, text, t.danger, t.bg)
+}
+
+fn filled(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> egui::Response {
     ui.add(
-        Button::new(RichText::new(text).font(semibold(14.0)).color(t.on_accent))
-            .fill(t.accent)
+        Button::new(RichText::new(text).font(semibold(14.0)).color(color))
+            .fill(fill)
             .stroke(Stroke::NONE),
     )
 }

@@ -1,27 +1,336 @@
-use eframe::egui::Theme;
-use egui_kittest::{Harness, SnapshotResults};
-use remotarium_app::{App, screens::shell::Screen};
+//! Pictures of every screen, in both themes. Update with `UPDATE_SNAPSHOTS=1`.
+mod common;
+use common::{Fake, Ui, fake, harness, ready, until};
+use eframe::egui::{Key, Modifiers, Theme};
+use egui_kittest::{SnapshotResults, kittest::Queryable};
+use remotarium_app::{
+    App,
+    pane::{Listing, Side},
+    state::{Phase, Screen},
+};
+use rt_core::{
+    daemon::DaemonState,
+    files::Failure,
+    jobs::{Existing, Job, JobKind, JobSpec, JobState},
+    location::Location,
+    rc::types::Stats,
+    safety::Item,
+};
+
+fn job(
+    id: i64,
+    state: JobState,
+    name: &str,
+    error: Option<&str>,
+    failures: &[(&str, &str)],
+) -> Job {
+    let to = Location {
+        fs: "D:/".into(),
+        path: "Backup".into(),
+    };
+    Job {
+        id,
+        state,
+        spec: JobSpec {
+            kind: JobKind::Copy,
+            from: Location::remote("gdrive").join("Photos"),
+            items: vec![Item {
+                name: name.into(),
+                is_dir: true,
+                size: -1,
+            }],
+            to,
+            existing: Existing::Overwrite,
+            per_file_limit: (id == 5).then(|| "5M".into()),
+            dry_run: false,
+        },
+        stats: Stats {
+            transfers: 31,
+            bytes: 3_865_470_566,
+            ..Default::default()
+        },
+        failures: failures
+            .iter()
+            .map(|(n, e)| Failure {
+                name: n.to_string(),
+                error: e.to_string(),
+            })
+            .collect(),
+        error: error.map(Into::into),
+        finished_at: None,
+    }
+}
+
+fn history() -> Vec<Job> {
+    vec![
+        job(1, JobState::Succeeded, "Music", None, &[]),
+        job(
+            2,
+            JobState::Failed,
+            "Documents",
+            Some("googleapi: Error 403: storageQuotaExceeded"),
+            &[("a.pdf", "quota"), ("b.pdf", "quota")],
+        ),
+        job(3, JobState::Cancelled, "Films", None, &[]),
+        job(
+            4,
+            JobState::Interrupted,
+            "Recordings",
+            Some("rclone stopped before this finished."),
+            &[],
+        ),
+        job(
+            5,
+            JobState::Failed,
+            "Scans",
+            Some("something odd happened"),
+            &[],
+        ),
+    ]
+}
+
+fn app(theme: Theme) -> Ui {
+    let mut h = fake(
+        theme,
+        Fake {
+            remotes: true,
+            huge: false,
+        },
+        ready(),
+        history(),
+    );
+    until(&mut h, "both panes", |h| {
+        let s = &h.state().state;
+        [Side::Left, Side::Right].iter().all(|&p| {
+            let t = s.pane(p).tab();
+            t.listing == Listing::Ready && t.about.is_some()
+        })
+    });
+    // `gdrive` has the interesting files.
+    h.state_mut()
+        .state
+        .open(Side::Left, Some(Location::remote("gdrive")));
+    until(&mut h, "gdrive", |h| h.query_by_label("Goa trip").is_some());
+    h
+}
+
+fn pick(h: &mut Ui) {
+    h.get_by_label("Goa trip").click();
+    h.step();
+    h.get_all_by_label("cover.jpg")
+        .next()
+        .unwrap()
+        .click_modifiers(Modifiers::COMMAND);
+    h.run_steps(3);
+}
 
 #[test]
-fn main_screens_match_their_snapshots() {
+fn screens_match_their_pictures() {
     let mut results = SnapshotResults::new();
     for (theme, mode) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
-        for (screen, name) in [
-            (Screen::Files, "files"),
-            (Screen::Remotes, "add_remote"),
-            (Screen::Transfers, "transfers"),
-        ] {
-            let mut harness = Harness::builder()
-                .with_size([1280.0, 800.0])
-                .with_theme(theme)
-                .allow_missing_glyphs()
-                .build_eframe(|cc| {
-                    let mut app = App::new(&cc.egui_ctx);
-                    app.screen = screen;
-                    app
-                });
-            harness.run_steps(4);
-            results.add(harness.try_snapshot(format!("{name}_{mode}")));
-        }
+        let mut h = app(theme);
+        let mut shot = |h: &mut Ui, name: &str| {
+            h.remove_cursor();
+            h.run_steps(4);
+            results.add(h.try_snapshot(format!("{name}_{mode}")));
+        };
+        pick(&mut h);
+        shot(&mut h, "files");
+
+        h.key_press(Key::Delete);
+        until(&mut h, "sizes", |h| {
+            h.query_by_label("93 files, 4.7 GB").is_some()
+        });
+        shot(&mut h, "delete");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+
+        h.key_press(Key::F6);
+        until(&mut h, "conflicts", |h| {
+            h.query_by_label("Replace them").is_some()
+        });
+        shot(&mut h, "conflicts");
+        h.get_all_by_label("Move").last().unwrap().click();
+        until(&mut h, "progress", |h| h.query_by_label("68%").is_some());
+        shot(&mut h, "files_copying");
+
+        h.state_mut().state.screen = Screen::Transfers;
+        h.state_mut().state.expanded_job = Some(2);
+        h.state_mut().state.notice = None;
+        shot(&mut h, "transfers");
+
+        h.state_mut().state.screen = Screen::Remotes;
+        shot(&mut h, "remotes");
+        h.get_by_label("Add a remote").click();
+        until(&mut h, "providers", |h| {
+            h.query_by_label("Google Drive").is_some()
+        });
+        h.get_by_label("Google Drive").click();
+        until(&mut h, "form", |h| {
+            h.query_by_label("Client ID (optional)").is_some()
+        });
+        shot(&mut h, "add_remote");
+
+        h.state_mut().state.screen = Screen::Settings;
+        shot(&mut h, "settings");
+
+        let mut h = fake(
+            theme,
+            Fake {
+                remotes: false,
+                huge: false,
+            },
+            ready(),
+            vec![],
+        );
+        until(&mut h, "places", |h| {
+            h.query_by_label("Add a remote").is_some()
+        });
+        shot(&mut h, "first_run");
+
+        let locked = DaemonState::NeedsConfigPassword { wrong: true };
+        let mut h = fake(
+            theme,
+            Fake {
+                remotes: true,
+                huge: false,
+            },
+            locked,
+            vec![],
+        );
+        shot(&mut h, "unlock");
+
+        let mut h = harness(theme, |ctx| {
+            let mut app = App::with_core(ctx, "data".into(), |tasks, store| {
+                let (_, rx) = tokio::sync::watch::channel(ready());
+                let client = rt_core::rc::Client::new(std::sync::Arc::new(Fake {
+                    remotes: false,
+                    huge: false,
+                }));
+                remotarium_app::backend::Core::connect(
+                    tasks,
+                    Default::default(),
+                    client,
+                    rx,
+                    store,
+                    "data".as_ref(),
+                    None,
+                )
+                .unwrap()
+            })
+            .unwrap();
+            app.state.phase = Phase::NeedRclone("Remotarium uses rclone to reach your storage, and could not find it on this computer.".into());
+            app
+        });
+        shot(&mut h, "need_rclone");
     }
+}
+
+#[test]
+fn job_row_shows_each_state() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().state.screen = Screen::Transfers;
+    h.run_steps(3);
+    for text in [
+        "2 items failed. The destination is out of space. Free some up, then retry.",
+        "Something odd happened.",
+        "rclone stopped before this finished. 31 files, 3.6 GB finished.",
+        "Retry what failed",
+        "Copy Music",
+        "Copy Films",
+    ] {
+        assert!(
+            h.query_all_by_label_contains(text).next().is_some(),
+            "{text}"
+        );
+    }
+    assert_eq!(h.get_all_by_label("Resume").count(), 2);
+}
+
+#[test]
+fn job_limit_is_labelled_per_file() {
+    let mut h = app(Theme::Dark);
+    pick(&mut h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F5);
+    until(&mut h, "dialog", |h| {
+        h.query_by_label("Replace them").is_some()
+    });
+    assert!(
+        h.query_all_by_label("Speed limit for each file")
+            .next()
+            .is_some()
+    );
+    h.key_press(Key::Escape);
+    h.state_mut().state.screen = Screen::Transfers;
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Total speed limit").next().is_some());
+    assert!(
+        h.query_all_by_label_contains("5 MB/s for each file")
+            .next()
+            .is_some()
+    );
+}
+
+fn huge() -> Ui {
+    let mut h = fake(
+        Theme::Dark,
+        Fake {
+            remotes: true,
+            huge: true,
+        },
+        ready(),
+        vec![],
+    );
+    until(&mut h, "50,000 files", |h| {
+        h.state().state.pane(Side::Left).tab().rows.len() == 50_000
+    });
+    h
+}
+
+#[test]
+fn only_visible_rows_are_laid_out() {
+    let mut h = huge();
+    let rows = |h: &Ui| h.get_all_by_label_contains("photo ").count();
+    assert!((20..120).contains(&rows(&h)), "{}", rows(&h));
+    h.key_press(Key::End);
+    h.run_steps(5);
+    let tab = h.state().state.pane(Side::Left).tab();
+    assert_eq!(
+        tab.cursor,
+        Some(49_999),
+        "{:?}",
+        h.ctx.memory(|m| m.focused())
+    );
+    let seen: Vec<_> = h
+        .query_all_by_label_contains("photo ")
+        .map(|n| format!("{:?}", n.rect().top()))
+        .collect();
+    assert!(
+        h.query_all_by_label("photo 49999.jpg").next().is_some(),
+        "{seen:?}"
+    );
+    assert!(rows(&h) < 120);
+}
+
+/// Run with `cargo test --release -p rt-app -- --ignored --nocapture frame_time`.
+#[test]
+#[ignore]
+fn frame_time_with_50_000_files() {
+    let mut h = huge();
+    h.run_steps(5);
+    let start = std::time::Instant::now();
+    for i in 0..200 {
+        h.key_press(if i % 2 == 0 {
+            Key::PageDown
+        } else {
+            Key::ArrowDown
+        });
+        h.step();
+    }
+    let frame = start.elapsed() / 200;
+    println!("frame: {frame:?}");
+    assert!(frame.as_millis() < 16);
+    let start = std::time::Instant::now();
+    h.state_mut().state.pane_mut(Side::Left).tab_mut().arrange();
+    println!("sort: {:?}", start.elapsed());
 }

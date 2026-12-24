@@ -1,0 +1,221 @@
+//! The list of files in a pane. Lays out only the rows on screen.
+use crate::{
+    format,
+    pane::{Column, Side, Tab},
+    screens::shell::hline,
+    theme::{ROW, Tokens, regular},
+};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, ScrollArea, Sense, Ui, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
+};
+use egui_phosphor::regular as icon;
+
+/// Carried while files are dragged from one pane to another.
+pub struct Dragged(pub Side);
+
+#[derive(Default)]
+pub struct Events {
+    /// Double-click or Enter.
+    pub activate: bool,
+    pub menu: Option<egui::Response>,
+}
+
+const SIZE_X: f32 = 118.0;
+const DATE_X: f32 = 14.0;
+
+pub fn show(ui: &mut Ui, side: Side, tab: &mut Tab) -> Events {
+    header(ui, tab);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(4.0);
+    let mut events = Events::default();
+    let reveal = std::mem::take(&mut tab.reveal)
+        .then_some(tab.cursor)
+        .flatten();
+    let mut area = ScrollArea::vertical()
+        .id_salt(("files", side as usize, tab.id))
+        .auto_shrink([false, false]);
+    if let Some(at) = reveal {
+        // Move only as far as needed to show the row.
+        let id = ui.make_persistent_id(egui::IdSalt::new(("files", side as usize, tab.id)));
+        let top = at as f32 * ROW;
+        let view = ui.available_height();
+        let now =
+            egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.clamped_offset().y);
+        if top < now {
+            area = area.vertical_scroll_offset(top);
+        } else if top + ROW > now + view {
+            area = area.vertical_scroll_offset(top + ROW - view);
+        }
+    }
+    area.show_rows(ui, ROW, tab.shown.len(), |ui, range| {
+        for position in range {
+            row(ui, side, tab, position, &mut events);
+        }
+    });
+    events
+}
+
+fn header(ui: &mut Ui, tab: &mut Tab) {
+    let t = Tokens::of(ui);
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let x = [
+        head.left() + 46.0,
+        head.right() - SIZE_X,
+        head.right() - DATE_X,
+    ];
+    let columns = [
+        (
+            Column::Name,
+            "Name",
+            x[0],
+            Align2::LEFT_CENTER,
+            x[0] - 30.0..=x[1] - 80.0,
+        ),
+        (
+            Column::Size,
+            "Size",
+            x[1],
+            Align2::RIGHT_CENTER,
+            x[1] - 80.0..=x[1] + 6.0,
+        ),
+        (
+            Column::Modified,
+            "Modified",
+            x[2],
+            Align2::RIGHT_CENTER,
+            x[1] + 6.0..=x[2] + 6.0,
+        ),
+    ];
+    for (column, name, x, align, span) in columns {
+        let rect = egui::Rect::from_x_y_ranges(span, head.y_range());
+        let r = ui.interact(rect, ui.scope_id().with(name), Sense::click());
+        let (sorted, up) = (tab.sort.0 == column, tab.sort.1);
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Sort by {name}"))
+        });
+        let text = match (sorted, up) {
+            (false, _) => name.to_owned(),
+            (_, true) => format!("{name} {}", icon::ARROW_UP),
+            (_, false) => format!("{name} {}", icon::ARROW_DOWN),
+        };
+        let color = if r.hovered() || r.has_focus() {
+            t.text
+        } else {
+            t.muted
+        };
+        ui.painter()
+            .text(pos2(x, head.center().y), align, text, regular(12.0), color);
+        if r.clicked() {
+            tab.sort_by(column);
+        }
+    }
+    hline(ui, head, head.bottom());
+}
+
+fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Events) {
+    let t = Tokens::of(ui);
+    let index = tab.shown[position];
+    let selected = tab.is_selected(index);
+    // Not focusable: the arrow keys move through rows, so Tab need not visit each one.
+    let sense = Sense::CLICK | Sense::DRAG;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
+    let r = &tab.rows[index];
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, selected, &r.entry.name));
+    let fill = if selected {
+        t.selection
+    } else if resp.hovered() {
+        t.panel
+    } else {
+        Color32::TRANSPARENT
+    };
+    let bar = rect.shrink2(vec2(6.0, 1.0));
+    ui.painter().rect_filled(bar, CornerRadius::same(4), fill);
+    if tab.cursor == Some(position) && !selected {
+        ui.painter()
+            .rect_stroke(bar, 4, (1.0, t.line), egui::StrokeKind::Inside);
+    }
+    let y = rect.center().y;
+    let (glyph, tint) = if r.entry.is_dir {
+        (icon::FOLDER_SIMPLE, t.accent)
+    } else {
+        (file_icon(&r.entry.name), t.muted)
+    };
+    ui.painter().text(
+        pos2(rect.left() + 18.0, y),
+        Align2::LEFT_CENTER,
+        glyph,
+        regular(18.0),
+        tint,
+    );
+    let left = rect.left() + 46.0;
+    let room = (rect.right() - SIZE_X - 70.0 - left).max(40.0);
+    let mut name = LayoutJob::simple_singleline(r.entry.name.clone(), regular(14.0), t.text);
+    name.wrap = TextWrapping::truncate_at_width(room);
+    let name = ui.painter().layout_job(name);
+    let at = pos2(left, y - name.size().y / 2.0);
+    ui.painter().galley(at, name, t.text);
+    let small = regular(13.0);
+    let p = ui.painter();
+    if !r.entry.is_dir {
+        let size = format::size(r.entry.size);
+        p.text(
+            pos2(rect.right() - SIZE_X, y),
+            Align2::RIGHT_CENTER,
+            size,
+            small.clone(),
+            t.muted,
+        );
+    }
+    if let Some(time) = r.time {
+        let date = format::date(time);
+        p.text(
+            pos2(rect.right() - DATE_X, y),
+            Align2::RIGHT_CENTER,
+            date,
+            small,
+            t.muted,
+        );
+    }
+
+    if resp.drag_started() || resp.secondary_clicked() {
+        // Acting on something outside the selection selects it first.
+        if !selected {
+            tab.click(position, false, false);
+        }
+        if resp.secondary_clicked() {
+            tab.cursor = Some(position);
+        }
+    }
+    resp.dnd_set_drag_payload(Dragged(side));
+    if resp.clicked() {
+        let m = ui.input(|i| i.modifiers);
+        tab.click(position, m.command, m.shift);
+    }
+    if resp.double_clicked() {
+        tab.click(position, false, false);
+        events.activate = true;
+    }
+    if resp.context_menu_opened() || resp.secondary_clicked() {
+        events.menu = Some(resp);
+    }
+}
+
+fn file_icon(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "svg" | "tif" | "tiff" => {
+            icon::FILE_IMAGE
+        }
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" => icon::FILE_VIDEO,
+        "mp3" | "flac" | "wav" | "m4a" | "ogg" | "opus" | "aac" => icon::FILE_AUDIO,
+        "pdf" => icon::FILE_PDF,
+        "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "zst" => icon::FILE_ZIP,
+        "txt" | "md" | "log" => icon::FILE_TEXT,
+        "doc" | "docx" | "odt" => icon::FILE_DOC,
+        "xls" | "xlsx" | "ods" | "csv" => icon::FILE_XLS,
+        "ppt" | "pptx" | "odp" => icon::FILE_PPT,
+        _ => icon::FILE,
+    }
+}

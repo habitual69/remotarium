@@ -13,6 +13,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "remotarium",
         options,
-        Box::new(|cc| Ok(Box::new(remotarium_app::App::new(&cc.egui_ctx)))),
+        Box::new(|cc| Ok(Box::new(remotarium_app::App::new(&cc.egui_ctx)?))),
     )
 }

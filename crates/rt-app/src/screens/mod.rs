@@ -1,4 +1,6 @@
 pub mod files;
 pub mod remotes;
+pub mod settings;
+pub mod setup;
 pub mod shell;
 pub mod transfers;

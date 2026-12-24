@@ -1,56 +1,483 @@
-//! Add a remote: pick a provider, fill in its form.
-use super::shell::primary_button;
+//! Remotes: the list, and adding or editing one.
+use super::shell::{icon_button, primary_button};
 use crate::{
-    mock::PROVIDERS,
+    dialogs::{Dialog, fold},
+    state::{Screen, State, advice, sentence},
     theme::{RADIUS, Tokens, regular, semibold},
+    widgets::option_form::{self, error_text, input, labelled},
 };
 use eframe::egui::{
-    self, Align, Align2, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel,
-    RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2,
+    self, Align, Button, CentralPanel, Frame, Label, Layout, Margin, Panel, RichText, ScrollArea,
+    Stroke, TextEdit, Ui, vec2,
 };
 use egui_phosphor::regular as icon;
+use rt_core::{
+    location::Location,
+    rc::types::Provider,
+    remotes::{RemoteError, RemoteWizard, Step},
+};
+use rt_forms::{Field, FieldKind, Form, Values, question};
+use std::sync::Arc;
+use tokio::task::AbortHandle;
 
-pub struct State {
+/// Shown first, because most people want one of these.
+const POPULAR: [&str; 10] = [
+    "drive", "onedrive", "dropbox", "s3", "b2", "sftp", "webdav", "smb", "box", "crypt",
+];
+
+pub struct Editor {
+    id: u64,
+    /// Saved values, when changing an existing remote.
+    stored: Option<Values>,
+    provider: Option<Provider>,
+    form: Form,
     search: String,
     name: String,
-    client_id: String,
-    client_secret: String,
+    named: bool,
+    values: Values,
+    advanced: bool,
+    /// Problems are shown only after the first try.
+    checked: bool,
+    error: Option<String>,
+    stage: Stage,
+    wizard: Option<RemoteWizard>,
 }
 
-impl Default for State {
-    fn default() -> Self {
+enum Stage {
+    Form,
+    Working,
+    Ask {
+        field: Box<Field>,
+        values: Values,
+        error: String,
+    },
+    SignIn {
+        url: Option<String>,
+        task: AbortHandle,
+    },
+}
+
+impl Editor {
+    fn new(id: u64) -> Self {
         Self {
+            id,
+            stored: None,
+            provider: None,
+            form: Form { fields: vec![] },
             search: String::new(),
-            name: "gdrive-work".into(),
-            client_id: String::new(),
-            client_secret: String::new(),
+            name: String::new(),
+            named: false,
+            values: Values::new(),
+            advanced: false,
+            checked: false,
+            error: None,
+            stage: Stage::Form,
+            wizard: None,
         }
+    }
+
+    fn choose(&mut self, p: &Provider, taken: &[String]) {
+        self.form = Form::from_provider(p);
+        self.values.clear();
+        (self.checked, self.advanced, self.error) = (false, false, None);
+        if !self.named {
+            let names = (1..).map(|i| {
+                if i == 1 {
+                    p.name.clone()
+                } else {
+                    format!("{}{i}", p.name)
+                }
+            });
+            self.name = names
+                .into_iter()
+                .find(|n| !taken.contains(n))
+                .unwrap_or_default();
+        }
+        self.provider = Some(p.clone());
+    }
+
+    /// Whether this service signs in through the browser.
+    fn signs_in(&self) -> bool {
+        let options = self.provider.iter().flat_map(|p| &p.options);
+        options.into_iter().any(|o| o.name == "token")
+            && self.form.fields.iter().any(|f| f.option.name == "auth_url")
+    }
+
+    /// Problems, leaving out saved passwords, which stay as they are.
+    fn problems(&self) -> Vec<(String, String)> {
+        let mut all = self.form.validate(&self.values);
+        all.retain(|(name, _)| !self.keeps(name));
+        all
+    }
+    fn keeps(&self, name: &str) -> bool {
+        let saved = self.stored.as_ref().is_some_and(|s| s.contains_key(name));
+        let blank = self.values.get(name).is_none_or(String::is_empty);
+        let password = |f: &Field| f.option.name == name && f.kind == FieldKind::Password;
+        saved && blank && self.form.fields.iter().any(password)
+    }
+
+    /// What to send: everything for a new remote, only differences for an existing one.
+    fn changes(&self) -> Values {
+        let mut out = self.form.submit(&self.values);
+        let Some(stored) = &self.stored else {
+            return out;
+        };
+        out.retain(|k, v| stored.get(k) != Some(v));
+        for f in &self.form.fields {
+            let name = &f.option.name;
+            let cleared = self.values.get(name).is_some_and(String::is_empty);
+            if cleared && stored.get(name).is_some_and(|v| !v.is_empty()) && !self.keeps(name) {
+                out.insert(name.clone(), String::new());
+            }
+        }
+        out
+    }
+}
+
+impl State {
+    pub fn add_remote(&mut self) {
+        self.editor = Some(Editor::new(self.next_id()));
+        self.load_providers();
+    }
+
+    pub fn edit_remote(&mut self, name: String) {
+        let Some(remotes) = self.core().map(|c| c.remotes.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = tokio::try_join!(remotes.values(&name), remotes.providers());
+            move |s: &mut Self| match r {
+                Ok((mut values, providers)) => {
+                    let kind = values.get("type").cloned().unwrap_or_default();
+                    let Some(p) = providers.iter().find(|p| p.name == kind) else {
+                        let text = format!("this rclone does not know the type {kind}");
+                        s.show(Dialog::message("This remote can't be edited", &text));
+                        return;
+                    };
+                    let mut e = Editor::new(s.next_id());
+                    e.choose(p, &[]);
+                    e.name = name;
+                    e.stored = Some(values.clone());
+                    // Saved passwords are scrambled, so showing them would only confuse.
+                    let secret = |f: &&Field| f.kind == FieldKind::Password;
+                    for f in e.form.fields.iter().filter(secret) {
+                        values.remove(&f.option.name);
+                    }
+                    e.values = values;
+                    s.editor = Some(e);
+                }
+                Err(e) => {
+                    s.show(Dialog::message(
+                        "This remote can't be edited",
+                        &e.to_string(),
+                    ));
+                }
+            }
+        });
+    }
+
+    fn load_providers(&mut self) {
+        let (None, Some(remotes)) = (&self.providers, self.core().map(|c| c.remotes.clone()))
+        else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = remotes.providers().await;
+            move |s: &mut Self| match r {
+                Ok(mut all) => {
+                    let rank =
+                        |p: &Provider| POPULAR.iter().position(|n| *n == p.name).unwrap_or(99);
+                    all.sort_by_cached_key(|p| (rank(p), p.description.to_lowercase()));
+                    s.providers = Some(Arc::new(all));
+                }
+                Err(e) => {
+                    if let Some(ed) = &mut s.editor {
+                        ed.error = Some(e.to_string());
+                    }
+                }
+            }
+        });
+    }
+
+    fn save_remote(&mut self) {
+        let Some(remotes) = self.core().map(|c| c.remotes.clone()) else {
+            return;
+        };
+        let Some(e) = &mut self.editor else { return };
+        let Some(provider) = e.provider.clone() else {
+            return;
+        };
+        (e.checked, e.error) = (true, None);
+        let problems = e.problems();
+        if !problems.is_empty() {
+            // Make sure the problem can be seen.
+            let hidden =
+                |f: &Field| f.option.advanced && problems.iter().any(|p| p.0 == f.option.name);
+            e.advanced |= e.form.fields.iter().any(hidden);
+            return;
+        }
+        e.stage = Stage::Working;
+        let (id, name, values, new) = (
+            e.id,
+            e.name.trim().to_owned(),
+            e.changes(),
+            e.stored.is_none(),
+        );
+        self.tasks.run(async move {
+            let r = if new {
+                remotes.create(&name, &provider, &values).await
+            } else {
+                remotes.edit(&name, &provider, &values).await
+            };
+            move |s: &mut Self| {
+                let r = r.map(|(wizard, step)| {
+                    if let Some(e) = s.editor.as_mut().filter(|e| e.id == id) {
+                        e.wizard = Some(wizard);
+                    }
+                    step
+                });
+                s.next_step(id, r);
+            }
+        });
+    }
+
+    fn next_step(&mut self, id: u64, r: Result<Step, RemoteError>) {
+        let Some(e) = self.editor.as_mut().filter(|e| e.id == id) else {
+            return;
+        };
+        match r {
+            Err(err) => {
+                e.error = Some(err.to_string());
+                if e.wizard.is_none() || !matches!(e.stage, Stage::Ask { .. }) {
+                    e.stage = Stage::Form;
+                    // Starting over must not find the half-made remote in the way.
+                    if let Some(w) = e.wizard.take() {
+                        self.discard(w);
+                    }
+                }
+            }
+            Ok(Step::Ask { question: q, error }) => {
+                e.stage = Stage::Ask {
+                    field: Box::new(question(q)),
+                    values: Values::new(),
+                    error,
+                };
+            }
+            Ok(Step::SignIn) => self.sign_in(),
+            Ok(Step::Done) => {
+                let (name, new) = (e.name.trim().to_owned(), e.stored.is_none());
+                self.editor = None;
+                self.load_places();
+                let at = Location::remote(&name);
+                if new {
+                    self.notify(format!("Added {name}."));
+                    self.screen = Screen::Files;
+                    self.open(self.active, Some(at));
+                } else {
+                    self.notify(format!("Saved {name}."));
+                    let tabs = self.panes.iter().flat_map(|p| &p.tabs);
+                    let open: Vec<_> = tabs
+                        .filter_map(|t| t.at.clone())
+                        .filter(|l| l.fs == at.fs)
+                        .collect();
+                    for l in open {
+                        self.refresh_place(&l);
+                    }
+                }
+            }
+        }
+    }
+
+    fn sign_in(&mut self) {
+        let tasks = self.tasks.clone();
+        let Some(e) = &mut self.editor else { return };
+        let (id, Some(mut wizard)) = (e.id, e.wizard.clone()) else {
+            return;
+        };
+        let task = self.tasks.run(async move {
+            let r = wizard
+                .sign_in(|url| {
+                    tasks.open_url(url.clone());
+                    tasks.send(move |s| {
+                        let e = s.editor.as_mut().filter(|e| e.id == id);
+                        if let Some(Stage::SignIn { url: u, .. }) = e.map(|e| &mut e.stage) {
+                            *u = Some(url);
+                        }
+                    });
+                })
+                .await;
+            move |s: &mut Self| {
+                if let Some(e) = s.editor.as_mut().filter(|e| e.id == id) {
+                    e.wizard = Some(wizard);
+                }
+                s.next_step(id, r);
+            }
+        });
+        e.stage = Stage::SignIn { url: None, task };
+    }
+
+    fn answer(&mut self, text: String) {
+        let Some(e) = &mut self.editor else { return };
+        let (id, Some(mut wizard)) = (e.id, e.wizard.clone()) else {
+            return;
+        };
+        e.error = None;
+        e.stage = Stage::Working;
+        self.tasks.run(async move {
+            let r = wizard.answer(&text).await;
+            move |s: &mut Self| {
+                if let Some(e) = s.editor.as_mut().filter(|e| e.id == id) {
+                    e.wizard = Some(wizard);
+                }
+                s.next_step(id, r);
+            }
+        });
+    }
+
+    fn cancel_editor(&mut self) {
+        let Some(e) = self.editor.take() else { return };
+        if let Stage::SignIn { task, .. } = &e.stage {
+            task.abort();
+        }
+        if let Some(w) = e.wizard {
+            self.discard(w);
+        }
+    }
+
+    /// Removes a half-made remote. Does nothing to one that existed before.
+    fn discard(&self, w: RemoteWizard) {
+        self.tasks.run(async move {
+            let r = w.cancel().await;
+            move |s: &mut Self| {
+                if let Err(e) = r {
+                    s.notify(format!(
+                        "The unfinished remote was not removed. {}",
+                        sentence(&e.to_string())
+                    ));
+                }
+                s.load_places();
+            }
+        });
+    }
+}
+
+impl Editor {
+    /// For quitting in the middle of setup.
+    pub fn into_wizard(self) -> Option<RemoteWizard> {
+        self.wizard
     }
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
+    if s.editor.is_some() {
+        editor(ui, s);
+    } else {
+        list(ui, s);
+    }
+}
+
+fn list(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
-    Panel::left("providers")
-        .exact_size(300.0)
-        .resizable(false)
-        .frame(Frame::new().inner_margin(Margin::symmetric(14, 18)))
+    Frame::new()
+        .inner_margin(Margin::symmetric(24, 18))
         .show(ui, |ui| {
-            ui.heading("Add a remote");
-            ui.add_space(6.0);
-            ui.add(
-                TextEdit::singleline(&mut s.search)
-                    .hint_text("Search 69 storage types")
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(10, 7)),
-            );
-            ui.add_space(8.0);
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (i, (name, kind)) in PROVIDERS.iter().enumerate() {
-                    provider(ui, name, kind, i == 0);
-                }
+            ui.horizontal(|ui| {
+                ui.heading("Remotes");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary_button(ui, "Add a remote").clicked() {
+                        s.add_remote();
+                    }
+                });
             });
+            ui.add_space(8.0);
+            if let Some(e) = &s.places.error {
+                error_text(ui, &sentence(e));
+            } else if s.places.remotes.is_empty() {
+                ui.label(
+                    RichText::new("Add your cloud storage to browse it, copy files and more.")
+                        .color(t.muted),
+                );
+            }
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for r in s.places.remotes.clone() {
+                        ui.push_id(&r.name, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    let row = vec2(ui.available_width(), 30.0);
+                                    ui.allocate_ui_with_layout(
+                                        row,
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            if icon_button(ui, icon::TRASH, "Remove").clicked() {
+                                                s.show(Dialog::RemoveRemote {
+                                                    name: r.name.clone(),
+                                                });
+                                            }
+                                            if icon_button(ui, icon::PENCIL_SIMPLE, "Edit")
+                                                .clicked()
+                                            {
+                                                s.edit_remote(r.name.clone());
+                                            }
+                                            if ui.button("Open").clicked() {
+                                                s.screen = Screen::Files;
+                                                s.open(s.active, Some(Location::remote(&r.name)));
+                                            }
+                                            ui.with_layout(
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(icon::CLOUD)
+                                                            .size(18.0)
+                                                            .color(t.accent),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&r.name).font(semibold(14.0)),
+                                                    );
+                                                    ui.add(
+                                                        Label::new(
+                                                            RichText::new(&r.kind).color(t.muted),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+                        });
+                    }
+                });
         });
+}
+
+/// Decided while drawing, done afterwards.
+enum Act {
+    Cancel,
+    Save,
+    Answer(String),
+    OpenPage(String),
+}
+
+fn editor(ui: &mut Ui, s: &mut State) {
+    let providers = s.providers.clone();
+    let taken: Vec<_> = s.places.remotes.iter().map(|r| r.name.clone()).collect();
+    let Some(e) = &mut s.editor else { return };
+    let mut todo = None;
+    if e.stored.is_none() {
+        let open = matches!(e.stage, Stage::Form);
+        Panel::left("providers")
+            .exact_size(300.0)
+            .resizable(false)
+            .frame(Frame::new().inner_margin(Margin::symmetric(14, 18)))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(open, |ui| {
+                    provider_list(ui, e, providers.as_ref().map(|p| &p[..]), &taken);
+                });
+            });
+    }
     CentralPanel::no_frame().show(ui, |ui| {
         Panel::bottom("wizard_actions")
             .exact_size(60.0)
@@ -58,108 +485,227 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             .frame(Frame::new().inner_margin(Margin::symmetric(28, 0)))
             .show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    primary_button(
-                        ui,
-                        &format!("Sign in with Google  {}", icon::ARROW_SQUARE_OUT),
-                    );
-                    let _ = ui.button("Cancel");
+                    actions(ui, e, &mut todo);
                 });
             });
-        Frame::new()
-            .inner_margin(Margin::symmetric(28, 18))
-            .show(ui, |ui| form(ui, s, t));
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(28, 18))
+                    .show(ui, |ui| stage(ui, e, &mut todo));
+            });
     });
-}
-
-fn provider(ui: &mut Ui, name: &str, kind: &str, selected: bool) {
-    let t = Tokens::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, name)
-    });
-    let fill = if selected {
-        t.selection
-    } else if resp.hovered() {
-        t.panel
-    } else {
-        Color32::TRANSPARENT
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    let y = rect.center().y;
-    let font = if selected {
-        semibold(14.0)
-    } else {
-        regular(14.0)
-    };
-    p.text(
-        pos2(rect.left() + 10.0, y),
-        Align2::LEFT_CENTER,
-        name,
-        font,
-        t.text,
-    );
-    p.text(
-        pos2(rect.right() - 10.0, y),
-        Align2::RIGHT_CENTER,
-        kind,
-        regular(12.0),
-        t.muted,
-    );
-}
-
-fn form(ui: &mut Ui, s: &mut State, t: Tokens) {
-    ui.set_max_width(520.0);
-    ui.heading("Google Drive");
-    ui.label(
-        RichText::new(
-            "Your browser will open so you can sign in. Remotarium never sees your password.",
-        )
-        .color(t.muted),
-    );
-    ui.add_space(12.0);
-    field(
-        ui,
-        "Name",
-        "Shown in Remotarium and used by rclone.",
-        |ui| input(ui, &mut s.name, "", false),
-    );
-    field(ui, "Access", "What this remote is allowed to do.", |ui| {
-        egui::ComboBox::from_id_salt("scope")
-            .selected_text("Full access to all files")
-            .width(ui.available_width())
-            .show_ui(ui, |_| {})
-            .response
-    });
-    field(
-        ui,
-        "Client ID (optional)",
-        "Your own Google client ID avoids sharing rclone's rate limit.",
-        |ui| input(ui, &mut s.client_id, "Leave blank to use rclone's", false),
-    );
-    field(ui, "Client secret (optional)", "", |ui| {
-        input(ui, &mut s.client_secret, "", true)
-    });
-    ui.add_space(4.0);
-    let _ = ui.button(format!("{}  Show advanced options", icon::CARET_RIGHT));
-}
-
-fn field(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
-    let t = Tokens::of(ui);
-    let label = ui.label(RichText::new(label).font(semibold(14.0)));
-    add(ui).labelled_by(label.id);
-    if !help.is_empty() {
-        ui.label(RichText::new(help).font(regular(12.5)).color(t.muted));
+    match todo {
+        None => {}
+        Some(Act::Cancel) => s.cancel_editor(),
+        Some(Act::Save) => s.save_remote(),
+        Some(Act::Answer(a)) => s.answer(a),
+        Some(Act::OpenPage(url)) => s.tasks.open_url(url),
     }
-    ui.add_space(12.0);
 }
 
-fn input(ui: &mut Ui, value: &mut String, hint: &str, password: bool) -> egui::Response {
-    ui.add(
-        TextEdit::singleline(value)
+fn actions(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+    match &e.stage {
+        Stage::Form => {
+            let text = match (&e.stored, e.signs_in()) {
+                (Some(_), _) => "Save",
+                (None, true) => "Continue to sign in",
+                (None, false) => "Add remote",
+            };
+            let ready = e.provider.is_some();
+            if ui
+                .add_enabled_ui(ready, |ui| primary_button(ui, text))
+                .inner
+                .clicked()
+            {
+                *todo = Some(Act::Save);
+            }
+        }
+        Stage::Ask { field, values, .. } => {
+            let ready = field.problem(values).is_none();
+            if ui
+                .add_enabled_ui(ready, |ui| primary_button(ui, "Continue"))
+                .inner
+                .clicked()
+            {
+                *todo = Some(Act::Answer(field.value(values).to_owned()));
+            }
+        }
+        Stage::SignIn { url: Some(url), .. } if ui.button("Open the page again").clicked() => {
+            *todo = Some(Act::OpenPage(url.clone()));
+        }
+        _ => {}
+    }
+    let busy = matches!(e.stage, Stage::Working);
+    if ui.add_enabled(!busy, Button::new("Cancel")).clicked() {
+        *todo = Some(Act::Cancel);
+    }
+}
+
+fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &[String]) {
+    let t = Tokens::of(ui);
+    ui.heading("Add a remote");
+    ui.add_space(6.0);
+    let hint = all.map_or("Search".into(), |a| {
+        format!("Search {} storage types", a.len())
+    });
+    let r = ui.add(
+        TextEdit::singleline(&mut e.search)
             .hint_text(hint)
-            .password(password)
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(10, 7)),
-    )
+    );
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search storage types")
+    });
+    ui.add_space(8.0);
+    let Some(all) = all else {
+        ui.spinner();
+        return;
+    };
+    let needle = e.search.trim().to_lowercase();
+    let found: Vec<_> = all
+        .iter()
+        .filter(|p| p.name.contains(&needle) || p.description.to_lowercase().contains(&needle))
+        .collect();
+    if found.is_empty() {
+        ui.label(RichText::new("No storage type matches").color(t.muted));
+    }
+    let mut chosen = None;
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for p in found {
+                let on = e.provider.as_ref().is_some_and(|c| c.name == p.name);
+                let font = if on { semibold(14.0) } else { regular(14.0) };
+                let text = Button::new(RichText::new(&p.description).font(font).color(t.text))
+                    .fill(if on { t.selection } else { t.bg })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(RADIUS)
+                    .right_text("")
+                    .truncate()
+                    .min_size(vec2(ui.available_width(), 34.0));
+                let r = ui.add(text).on_hover_text(&p.name);
+                r.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, &p.description)
+                });
+                if r.clicked() {
+                    chosen = Some(p);
+                }
+            }
+        });
+    if let Some(p) = chosen {
+        e.choose(p, taken);
+    }
+}
+
+fn stage(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+    let t = Tokens::of(ui);
+    ui.set_max_width(520.0);
+    let Some(p) = &e.provider else {
+        ui.add_space(60.0);
+        ui.label(RichText::new("Choose where your files are stored.").color(t.muted));
+        if let Some(err) = &e.error {
+            error_text(ui, &sentence(err));
+        }
+        return;
+    };
+    let title = match &e.stored {
+        Some(_) => format!("Edit {}", e.name),
+        None => p.description.clone(),
+    };
+    ui.add(Label::new(RichText::new(title).heading()).wrap());
+    ui.add_space(8.0);
+    if let Some(err) = &e.error {
+        let text = advice(err).map_or_else(|| sentence(err), str::to_owned);
+        error_text(ui, &text);
+        if advice(err).is_some() {
+            fold(ui, err);
+        }
+        ui.add_space(8.0);
+    }
+    match &mut e.stage {
+        Stage::Working => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Setting up…");
+            });
+        }
+        Stage::SignIn { .. } => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Finish signing in on the page that opened in your browser.");
+            });
+            ui.label(RichText::new("Remotarium never sees your password.").color(t.muted));
+        }
+        Stage::Ask {
+            field,
+            values,
+            error,
+        } => {
+            // rclone's wording assumes a terminal, so use our own where it would confuse.
+            if field.option.name == "config_refresh_token" {
+                ui.label("This remote is already signed in.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep the current sign-in").clicked() {
+                        *todo = Some(Act::Answer("false".into()));
+                    }
+                    if ui.button("Sign in again").clicked() {
+                        *todo = Some(Act::Answer("true".into()));
+                    }
+                });
+                return;
+            }
+            let problem = (!error.is_empty()).then(|| sentence(error));
+            let mut shown = (**field).clone();
+            // This question is the whole page, so do not hide part of it.
+            shown.summary = format!("{}\n{}", shown.summary, std::mem::take(&mut shown.details));
+            ui.push_id(&field.option.name, |ui| {
+                option_form::field(ui, &shown, values, problem.as_deref(), false);
+            });
+        }
+        Stage::Form => form(ui, e),
+    }
+}
+
+fn form(ui: &mut Ui, e: &mut Editor) {
+    if e.stored.is_none() {
+        let help = "Shown in Remotarium and used by rclone.";
+        let before = e.name.clone();
+        let blank = (e.checked && e.name.trim().is_empty()).then_some("Enter a name");
+        labelled(ui, "Name", help, "", blank, |ui| {
+            input(ui, &mut e.name, "", false)
+        });
+        e.named |= e.name != before;
+    }
+    let problems = if e.checked { e.problems() } else { vec![] };
+    let draw = |ui: &mut Ui, e: &mut Editor, advanced: bool| {
+        let fields: Vec<_> = e
+            .form
+            .visible_fields(&e.values, advanced)
+            .cloned()
+            .collect();
+        for f in fields {
+            let name = &f.option.name;
+            let problem = problems.iter().find(|p| p.0 == *name).map(|p| p.1.as_str());
+            let stored = e.keeps(name);
+            option_form::field(ui, &f, &mut e.values, problem, stored);
+        }
+    };
+    draw(ui, e, false);
+    ui.add_space(4.0);
+    let (glyph, text) = if e.advanced {
+        (icon::CARET_DOWN, "Hide advanced options")
+    } else {
+        (icon::CARET_RIGHT, "Show advanced options")
+    };
+    if ui.button(format!("{glyph}  {text}")).clicked() {
+        e.advanced = !e.advanced;
+    }
+    ui.add_space(12.0);
+    if e.advanced {
+        draw(ui, e, true);
+    }
 }

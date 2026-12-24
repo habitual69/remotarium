@@ -86,7 +86,9 @@ impl Remotes {
     /// Removes the entry from the config. Files on the remote are not touched.
     pub async fn delete(&self, name: &str) -> Result<(), RemoteError> {
         self.backup().await?;
-        Ok(self.client.delete_remote(name).await?)
+        self.client.delete_remote(name).await?;
+        forget_connections(&self.client).await;
+        Ok(())
     }
 
     pub async fn create(
@@ -172,6 +174,7 @@ impl Remotes {
 }
 
 /// One remote being set up. Call [`cancel`](Self::cancel) to give up.
+#[derive(Clone)]
 pub struct RemoteWizard {
     client: Client,
     rclone: Rclone,
@@ -240,6 +243,7 @@ impl RemoteWizard {
             let r = reply?;
             self.state = r.state;
             if self.state.is_empty() {
+                forget_connections(&self.client).await;
                 return Ok(Step::Done);
             }
             let Some(question) = r.option else {
@@ -263,6 +267,11 @@ impl RemoteWizard {
             }
         }
     }
+}
+
+/// rclone keeps using old settings for remotes it has open, unless told to drop them.
+async fn forget_connections(client: &Client) {
+    let _ = client.raw("fscache/clear", Default::default()).await;
 }
 
 /// The token between rclone's paste markers.

@@ -1,0 +1,178 @@
+#![allow(dead_code)]
+use eframe::egui::Theme;
+use egui_kittest::Harness;
+use remotarium_app::{App, backend::Core};
+use rt_core::{
+    cli::Rclone,
+    daemon::DaemonState,
+    jobs::Job,
+    rc::{CallFuture, Client, RcError, Transport},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use tokio::sync::watch;
+
+pub type Ui = Harness<'static, App>;
+
+pub fn harness(theme: Theme, app: impl FnOnce(&eframe::egui::Context) -> App + 'static) -> Ui {
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(theme)
+        .allow_missing_glyphs()
+        .build_eframe(|cc| app(&cc.egui_ctx));
+    h.step();
+    h
+}
+
+/// Draws frames until `ok`, as background work comes in.
+pub fn until(h: &mut Ui, what: &str, ok: impl Fn(&Ui) -> bool) {
+    let start = Instant::now();
+    while !ok(h) {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "gave up waiting: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+/// Real rclone with a temporary config.
+pub struct Real {
+    pub dir: TempDir,
+}
+
+impl Real {
+    pub fn new(config: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rclone.conf"), config).unwrap();
+        Self { dir }
+    }
+    pub fn path(&self, p: &str) -> PathBuf {
+        self.dir.path().join(p)
+    }
+    pub fn file(&self, p: &str, text: &str) {
+        let p = self.path(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    pub fn config(&self) -> String {
+        std::fs::read_to_string(self.path("rclone.conf")).unwrap()
+    }
+    pub fn app(&self) -> Ui {
+        let rclone = Rclone {
+            binary: std::env::var_os("RCLONE_BIN")
+                .unwrap_or("rclone".into())
+                .into(),
+            config: Some(self.path("rclone.conf")),
+            config_password: None,
+        };
+        let data = self.path("data");
+        harness(Theme::Dark, move |ctx| {
+            let at = data.clone();
+            App::with_core(ctx, data, move |tasks, store| {
+                Core::start(tasks, rclone, store, &at).unwrap()
+            })
+            .unwrap()
+        })
+    }
+}
+
+/// Fixed replies, so pictures of the app never change by themselves.
+pub struct Fake {
+    pub remotes: bool,
+    pub huge: bool,
+}
+
+impl Transport for Fake {
+    fn call(&self, path: &str, body: Value) -> CallFuture<'_> {
+        let r = reply(self, path, &body);
+        Box::pin(async move { r })
+    }
+}
+
+fn file(name: &str, size: i64, day: &str) -> Value {
+    json!({ "Path": name, "Name": name, "Size": size, "IsDir": size < 0, "ModTime": format!("{day}T12:00:00Z") })
+}
+
+fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
+    let fs = body["fs"].as_str().unwrap_or_default();
+    Ok(match path {
+        "config/dump" if !f.remotes => json!({}),
+        "config/dump" => json!({
+            "gdrive": { "type": "drive" }, "backup": { "type": "s3" }, "vault": { "type": "crypt" }
+        }),
+        "config/listremotes" => json!({ "remotes": [] }),
+        "core/disks" => json!({ "disks": ["D:/Backup", "C:/"] }),
+        "config/providers" => serde_json::from_str(include_str!(
+            "../../../rt-forms/tests/fixtures/providers.json"
+        ))
+        .unwrap(),
+        "operations/about" => json!({ "free": 10_522_669_875_i64, "total": 16_106_127_360_i64 }),
+        "operations/fsinfo" => json!({ "Features": { "PublicLink": true } }),
+        "operations/size" => json!({ "count": 92, "bytes": 5_046_586_573_i64 }),
+        "operations/list" if f.huge => {
+            let all = (0..50_000).map(|i| file(&format!("photo {i:05}.jpg"), i, "2026-12-01"));
+            json!({ "list": all.collect::<Vec<_>>() })
+        }
+        "operations/list" if fs == "gdrive:" => json!({ "list": [
+            file("Family", -1, "2026-12-18"), file("Goa trip", -1, "2026-12-12"),
+            file("Scans", -1, "2026-11-02"), file("birthday.mp4", 1_288_490_188, "2026-12-14"),
+            file("cover.jpg", 4_299_161, "2026-12-12"), file("tax receipt.pdf", 243_712, "2026-11-30"),
+            file("a very long file name that has to be cut off somewhere before the size.txt", 12, "2026-10-01"),
+        ]}),
+        "operations/list" => json!({ "list": [
+            file("Old", -1, "2026-12-01"), file("notes.txt", 2048, "2026-12-01"),
+            file("cover.jpg", 4_100_000, "2026-10-09"),
+        ]}),
+        "job/batch" => json!({ "jobid": 1, "executeId": "x" }),
+        "job/status" => json!({ "finished": false, "executeId": "x" }),
+        "core/stats" => json!({
+            "bytes": 3_543_348_019_i64, "totalBytes": 5_153_960_755_i64, "transfers": 61,
+            "totalTransfers": 94, "speed": 13_002_342.4, "eta": 118,
+            "transferring": [
+                { "name": "birthday.mp4", "bytes": 82, "size": 100, "speedAvg": 7_444_889.6 },
+                { "name": "Goa trip/beach-walk.mov", "bytes": 35, "size": 100, "speedAvg": 4_194_304.0 },
+            ]
+        }),
+        _ => json!({}),
+    })
+}
+
+pub fn fake(theme: Theme, fake: Fake, state: DaemonState, history: Vec<Job>) -> Ui {
+    let dir = tempfile::tempdir().unwrap();
+    harness(theme, move |ctx| {
+        let (tx, rx) = watch::channel(state);
+        // The engine ends its background work when this is dropped.
+        std::mem::forget(tx);
+        App::with_core(ctx, PathBuf::from("data"), move |tasks, store| {
+            for job in &history {
+                store.save_job(job).unwrap();
+            }
+            let client = Client::new(Arc::new(fake));
+            Core::connect(
+                tasks,
+                Rclone::default(),
+                client,
+                rx,
+                store,
+                dir.path(),
+                None,
+            )
+            .unwrap()
+        })
+        .unwrap()
+    })
+}
+
+pub fn ready() -> DaemonState {
+    DaemonState::Ready {
+        version: "v1.74.3".into(),
+    }
+}

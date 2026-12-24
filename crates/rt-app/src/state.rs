@@ -1,0 +1,951 @@
+//! What the app knows, and what each action does to it. No drawing here.
+use crate::{
+    backend::{Core, Tasks},
+    dialogs::Dialog,
+    format,
+    pane::{Load, Pane, Side},
+    screens::remotes::Editor,
+};
+use rt_core::{
+    cli::Rclone,
+    daemon::DaemonState,
+    installer::{self, Located},
+    jobs::{Existing, JobId, JobKind, JobSpec, JobState},
+    location::Location,
+    preview,
+    rc::types::Provider,
+    remotes::RemoteInfo,
+    safety::{Action, Approved, Item},
+    store::Store,
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{sync::watch, task::AbortHandle};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Files,
+    Remotes,
+    Transfers,
+    Settings,
+}
+
+/// How far startup has come.
+pub enum Phase {
+    Locating,
+    /// rclone is missing or unusable; the text says why.
+    NeedRclone(String),
+    Installing {
+        done: u64,
+        total: Option<u64>,
+        task: AbortHandle,
+    },
+    Running(Box<Core>),
+}
+
+#[derive(Default)]
+pub struct Places {
+    pub loaded: bool,
+    pub remotes: Vec<RemoteInfo>,
+    pub local: Vec<Location>,
+    pub error: Option<String>,
+}
+
+pub struct State {
+    pub tasks: Tasks,
+    pub store: Arc<Store>,
+    pub data: PathBuf,
+    pub phase: Phase,
+    pub screen: Screen,
+    pub panes: [Pane; 2],
+    pub active: Side,
+    pub places: Places,
+    pub dialog: Option<Dialog>,
+    /// Goes up with every dialog, so late results never reach the wrong one.
+    pub dialog_id: u64,
+    pub editor: Option<Editor>,
+    pub providers: Option<Arc<Vec<Provider>>>,
+    pub notice: Option<(String, Instant)>,
+    /// Typed config password, on the unlock screen.
+    pub password: String,
+    /// Set while a password is being tried; changes once the answer is known.
+    unlocking: Option<watch::Receiver<DaemonState>>,
+    /// The person already agreed to quit with transfers running.
+    pub quitting: bool,
+    /// Job whose failures are shown in full.
+    pub expanded_job: Option<JobId>,
+    seen_jobs: HashMap<JobId, JobState>,
+    next_tab: u64,
+    was_ready: bool,
+}
+
+const RCLONE_KEY: &str = "rclone_path";
+
+impl State {
+    pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
+        Self {
+            tasks,
+            store,
+            data,
+            phase: Phase::Locating,
+            screen: Screen::Files,
+            panes: [Pane::new(0), Pane::new(1)],
+            active: Side::Left,
+            places: Places::default(),
+            dialog: None,
+            dialog_id: 0,
+            editor: None,
+            providers: None,
+            notice: None,
+            password: String::new(),
+            unlocking: None,
+            quitting: false,
+            expanded_job: None,
+            seen_jobs: HashMap::new(),
+            next_tab: 2,
+            was_ready: false,
+        }
+    }
+
+    pub fn core(&self) -> Option<&Core> {
+        match &self.phase {
+            Phase::Running(core) => Some(core),
+            _ => None,
+        }
+    }
+    pub fn daemon_state(&self) -> Option<DaemonState> {
+        self.core().map(|c| c.daemon_state.borrow().clone())
+    }
+    pub fn pane(&self, side: Side) -> &Pane {
+        &self.panes[side as usize]
+    }
+    pub fn pane_mut(&mut self, side: Side) -> &mut Pane {
+        &mut self.panes[side as usize]
+    }
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// A number not used before in this session.
+    pub fn next_id(&mut self) -> u64 {
+        self.next_tab += 1;
+        self.next_tab
+    }
+
+    // Startup
+
+    pub fn rclone_setting(&self) -> Option<PathBuf> {
+        let saved = self.store.setting(RCLONE_KEY).ok().flatten();
+        saved.map(PathBuf::from)
+    }
+
+    pub fn use_rclone(&mut self, path: Option<PathBuf>) {
+        let text = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        if let Err(e) = self.store.set_setting(RCLONE_KEY, text.as_deref()) {
+            self.notify(e.to_string());
+        }
+        self.locate();
+    }
+
+    pub fn locate(&mut self) {
+        self.phase = Phase::Locating;
+        self.was_ready = false;
+        let (setting, managed) = (self.rclone_setting(), self.data.join("rclone"));
+        self.tasks.run(async move {
+            let found = installer::locate(setting, &managed).await;
+            move |s: &mut Self| s.located(found)
+        });
+    }
+
+    fn located(&mut self, found: Located) {
+        let (major, minor) = installer::MINIMUM;
+        self.phase = Phase::NeedRclone(match found {
+            Located::Found(b) => return self.start(b.path),
+            Located::TooOld(b) => format!(
+                "Remotarium found rclone {}, but needs {major}.{minor} or newer.",
+                b.version.trim_start_matches('v')
+            ),
+            Located::Broken(p) => format!("{} did not run as rclone.", p.display()),
+            Located::Missing => "Remotarium uses rclone to reach your storage, and could not find it on this computer.".into(),
+        });
+    }
+
+    pub fn install(&mut self) {
+        let (managed, tasks) = (self.data.join("rclone"), self.tasks.clone());
+        let task = self.tasks.run(async move {
+            let last = std::sync::Mutex::new(Instant::now());
+            let progress = |done, total| {
+                let mut last = last.lock().expect("no panic while held");
+                if last.elapsed() > Duration::from_millis(50) {
+                    *last = Instant::now();
+                    tasks.send(move |s| {
+                        if let Phase::Installing {
+                            done: d, total: t, ..
+                        } = &mut s.phase
+                        {
+                            (*d, *t) = (done, total);
+                        }
+                    });
+                }
+            };
+            let r = installer::install(installer::DOWNLOADS, &managed, progress).await;
+            move |s: &mut Self| match r {
+                Ok(b) => s.use_rclone(Some(b.path)),
+                Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
+            }
+        });
+        self.phase = Phase::Installing {
+            done: 0,
+            total: None,
+            task,
+        };
+    }
+
+    pub fn start(&mut self, binary: PathBuf) {
+        let config = std::env::var_os("RCLONE_CONFIG").map(PathBuf::from);
+        let rclone = Rclone {
+            binary,
+            config,
+            config_password: None,
+        };
+        match Core::start(&self.tasks, rclone, self.store.clone(), &self.data) {
+            Ok(core) => self.run(core),
+            Err(e) => self.phase = Phase::NeedRclone(sentence(&e.to_string())),
+        }
+    }
+
+    pub fn run(&mut self, core: Core) {
+        let jobs = core.jobs.jobs();
+        self.seen_jobs = jobs.iter().map(|j| (j.id, j.state)).collect();
+        self.was_ready = false;
+        self.phase = Phase::Running(Box::new(core));
+    }
+
+    pub fn unlock(&mut self) {
+        let password = std::mem::take(&mut self.password);
+        if let Some(daemon) = self.core().and_then(|c| c.daemon.clone()) {
+            let mut answer = daemon.state();
+            answer.mark_unchanged();
+            self.unlocking = Some(answer);
+            daemon.unlock(password);
+        }
+    }
+
+    pub fn is_unlocking(&self) -> bool {
+        let waiting = |a: &watch::Receiver<_>| !a.has_changed().unwrap_or(true);
+        self.unlocking.as_ref().is_some_and(waiting)
+    }
+
+    /// Reacts to changes in the engine. Called once per frame, before drawing.
+    pub fn tick(&mut self) {
+        let Some(core) = self.core() else { return };
+        let state = core.daemon_state.borrow().clone();
+        let ready = matches!(state, DaemonState::Ready { .. });
+        let jobs = core.jobs.jobs();
+        let mut refresh = vec![];
+        for job in &jobs {
+            let before = self.seen_jobs.insert(job.id, job.state);
+            if before != Some(job.state) && job.state.is_finished() {
+                refresh.extend([job.spec.to.clone(), job.spec.from.clone()]);
+            }
+        }
+        for place in refresh {
+            self.refresh_place(&place);
+        }
+        if ready && !self.was_ready {
+            self.was_ready = true;
+            self.password.clear();
+            self.unlocking = None;
+            if self.places.loaded {
+                for side in [Side::Left, Side::Right] {
+                    self.refresh(side);
+                }
+            }
+            self.load_places();
+        }
+        self.was_ready = ready;
+    }
+
+    // Browsing
+
+    pub fn load_places(&mut self) {
+        let Some(core) = self.core().cloned() else {
+            return;
+        };
+        self.tasks.run(async move {
+            let (remotes, disks) = tokio::join!(core.remotes.list(), core.client.disks());
+            // Older rclone versions cannot list drives.
+            let mut local: Vec<_> = disks.unwrap_or_default().iter().map(|d| local(d)).collect();
+            if local.is_empty() {
+                let home = std::env::home_dir().unwrap_or_default();
+                let root = home.ancestors().last().unwrap_or(&home).to_path_buf();
+                local = vec![Location::local(&home), Location::local(&root)];
+            }
+            move |s: &mut Self| {
+                let first = !s.places.loaded;
+                s.places.loaded = true;
+                s.places.local = local;
+                s.places.error = None;
+                match remotes {
+                    Ok(r) => s.places.remotes = r,
+                    Err(e) => s.places.error = Some(e.to_string()),
+                }
+                if first {
+                    s.restore_panes();
+                }
+            }
+        });
+    }
+
+    /// Opens what was open last time, or the first remote beside this computer.
+    fn restore_panes(&mut self) {
+        let remote = self.places.remotes.first();
+        let first = [
+            remote.map(|r| Location::remote(&r.name)),
+            self.places.local.first().cloned(),
+        ];
+        for (side, first) in [Side::Left, Side::Right].into_iter().zip(first) {
+            if self.pane(side).tab().at.is_some() {
+                continue;
+            }
+            let saved = self.store.setting(pane_key(side)).ok().flatten();
+            let saved = saved.and_then(|s| serde_json::from_str::<Location>(&s).ok());
+            let known = |l: &Location| {
+                l.is_local() || self.places.remotes.iter().any(|r| r.name == l.root_name())
+            };
+            let at = saved.filter(known).or(first);
+            self.open(side, at);
+            self.pane_mut(side).tab_mut().forget_history();
+        }
+    }
+
+    pub fn open(&mut self, side: Side, at: Option<Location>) {
+        let load = self.pane_mut(side).tab_mut().open(at);
+        self.load(load);
+        self.remember(side);
+    }
+    pub fn go_up(&mut self, side: Side) {
+        let load = self.pane_mut(side).tab_mut().go_up();
+        self.load(load);
+        self.remember(side);
+    }
+    pub fn go_back(&mut self, side: Side) {
+        let load = self.pane_mut(side).tab_mut().go_back();
+        self.load(load);
+        self.remember(side);
+    }
+    pub fn refresh(&mut self, side: Side) {
+        let load = self.pane_mut(side).tab_mut().refresh();
+        self.load(load);
+    }
+    pub fn new_tab(&mut self, side: Side) {
+        let mut tab = crate::pane::Tab::new(self.next_id());
+        let load = tab.open(self.pane(side).tab().at.clone());
+        let pane = self.pane_mut(side);
+        pane.tabs.push(tab);
+        pane.active = pane.tabs.len() - 1;
+        self.load(load);
+    }
+
+    fn remember(&self, side: Side) {
+        let Some(at) = self.pane(side).tab().at.clone() else {
+            return;
+        };
+        let store = self.store.clone();
+        self.tasks.run(async move {
+            let text = serde_json::to_string(&at).unwrap_or_default();
+            let _ = store.set_setting(pane_key(side), Some(&text));
+            |_: &mut Self| {}
+        });
+    }
+
+    fn load(&self, load: Option<Load>) {
+        let (Some(load), Some(core)) = (load, self.core().cloned()) else {
+            return;
+        };
+        if load.new_fs {
+            let (files, load) = (core.files.clone(), load.clone());
+            self.tasks.run(async move {
+                let (about, features) =
+                    tokio::join!(files.about(&load.at), files.features(&load.at));
+                move |s: &mut Self| {
+                    if let Some(tab) = s.tab(load.tab)
+                        && tab.at.as_ref().is_some_and(|a| a.fs == load.at.fs)
+                    {
+                        tab.about = about.ok();
+                        tab.features = features.unwrap_or_default();
+                    }
+                }
+            });
+        }
+        self.tasks.run(async move {
+            let r = core.files.list(&load.at).await;
+            move |s: &mut Self| {
+                if let Some(tab) = s.tab(load.tab) {
+                    tab.loaded(load.request, r.map_err(|e| e.to_string()));
+                }
+            }
+        });
+    }
+
+    fn tab(&mut self, id: u64) -> Option<&mut crate::pane::Tab> {
+        let mut tabs = self.panes.iter_mut().flat_map(|p| &mut p.tabs);
+        tabs.find(|t| t.id == id)
+    }
+
+    /// Reads again every tab that shows `place`.
+    pub fn refresh_place(&mut self, place: &Location) {
+        let tabs = self.panes.iter_mut().flat_map(|p| &mut p.tabs);
+        let loads: Vec<_> = tabs
+            .filter(|t| {
+                t.at.as_ref()
+                    .is_some_and(|a| place.contains(a) && a.contains(place))
+            })
+            .map(|t| t.refresh())
+            .collect();
+        for load in loads {
+            self.load(load);
+        }
+    }
+
+    // Actions
+
+    pub fn show(&mut self, dialog: Dialog) -> u64 {
+        self.close_dialog();
+        self.dialog = Some(dialog);
+        self.dialog_id += 1;
+        self.dialog_id
+    }
+    pub fn close_dialog(&mut self) {
+        if let Some(d) = self.dialog.take() {
+            d.abandon();
+        }
+    }
+    /// The dialog a background result belongs to, if it is still open.
+    pub fn dialog_for(&mut self, id: u64) -> Option<&mut Dialog> {
+        self.dialog.as_mut().filter(|_| self.dialog_id == id)
+    }
+
+    fn selected(&self, side: Side) -> Option<(Location, Vec<Item>)> {
+        let tab = self.pane(side).tab();
+        let items = tab.selection();
+        (!items.is_empty()).then(|| Some((tab.at.clone()?, items)))?
+    }
+
+    /// Copies or moves the selection to the other pane.
+    /// `ask` always shows the options; otherwise a copy that replaces nothing just starts.
+    pub fn transfer(&mut self, from: Side, kind: JobKind, ask: bool) {
+        let Some((at, items)) = self.selected(from) else {
+            return;
+        };
+        let Some(to) = self.pane(from.other()).tab().at.clone() else {
+            return self.notify("Open a folder in the other pane first.");
+        };
+        self.prepare(kind, at, items, to, ask);
+    }
+
+    pub fn prepare(
+        &mut self,
+        kind: JobKind,
+        from: Location,
+        items: Vec<Item>,
+        to: Location,
+        ask: bool,
+    ) {
+        let spec = JobSpec {
+            kind,
+            from,
+            items,
+            to,
+            existing: Existing::Overwrite,
+            per_file_limit: None,
+            dry_run: false,
+        };
+        self.check(spec, ask || kind == JobKind::Move);
+    }
+
+    fn check(&mut self, spec: JobSpec, ask: bool) {
+        if let Err(e) = spec.check() {
+            return self.notify(sentence(&e.to_string()));
+        }
+        let Some(client) = self.core().map(|c| c.client.clone()) else {
+            return;
+        };
+        let id = self.dialog_id + 1;
+        let task = self.tasks.run({
+            let spec = spec.clone();
+            async move {
+                let found = preview::conflicts(&client, &spec).await;
+                move |s: &mut Self| {
+                    let Some(Dialog::Transfer {
+                        conflicts,
+                        ask,
+                        spec,
+                        ..
+                    }) = s.dialog_for(id)
+                    else {
+                        return;
+                    };
+                    if !*ask && found.as_ref().is_ok_and(Vec::is_empty) {
+                        let spec = spec.clone();
+                        s.close_dialog();
+                        return s.submit(spec, None);
+                    }
+                    *ask = true;
+                    *conflicts = Some(found.map_err(|e| e.to_string()));
+                }
+            }
+        });
+        self.show(Dialog::Transfer {
+            spec,
+            conflicts: None,
+            ask,
+            opened: Instant::now(),
+            task,
+        });
+    }
+
+    pub fn submit(&mut self, spec: JobSpec, approved: Option<Approved>) {
+        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let title = job_title(&spec);
+            let r = jobs.submit(spec, approved);
+            move |s: &mut Self| match r {
+                Ok(_) => s.notify(format!("Added to transfers: {title}")),
+                Err(e) => {
+                    s.show(Dialog::message(
+                        "The transfer did not start",
+                        &e.to_string(),
+                    ));
+                }
+            }
+        });
+    }
+
+    pub fn retry(&mut self, id: JobId) {
+        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = jobs.retry(id).await;
+            move |s: &mut Self| {
+                if let Err(e) = r {
+                    s.show(Dialog::message(
+                        "The transfer did not start",
+                        &e.to_string(),
+                    ));
+                }
+            }
+        });
+    }
+
+    /// Shows what making the other pane's folder identical to this one would do.
+    pub fn sync(&mut self, from: Side) {
+        let places = (
+            self.pane(from).tab().at.clone(),
+            self.pane(from.other()).tab().at.clone(),
+        );
+        let (Some(from), Some(to)) = places else {
+            return self.notify("Open a folder in both panes first.");
+        };
+        if from.contains(&to) || to.contains(&from) {
+            return self
+                .notify("One of these folders is inside the other, so they can't be synced.");
+        }
+        let Some(rclone) = self.core().map(|c| c.rclone.clone()) else {
+            return;
+        };
+        let id = self.dialog_id + 1;
+        let (a, b) = (from.clone(), to.clone());
+        let task = self.tasks.run(async move {
+            let r = preview::sync(&rclone, &a, &b).await;
+            move |s: &mut Self| {
+                if let Some(Dialog::Sync { preview, .. }) = s.dialog_for(id) {
+                    *preview = Some(r.map_err(|e| e.to_string()));
+                }
+            }
+        });
+        self.show(Dialog::Sync {
+            action: Action::Sync { from, to },
+            preview: None,
+            typed: String::new(),
+            task,
+        });
+    }
+
+    pub fn ask_delete(&mut self, side: Side) {
+        let Some((from, items)) = self.selected(side) else {
+            return;
+        };
+        let Some(files) = self.core().map(|c| c.files.clone()) else {
+            return;
+        };
+        let id = self.dialog_id + 1;
+        let folders: Vec<_> = items
+            .iter()
+            .filter(|i| i.is_dir)
+            .map(|i| from.join(&i.name))
+            .collect();
+        let known: i64 = items
+            .iter()
+            .filter(|i| !i.is_dir)
+            .map(|i| i.size.max(0))
+            .sum();
+        let loose = items.iter().filter(|i| !i.is_dir).count() as i64;
+        let task = self.tasks.run(async move {
+            let mut total = Some((loose, known));
+            for f in &folders {
+                total = match (total, files.size(f).await) {
+                    (Some((n, b)), Ok(s)) => Some((n + s.count, b + s.bytes)),
+                    _ => None,
+                };
+            }
+            move |s: &mut Self| {
+                if let Some(Dialog::Delete { size, .. }) = s.dialog_for(id) {
+                    *size = Some(total);
+                }
+            }
+        });
+        self.show(Dialog::Delete {
+            action: Action::Delete { from, items },
+            size: None,
+            typed: String::new(),
+            task,
+        });
+    }
+
+    pub fn delete(&mut self, approved: Approved) {
+        let Some(files) = self.core().map(|c| c.files.clone()) else {
+            return;
+        };
+        let Action::Delete { from, items } = approved.action().clone() else {
+            return;
+        };
+        let n = items.len();
+        self.notify(format!("Deleting {}…", format::count(n, "item")));
+        self.tasks.run(async move {
+            let r = files.delete(approved).await;
+            move |s: &mut Self| {
+                s.notice = None;
+                match r {
+                    Ok(failed) if failed.is_empty() => {
+                        s.notify(format!("Deleted {}.", format::count(n, "item")));
+                    }
+                    Ok(failed) => {
+                        let lines = failed.iter().map(|f| format!("{}: {}", f.name, f.error));
+                        s.show(Dialog::Message {
+                            title: format!("{} of {n} could not be deleted", failed.len()),
+                            text: "The rest were deleted.".into(),
+                            details: lines.collect::<Vec<_>>().join("\n"),
+                        });
+                    }
+                    Err(e) => {
+                        s.show(Dialog::message("Deleting stopped", &e.to_string()));
+                    }
+                }
+                s.refresh_place(&from);
+            }
+        });
+    }
+
+    /// Creates a folder, or renames `item` if there is one.
+    pub fn save_name(&mut self) {
+        let id = self.dialog_id;
+        let Some(files) = self.core().map(|c| c.files.clone()) else {
+            return;
+        };
+        let Some(Dialog::Name {
+            at,
+            item,
+            name,
+            busy,
+            error,
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        if *busy {
+            return;
+        }
+        (*busy, *error) = (true, None);
+        let (at, item, name) = (at.clone(), item.clone(), name.clone());
+        self.tasks.run(async move {
+            let r = match &item {
+                Some(item) => files.rename(&at, item, &name).await,
+                None => files.mkdir(&at, &name).await,
+            };
+            move |s: &mut Self| {
+                let failed = r.err().map(|e| sentence(&e.to_string()));
+                let ok = failed.is_none();
+                match (s.dialog_for(id), failed) {
+                    (Some(Dialog::Name { busy, error, .. }), Some(e)) => {
+                        (*busy, *error) = (false, Some(e));
+                    }
+                    (Some(_), None) => s.close_dialog(),
+                    (_, Some(e)) => s.notify(e),
+                    (None, None) => {}
+                }
+                if ok {
+                    for t in s.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+                        if t.at.as_ref() == Some(&at) {
+                            t.selected = [name.clone()].into();
+                            t.cursor = None;
+                        }
+                    }
+                    s.refresh_place(&at);
+                }
+            }
+        });
+    }
+
+    pub fn ask_name(&mut self, side: Side, rename: bool) {
+        let tab = self.pane(side).tab();
+        let Some(at) = tab.at.clone() else { return };
+        let mut item = None;
+        if rename {
+            let mut items = tab.selection();
+            if items.len() != 1 {
+                return;
+            }
+            item = items.pop();
+        }
+        self.show(Dialog::Name {
+            at,
+            name: item.as_ref().map_or(String::new(), |i| i.name.clone()),
+            item,
+            error: None,
+            busy: false,
+        });
+    }
+
+    pub fn public_link(&mut self, side: Side) {
+        let Some((at, items)) = self.selected(side) else {
+            return;
+        };
+        let ([item], Some(files)) = (&items[..], self.core().map(|c| c.files.clone())) else {
+            return;
+        };
+        let at = at.join(&item.name);
+        self.notify("Creating a link…");
+        self.tasks.run(async move {
+            let r = files.public_link(&at).await;
+            move |s: &mut Self| {
+                s.notice = None;
+                s.show(match r {
+                    Ok(url) => Dialog::Link {
+                        name: at.name().to_owned(),
+                        url,
+                    },
+                    Err(e) => Dialog::message("No link was created", &e.to_string()),
+                });
+            }
+        });
+    }
+
+    pub fn details(&mut self, side: Side) {
+        let tab = self.pane(side).tab();
+        let (Some(at), Some(row)) = (tab.at.clone(), tab.cursor_row()) else {
+            return;
+        };
+        let at = at.join(&row.entry.name);
+        let (time, is_dir) = (row.time, row.entry.is_dir);
+        let size = (!is_dir).then_some(Some((1, row.entry.size)));
+        let Some(files) = self.core().map(|c| c.files.clone()) else {
+            return;
+        };
+        let id = self.show(Dialog::Details {
+            at: at.clone(),
+            time,
+            is_dir,
+            size,
+        });
+        if is_dir {
+            self.tasks.run(async move {
+                let total = files.size(&at).await.ok().map(|s| (s.count, s.bytes));
+                move |s: &mut Self| {
+                    if let Some(Dialog::Details { size, .. }) = s.dialog_for(id) {
+                        *size = Some(total);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Opens a folder, or shows details of a file.
+    pub fn activate(&mut self, side: Side) {
+        let tab = self.pane(side).tab();
+        let (Some(at), Some(row)) = (&tab.at, tab.cursor_row()) else {
+            return;
+        };
+        if row.entry.is_dir {
+            let to = at.join(&row.entry.name);
+            self.open(side, Some(to));
+        } else {
+            self.details(side);
+        }
+    }
+
+    /// Files dropped from the desktop onto a pane.
+    pub fn dropped(&mut self, side: Side, paths: Vec<PathBuf>) {
+        let Some(to) = self.pane(side).tab().at.clone() else {
+            return self.notify("Open a folder first, then drop the files on it.");
+        };
+        let Some(parent) = paths.first().and_then(|p| p.parent()).map(Location::local) else {
+            return;
+        };
+        let items = paths.iter().filter_map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            Some(Item {
+                name: p.file_name()?.to_string_lossy().into_owned(),
+                is_dir: meta.is_dir(),
+                size: meta.len() as i64,
+            })
+        });
+        let items = items.collect();
+        self.prepare(JobKind::Copy, parent, items, to, true);
+    }
+
+    pub fn active_jobs(&self) -> usize {
+        let jobs = self.core().map(|c| c.jobs.jobs()).unwrap_or_default();
+        jobs.iter().filter(|j| !j.state.is_finished()).count()
+    }
+
+    pub fn set_limit(&mut self, rate: Option<String>) {
+        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = jobs.set_total_limit(rate.as_deref()).await;
+            move |s: &mut Self| {
+                if let Err(e) = r {
+                    s.notify(sentence(&e.to_string()));
+                }
+            }
+        });
+    }
+
+    pub fn remove_remote(&mut self, name: String) {
+        let Some(remotes) = self.core().map(|c| c.remotes.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = remotes.delete(&name).await;
+            move |s: &mut Self| {
+                match r {
+                    Ok(()) => {
+                        let gone = |l: &Location| !l.is_local() && l.root_name() == name;
+                        for t in s.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+                            if t.at.as_ref().is_some_and(gone) {
+                                let _ = t.open(None);
+                            }
+                        }
+                        s.notify(format!("Removed {name}."));
+                    }
+                    Err(e) => {
+                        s.show(Dialog::message(
+                            "The remote was not removed",
+                            &e.to_string(),
+                        ));
+                    }
+                }
+                s.load_places();
+            }
+        });
+    }
+}
+
+fn pane_key(side: Side) -> &'static str {
+    match side {
+        Side::Left => "left_pane",
+        Side::Right => "right_pane",
+    }
+}
+
+fn local(path: &str) -> Location {
+    Location::local(std::path::Path::new(path))
+}
+
+/// `Copy Trip`, `Move 3 items`.
+pub fn job_title(spec: &JobSpec) -> String {
+    let verb = match spec.kind {
+        JobKind::Copy => "Copy",
+        JobKind::Move => "Move",
+        JobKind::Sync => return format!("Sync {}", spec.from.name()),
+    };
+    match &spec.items[..] {
+        [one] => format!("{verb} {}", one.name),
+        [first, second] => format!("{verb} {} and {}", first.name, second.name),
+        [first, rest @ ..] => format!("{verb} {} and {} more", first.name, rest.len()),
+        [] => verb.into(),
+    }
+}
+
+/// Error text as a sentence.
+pub fn sentence(text: &str) -> String {
+    let mut c = text.trim().chars();
+    let Some(first) = c.next() else {
+        return String::new();
+    };
+    let mut out: String = if text.trim().starts_with("rclone") {
+        text.trim().to_owned() // Always written in lower case.
+    } else {
+        first.to_uppercase().chain(c).collect()
+    };
+    if !out.ends_with(['.', '!', '?', '…']) {
+        out.push('.');
+    }
+    out
+}
+
+/// What to do about a common rclone error. `None` if the raw message must speak for itself.
+pub fn advice(raw: &str) -> Option<&'static str> {
+    let text = raw.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    Some(
+        if has(&[
+            "no such host",
+            "dial tcp",
+            "network is unreachable",
+            "i/o timeout",
+        ]) {
+            "The service can't be reached. Check your internet connection, then try again."
+        } else if has(&[
+            "invalid_grant",
+            "token expired",
+            "expired token",
+            "couldn't fetch token",
+            "empty token",
+        ]) {
+            "Your sign-in is no longer valid. Edit this remote and sign in again."
+        } else if has(&[
+            "quota",
+            "no space left",
+            "not enough space",
+            "insufficient storage",
+            "insufficient space",
+        ]) {
+            "The destination is out of space. Free some up, then retry."
+        } else if has(&["rate limit", "too many requests", "ratelimit"]) {
+            "The service is limiting how fast it can be used. Wait a few minutes, then retry."
+        } else if has(&[
+            "access is denied",
+            "permission denied",
+            "forbidden",
+            "insufficient permissions",
+        ]) {
+            "You don't have permission to do this here."
+        } else if has(&["directory not found", "object not found", "file not found"]) {
+            "It is no longer there. It may have been moved, renamed or deleted."
+        } else if has(&["lost contact with rclone", "rclone is not running"]) {
+            "rclone stopped and is being restarted. Refresh to see whether the change was made."
+        } else {
+            return None;
+        },
+    )
+}
