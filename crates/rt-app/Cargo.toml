@@ -1,0 +1,20 @@
+[package]
+name = "rt-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "remotarium_app"
+
+[[bin]]
+name = "remotarium"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui-phosphor = "0.15"
+
+[dev-dependencies]
+egui_kittest.workspace = true
