@@ -448,8 +448,24 @@ fn refused(name: &str) -> Option<&'static str> {
 
 /// Other programs can read arguments, so these go to rclone another way.
 pub fn is_secret(name: &str) -> bool {
-    let words = ["pass", "password", "password2", "secret", "token", "key"];
-    name.split('-').any(|w| words.contains(&w)) && name != "password-command"
+    let words = [
+        "pass",
+        "password",
+        "password2",
+        "passphrase",
+        "secret",
+        "token",
+        "key",
+        "credentials",
+        "authorization",
+        "sas",
+        // They can hold a login.
+        "header",
+        "headers",
+    ];
+    let known = name.split('-').any(|w| words.contains(&w)) || name.ends_with("connection-string");
+    let harmless = ["password-command", "dump-headers"];
+    known && !harmless.contains(&name) && !name.ends_with("client-credentials")
 }
 
 type Words = (Vec<String>, Vec<(String, String)>);
@@ -534,8 +550,11 @@ impl Call {
                 return Err(OptionError::Refused(name, why).into());
             }
             if is_secret(&name) {
-                let name = name.replace('-', "_").to_uppercase();
-                env.push((format!("RCLONE_{name}"), value));
+                let key = format!("RCLONE_{}", name.replace('-', "_").to_uppercase());
+                if env.iter().any(|(k, _)| *k == key) {
+                    return Err(OptionError::Refused(name, "it is there twice").into());
+                }
+                env.push((key, value));
             } else {
                 args.push(format!("--{name}={value}"));
             }
@@ -947,6 +966,38 @@ mod tests {
         assert_eq!(args, ["lsf", "--max-depth=1", "--", "x:"]);
         assert_eq!(env, [("RCLONE_SFTP_PASS".into(), "hunter2".into())]);
         assert_eq!(c.text(), "rclone lsf --max-depth=1 x: --sftp-pass=…");
+    }
+
+    #[test]
+    fn every_kind_of_secret_is_known() {
+        for name in [
+            "azureblob-sas-url",
+            "azurefiles-connection-string",
+            "drive-service-account-credentials",
+            "storj-passphrase",
+            "sugarsync-authorization",
+            "header",
+            "header-upload",
+            "webdav-headers",
+            "drive-token",
+            "crypt-password2",
+        ] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in [
+            "checksum",
+            "drive-client-credentials",
+            "webdav-url",
+            "password-command",
+        ] {
+            assert!(!is_secret(name), "{name}");
+        }
+        // rclone takes only one from the environment, and would drop the others.
+        let mut c = call("lsf", &["x:"]);
+        c.more = "--header 'A: 1' --header 'B: 2'".into();
+        assert!(c.check().is_err());
+        c.more = "--header 'A: 1'".into();
+        assert!(c.check().is_ok() && !c.text().contains("A: 1"));
     }
 
     #[test]

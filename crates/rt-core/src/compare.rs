@@ -38,6 +38,8 @@ pub struct Comparison {
     /// What went wrong. If there is anything, the lists are not complete.
     pub problems: Vec<String>,
     pub done: bool,
+    /// rclone said how many differences there are, which it does at the very end.
+    pub counted: bool,
 }
 
 #[derive(Deserialize)]
@@ -96,20 +98,22 @@ impl Compare {
                 run.wait().await
             };
             let end = work.await;
-            out.update(|c| {
-                c.done = true;
-                if let Err(e) = end
-                    && c.found.is_empty()
-                    && c.problems.is_empty()
-                {
-                    c.problems.push(message(&e));
-                }
-            });
+            out.update(|c| c.end(end));
         })
     }
 }
 
 impl Comparison {
+    fn end(&mut self, end: Result<(), String>) {
+        self.done = true;
+        if let Err(e) = end
+            && !self.counted
+            && self.problems.is_empty()
+        {
+            self.problems.push(message(&e));
+        }
+    }
+
     fn line(&mut self, line: &str) {
         let Some((sign, path)) = line.split_at_checked(2) else {
             return;
@@ -133,6 +137,7 @@ impl Comparison {
         let Ok(log) = serde_json::from_str::<Log>(line) else {
             return;
         };
+        self.counted |= log.msg.ends_with(" differences found");
         let answer = is_answer(&log.msg);
         let unread = log.msg.starts_with("improperly formatted");
         let bad = log.level == "error" || log.level == "critical";
@@ -154,4 +159,23 @@ async fn exists(rclone: &Rclone, place: &str) -> Result<(), String> {
     let run = Run::start(rclone, &args, None).map_err(|e| e.to_string())?;
     let end = run.wait().await;
     end.map_err(|e| format!("{place}: {}", message(&e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_breaks_off_is_not_complete() {
+        let log = r#"{"level":"notice","msg":"1 differences found"}"#;
+        for (whole, problems) in [(true, 0), (false, 1)] {
+            let mut c = Comparison::default();
+            c.line("* a.txt");
+            if whole {
+                c.log(log);
+            }
+            c.end(Err("rclone stopped".into()));
+            assert_eq!((c.done, c.problems.len()), (true, problems));
+        }
+    }
 }

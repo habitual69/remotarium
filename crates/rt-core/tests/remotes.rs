@@ -243,7 +243,7 @@ async fn encrypting_keeps_the_remotes_and_a_backup() {
 #[tokio::test]
 async fn empty_passwords_change_nothing() {
     let s = setup(OLD).await;
-    for bad in ["", " ", "a\nb"] {
+    for bad in ["", " ", "a\nb", " a", "a ", "a\u{a0}", "a\tb"] {
         assert!(s.remotes.encrypt(Some(bad)).await.is_err(), "{bad:?}");
     }
     assert_eq!((s.config().as_str(), s.backups().len()), (OLD, 0));
