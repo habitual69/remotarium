@@ -146,6 +146,15 @@ impl Location {
         }
     }
 
+    /// Whether both are on one drive or remote, so that a move need not send anything.
+    pub fn same_drive(&self, other: &Self) -> bool {
+        let top = Self {
+            fs: self.fs.clone(),
+            path: String::new(),
+        };
+        top.contains(other)
+    }
+
     /// Whether `other` is this place or somewhere below it.
     pub fn contains(&self, other: &Self) -> bool {
         let fold = |s: &str| {

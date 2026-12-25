@@ -9,6 +9,7 @@ use crate::{
     state::{State, job_title, sentence},
     widgets::transfer_options::Matching,
 };
+use eframe::egui::Modifiers;
 use rt_core::{
     command_line::{self, Shell},
     jobs::{Consent, Existing, JobId, JobKind, JobSpec},
@@ -40,6 +41,17 @@ impl State {
             return self.notify("Open a folder in the other pane first.");
         };
         self.prepare(kind, at, items, to, ask);
+    }
+
+    /// What dropping the selection on a folder would do. As in Explorer: a move within a drive
+    /// and a copy to another one, always a move with Shift, always a copy with Ctrl.
+    /// `None` if it can't go there.
+    pub fn drag_to(&self, from: Side, to: &Location, keys: Modifiers) -> Option<JobSpec> {
+        let (at, items) = self.selected(from)?;
+        let moves = keys.shift || !keys.command && at.same_drive(to);
+        let kind = if moves { JobKind::Move } else { JobKind::Copy };
+        let spec = JobSpec::new(kind, at, items, to.clone());
+        spec.check().is_ok().then_some(spec)
     }
 
     pub fn prepare(

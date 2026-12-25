@@ -1,7 +1,7 @@
 //! Whole tasks, done by clicking and typing, against the real rclone.
 mod common;
 use common::{Real, Ui, until};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     pane::{Listing, Side},
@@ -117,22 +117,107 @@ fn replacing_a_file_asks_first() {
     );
 }
 
-#[test]
-fn dragging_to_the_other_pane_copies() {
-    let env = Real::new("");
-    env.file("left/f.txt", "x");
-    let mut h = open(&env);
-    let from = h.get_by_label("f.txt").rect().center();
+/// Drags what has this label to a place on the screen, with keys held down at the end.
+fn drag(h: &mut Ui, label: &str, to: egui::Pos2, keys: Modifiers) {
+    let from = h.get_all_by_label(label).next().unwrap().rect().center();
     h.drag_at(from);
     h.step();
     for i in 1..=10 {
-        h.hover_at(from + eframe::egui::vec2(60.0 * i as f32, 20.0));
+        h.hover_at(from + (to - from) * (i as f32 / 10.0));
         h.step();
     }
-    assert!(sees(&h, "f.txt"));
-    h.drop_at(from + eframe::egui::vec2(600.0, 200.0));
-    until(&mut h, "the copy", |h| names(h, Side::Right) == ["f.txt"]);
+    h.event(egui::Event::ModifiersChanged(keys));
+    h.step();
+    h.drop_at(to);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+}
+/// An empty spot in the list of this pane.
+fn spot(h: &Ui, side: Side) -> egui::Pos2 {
+    let width = h.ctx.content_rect().width();
+    egui::pos2(width * if side == Side::Left { 0.3 } else { 0.7 }, 480.0)
+}
+/// `box:` is the folder `right`, but another drive to the app.
+fn two_drives() -> (Real, Ui) {
+    let env = Real::new("");
+    let root = env.path("right").to_string_lossy().replace('\\', "/");
+    let config = format!("[box]\ntype = alias\nremote = {root}\n");
+    std::fs::write(env.path("rclone.conf"), config).unwrap();
+    env.file("left/f.txt", "x");
+    env.file("left/Sub/old.txt", "x");
+    env.file("right/Trip/old.txt", "x");
+    let mut h = open(&env);
+    let at = Some(Location::remote("box"));
+    h.state_mut().state.open(Side::Right, at);
+    until(&mut h, "both", |h| {
+        names(h, Side::Left) == ["Sub", "f.txt"] && names(h, Side::Right) == ["Trip"]
+    });
+    (env, h)
+}
+
+#[test]
+fn dragging_within_a_drive_moves() {
+    let env = Real::new("");
+    env.file("left/f.txt", "x");
+    env.file("left/g.txt", "x");
+    env.file("left/Sub/old.txt", "x");
+    let mut h = open(&env);
+    // Onto a folder in the same list.
+    let sub = h.get_by_label("Sub").rect().center();
+    drag(&mut h, "f.txt", sub, Modifiers::NONE);
+    until(&mut h, "the move", |h| {
+        names(h, Side::Left) == ["Sub", "g.txt"]
+    });
+    assert!(env.path("left/Sub/f.txt").exists());
+    // Into the other pane, which shows the same drive.
+    let to = spot(&h, Side::Right);
+    drag(&mut h, "g.txt", to, Modifiers::NONE);
+    until(&mut h, "the other move", |h| {
+        names(h, Side::Right) == ["g.txt"] && names(h, Side::Left) == ["Sub"]
+    });
+    assert!(!env.path("left/g.txt").exists());
+    // With Ctrl it is a copy.
+    let sub = h.get_by_label("Sub").rect().center();
+    drag(&mut h, "g.txt", sub, Modifiers::COMMAND);
+    let copy = env.path("left/Sub/g.txt");
+    until(&mut h, "the copy", |_| copy.exists());
+    assert!(env.path("right/g.txt").exists());
+}
+
+#[test]
+fn dragging_to_another_drive_copies_and_shift_moves() {
+    let (env, mut h) = two_drives();
+    let to = spot(&h, Side::Right);
+    drag(&mut h, "f.txt", to, Modifiers::NONE);
+    until(&mut h, "the copy", |h| {
+        names(h, Side::Right) == ["Trip", "f.txt"]
+    });
     assert!(env.path("left/f.txt").exists());
+    // Into a folder there.
+    let trip = h.get_by_label("Trip").rect().center();
+    drag(&mut h, "f.txt", trip, Modifiers::SHIFT);
+    until(&mut h, "the move", |h| names(h, Side::Left) == ["Sub"]);
+    assert!(env.path("right/Trip/f.txt").exists());
+}
+
+#[test]
+fn dragging_asks_before_it_replaces_and_never_into_itself() {
+    let env = Real::new("");
+    env.file("left/f.txt", "new");
+    env.file("left/Sub/f.txt", "older");
+    let mut h = open(&env);
+    let sub = h.get_by_label("Sub").rect().center();
+    drag(&mut h, "Sub", sub + egui::vec2(20.0, 3.0), Modifiers::NONE);
+    let own = spot(&h, Side::Left);
+    drag(&mut h, "Sub", own, Modifiers::SHIFT);
+    assert!(h.state().state.dialog.is_none());
+    drag(&mut h, "f.txt", sub, Modifiers::NONE);
+    until(&mut h, "the question", |h| sees(h, "Replace them"));
+    let text = std::fs::read_to_string(env.path("left/Sub/f.txt")).unwrap();
+    assert_eq!(
+        (text.as_str(), env.path("left/f.txt").exists()),
+        ("older", true)
+    );
 }
 
 #[test]

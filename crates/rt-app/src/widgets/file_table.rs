@@ -6,14 +6,35 @@ use crate::{
     theme::{ROW, Tokens, regular},
 };
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, ScrollArea, Sense, Ui, pos2,
+    self, Align2, Color32, CornerRadius, DragAndDrop, ScrollArea, Sense, Ui, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
 use egui_phosphor::regular as icon;
+use rt_core::location::Location;
 
 /// Carried while files are dragged from one pane to another.
 pub struct Dragged(pub Side);
+
+/// The folder under the pointer while files are dragged, and where to mark it.
+#[derive(Clone)]
+pub struct Under(pub Location, pub egui::Rect);
+
+pub fn under_id() -> egui::Id {
+    egui::Id::unique("drop_under")
+}
+
+/// Lets dragged files be dropped here. Later calls win, so call the inner ones last.
+pub fn drop_target(ui: &Ui, rect: egui::Rect, to: impl FnOnce() -> Option<Location>) {
+    let rect = rect.intersect(ui.clip_rect());
+    let over = |p| rect.contains(p);
+    if DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx())
+        && ui.ctx().pointer_latest_pos().is_some_and(over)
+        && let Some(to) = to()
+    {
+        ui.data_mut(|d| d.insert_temp(under_id(), Under(to, rect)));
+    }
+}
 
 #[derive(Default)]
 pub struct Events {
@@ -50,11 +71,31 @@ pub fn show(ui: &mut Ui, side: Side, tab: &mut Tab) -> Events {
         }
     }
     area.show_rows(ui, ROW, tab.shown.len(), |ui, range| {
+        scroll_while_dragging(ui);
         for position in range {
             row(ui, side, tab, position, &mut events);
         }
     });
     events
+}
+
+/// Near the top or bottom edge, so that files can be dropped on a folder out of view.
+fn scroll_while_dragging(ui: &Ui) {
+    let (view, pointer) = (ui.clip_rect(), ui.ctx().pointer_latest_pos());
+    let Some(p) = pointer.filter(|p| view.contains(*p)) else {
+        return;
+    };
+    if !DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) {
+        return;
+    }
+    let edge = ROW * 1.2;
+    let up = (edge - (p.y - view.top())).max(0.0);
+    let down = (edge - (view.bottom() - p.y)).max(0.0);
+    if up + down > 0.0 {
+        let speed = (up - down) * 12.0 * ui.input(|i| i.stable_dt).min(0.1);
+        ui.scroll_with_delta_animation(vec2(0.0, speed), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
 }
 
 fn header(ui: &mut Ui, tab: &mut Tab) {
@@ -189,6 +230,11 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
         }
     }
     resp.dnd_set_drag_payload(Dragged(side));
+    let r = &tab.rows[index];
+    if r.entry.is_dir {
+        let to = || Some(tab.at.as_ref()?.join(&r.entry.name));
+        drop_target(ui, bar, to);
+    }
     if resp.clicked() {
         let m = ui.input(|i| i.modifiers);
         tab.click(position, m.command, m.shift);

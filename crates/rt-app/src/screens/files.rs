@@ -5,8 +5,9 @@ use crate::{
     pane::{Listing, Side},
     state::{HIDDEN_KEY, Screen, State, advice, sentence},
     theme::{RADIUS, ROW, Tokens, regular, semibold},
+    transfers::Start,
     widgets::{
-        file_table::{self, Dragged},
+        file_table::{self, Dragged, Under, drop_target, under_id},
         option_form::input,
     },
 };
@@ -240,6 +241,7 @@ fn tabs(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 });
                 let fill = if on { t.selection } else { t.panel };
                 let r = ui.add(Button::new(text).fill(fill).stroke(Stroke::NONE));
+                drop_target(ui, r.rect, || pane.tabs[i].at.clone());
                 if r.clicked() {
                     pane.active = i;
                 }
@@ -351,7 +353,7 @@ fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<A
     };
     let note = if shared { ", shared with me" } else { "" };
     let text = format!("{glyph}  {name}{note}  {}", icon::CARET_DOWN);
-    ui.menu_button(RichText::new(text).font(semibold(14.0)), |ui| {
+    let button = ui.menu_button(RichText::new(text).font(semibold(14.0)), |ui| {
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             for r in &s.places.remotes {
                 if ui.button(format!("{}  {}", icon::CLOUD, r.name)).clicked() {
@@ -380,6 +382,14 @@ fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<A
                 }
             }
         });
+    });
+    // Dropping on it means the top of this drive.
+    drop_target(ui, button.response.rect, || {
+        let fs = at?.fs.clone();
+        Some(Location {
+            fs,
+            path: String::new(),
+        })
     });
 }
 
@@ -424,7 +434,9 @@ fn crumbs(ui: &mut Ui, at: &Location, todo: &mut Option<Act>) {
             let b = Button::new(RichText::new(name).color(color))
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE);
-            if ui.add(b.truncate()).clicked() {
+            let r = ui.add(b.truncate());
+            drop_target(ui, r.rect, || Some(p.clone()));
+            if r.clicked() {
                 *todo = Some(Act::Open(Some(p)));
             }
         }
@@ -578,7 +590,9 @@ fn places(ui: &mut Ui, s: &State, todo: &mut Option<Act>) {
                             .stroke(Stroke::NONE)
                             .right_text("")
                             .min_size(egui::vec2(ui.available_width(), 34.0));
-                        if ui.add(b).clicked() {
+                        let r = ui.add(b);
+                        drop_target(ui, r.rect, || Some(at.clone()));
+                        if r.clicked() {
                             *todo = Some(Act::Open(Some(at)));
                         }
                     };
@@ -670,7 +684,7 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drop")));
     let mark = |rect: Rect| {
         painter.rect_stroke(
-            rect.shrink(3.0),
+            rect.shrink(1.0),
             RADIUS,
             (2.0, t.accent),
             egui::StrokeKind::Inside,
@@ -691,30 +705,56 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
         return s.dropped(side, files);
     }
 
+    let folder = ctx.data_mut(|d| {
+        let folder = d.get_temp::<Under>(under_id());
+        d.remove::<Under>(under_id());
+        folder
+    });
     let Some(drag) = DragAndDrop::payload::<Dragged>(ctx) else {
         return;
     };
     let from = drag.0;
-    let target = under.filter(|(side, _)| *side != from && s.pane(*side).tab().at.is_some());
-    let shift = ctx.input(|i| i.modifiers.shift);
+    // A folder under the pointer, or else the one that the whole pane shows.
+    let to = folder.or_else(|| {
+        let (side, rect) = under?;
+        Some(Under(s.pane(side).tab().at.clone()?, rect))
+    });
+    let keys = ctx.input(|i| i.modifiers);
+    let spec = to.as_ref().and_then(|to| s.drag_to(from, &to.0, keys));
     if let Some(p) = pointer {
         let n = crate::format::count(s.pane(from).tab().selection().len(), "item");
-        let text = format!("{} {n}", if shift { "Move" } else { "Copy" });
+        let text = match &spec {
+            Some(spec) => {
+                let verb = match spec.kind {
+                    JobKind::Move => "Move",
+                    _ => "Copy",
+                };
+                format!("{verb} {n} to {}", spec.to.name())
+            }
+            None => n,
+        };
         let g = painter.layout_no_wrap(text, regular(13.0), t.text);
-        let at = p + egui::vec2(14.0, 10.0);
-        painter.rect_filled(
-            Rect::from_min_size(at, g.size()).expand(6.0),
+        let mut at = p + egui::vec2(14.0, 10.0);
+        // Stay inside the window.
+        at.x = at.x.min(ctx.content_rect().right() - g.size().x - 10.0);
+        let back = Rect::from_min_size(at, g.size()).expand(6.0);
+        painter.rect(
+            back,
             RADIUS,
             t.raised,
+            (1.0, t.line),
+            egui::StrokeKind::Inside,
         );
         painter.galley(at, g, t.text);
     }
-    if let Some((_, rect)) = target {
-        mark(rect);
-        if ctx.input(|i| i.pointer.any_released()) {
-            DragAndDrop::clear_payload(ctx);
-            let kind = if shift { JobKind::Move } else { JobKind::Copy };
-            act(s, from, Act::Transfer(kind, false));
-        }
+    let (Some(spec), Some(Under(_, rect))) = (spec, to) else {
+        return;
+    };
+    mark(rect);
+    if ctx.input(|i| i.pointer.any_released()) {
+        DragAndDrop::clear_payload(ctx);
+        s.active = from;
+        // Asks only if something would be replaced.
+        s.check(spec, Start::default());
     }
 }
