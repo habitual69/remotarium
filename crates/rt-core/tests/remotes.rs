@@ -210,3 +210,39 @@ async fn an_edited_remote_uses_its_new_settings_at_once() {
     assert_eq!(step, Step::Done);
     assert_eq!(client.list("mine:", "").await.unwrap()[0].name, "b.txt");
 }
+
+#[tokio::test]
+async fn encrypting_keeps_the_remotes_and_a_backup() {
+    let s = setup(OLD).await;
+    let r = s.remotes.encrypt(Some("p w\u{e9}")).await;
+    r.unwrap();
+    assert!(s.config().contains("RCLONE_ENCRYPT_V") && !s.config().contains("alias"));
+    assert!(s.remotes.is_encrypted().await.unwrap());
+    assert_eq!(s.backups(), [OLD]);
+
+    // A new rclone with that password reads it.
+    let rclone = s.env.rclone.clone();
+    rclone.config_password.set(Some("p w\u{e9}".into()));
+    let d = s.env.daemon().await;
+    let again = Remotes::new(d.client(), rclone.clone(), s.env.dir.path().join("backups"));
+    assert_eq!(again.list().await.unwrap()[0].name, "old");
+    again.encrypt(Some("other")).await.unwrap();
+    // The old password is of no use any more, also not to remove the new one.
+    assert!(matches!(
+        again.encrypt(None).await,
+        Err(RemoteError::Encryption(_))
+    ));
+    rclone.config_password.set(Some("other".into()));
+    again.encrypt(None).await.unwrap();
+    assert_eq!(s.config().trim(), OLD.trim());
+    assert!(!again.is_encrypted().await.unwrap());
+}
+
+#[tokio::test]
+async fn empty_passwords_change_nothing() {
+    let s = setup(OLD).await;
+    for bad in ["", " ", "a\nb"] {
+        assert!(s.remotes.encrypt(Some(bad)).await.is_err(), "{bad:?}");
+    }
+    assert_eq!((s.config().as_str(), s.backups().len()), (OLD, 0));
+}

@@ -135,6 +135,30 @@ async fn newest(http: &reqwest::Client, base: &str) -> Result<String, InstallErr
     Ok(version.to_owned())
 }
 
+/// The newest release of this app: its version and its page. `repository` is `owner/name` on
+/// the service at `base`.
+pub async fn app_release(
+    base: &str,
+    repository: &str,
+    proxy: &Proxy,
+) -> Result<(String, String), InstallError> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+        html_url: String,
+    }
+    let url = format!("{base}/repos/{repository}/releases/latest");
+    let reply = get(&http(base, proxy)?, &url).await?;
+    let text = reply.text().await.map_err(failed)?;
+    let release: Release =
+        serde_json::from_str(&text).map_err(|e| InstallError::Download(e.to_string()))?;
+    // The page is opened in a browser, so it must be a web address.
+    if !release.html_url.starts_with("https://") {
+        return Err(InstallError::Download("unexpected address".into()));
+    }
+    Ok((release.tag_name, release.html_url))
+}
+
 pub fn is_newer(new: &str, old: &str) -> bool {
     let all = |v: &str| {
         let patch = v

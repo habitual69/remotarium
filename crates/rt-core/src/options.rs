@@ -2,6 +2,7 @@
 //!
 //! rclone ignores names it does not know in an API call. For an exclude rule in a sync that
 //! would mean deleted files, so every option is looked up, converted and then confirmed.
+use crate::{cli::Rclone, runner::Run};
 use rt_rc::{Client, RcError, types::ProviderOption};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -81,6 +82,42 @@ const ONLY_AT_START: [&str; 23] = [
     "use-mmap",
     "user-agent",
 ];
+
+/// Options for every rclone that this app starts, as they go into its environment. rclone
+/// skips unknown names there, so [`accepted`] must be asked first.
+pub fn everywhere(options: &Options) -> Result<Vec<(String, String)>, OptionError> {
+    let mut all = vec![];
+    for (name, value) in options.iter() {
+        let refused = REFUSED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, why)| *why);
+        let why = match name {
+            n if n == "rc" || n.starts_with("rc-") => Some("this app uses it itself"),
+            n if FILTERS.contains(&n) => Some("set it for each transfer instead"),
+            n if is_display(n) => Some("this app reads what rclone prints"),
+            n if crate::commands::is_secret(n) => Some("it would be saved without protection"),
+            "max-delete" => Some("schedules have their own limit"),
+            _ if options.all(name).len() > 1 => Some("it is there twice"),
+            _ => refused,
+        };
+        if let Some(why) = why {
+            return Err(OptionError::Refused(name.into(), why));
+        }
+        let name = name.replace('-', "_").to_uppercase();
+        all.push((format!("RCLONE_{name}"), value.to_owned()));
+    }
+    Ok(all)
+}
+
+/// Whether this rclone knows the options and can use their values.
+pub async fn accepted(rclone: &Rclone, options: &Options) -> Result<(), OptionError> {
+    let mut args = vec!["version".to_owned()];
+    args.extend(options.args());
+    let start = |e: std::io::Error| OptionError::Rejected(e.to_string());
+    let run = Run::start(rclone, &args, None).map_err(start)?;
+    run.wait().await.map_err(OptionError::Rejected)
+}
 
 /// Whether an option only changes what rclone itself prints. Remotarium reads that.
 pub fn is_display(name: &str) -> bool {
@@ -220,7 +257,7 @@ fn starts_flag(word: &str) -> bool {
 }
 
 /// Splits at spaces outside quotes. Backslashes are kept, because Windows paths have them.
-fn split(text: &str) -> Result<Vec<String>, OptionError> {
+pub(crate) fn split(text: &str) -> Result<Vec<String>, OptionError> {
     let (mut words, mut word, mut quote) = (vec![], None::<String>, None);
     for c in text.chars() {
         match quote {

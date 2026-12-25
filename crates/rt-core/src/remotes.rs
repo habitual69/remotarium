@@ -1,5 +1,6 @@
 //! Adding, editing and removing entries in rclone's config.
 use crate::cli::{Leash, Rclone};
+use crate::runner::Run;
 use rt_forms::Values;
 use rt_rc::{
     Client, RcError,
@@ -29,6 +30,12 @@ pub enum RemoteError {
     Backup(String),
     #[error("sign-in did not finish: {0}")]
     SignIn(String),
+    #[error("the password is empty")]
+    NoPassword,
+    #[error("a password can't have line breaks")]
+    OddPassword,
+    #[error("rclone could not change the encryption: {0}")]
+    Encryption(String),
     #[error(transparent)]
     Rclone(#[from] RcError),
 }
@@ -144,8 +151,36 @@ impl Remotes {
         }
     }
 
+    /// Protects the config file with a password, or changes it. `None` removes the protection.
+    ///
+    /// The running rclone still has the old password in its memory and would use it for its
+    /// next change, so start it again after this.
+    pub async fn encrypt(&self, new: Option<&str>) -> Result<(), RemoteError> {
+        let (verb, input) = match new {
+            None => ("remove", None),
+            Some(p) if p.trim().is_empty() => return Err(RemoteError::NoPassword),
+            Some(p) if p.contains(['\n', '\r']) => return Err(RemoteError::OddPassword),
+            Some(p) => ("set", Some(format!("{p}\n{p}\n").into_bytes())),
+        };
+        // Losing this password would lose everything, so an older copy is not enough.
+        *self.backed_up.lock().await = false;
+        self.backup().await?;
+        let args = ["config", "encryption", verb].map(str::to_owned);
+        let failed = |e: String| RemoteError::Encryption(e);
+        let run = Run::start(&self.rclone, &args, input).map_err(|e| failed(e.to_string()))?;
+        run.wait().await.map_err(failed)
+    }
+
+    /// Whether the config file itself is protected with a password.
+    pub async fn is_encrypted(&self) -> Result<bool, RcError> {
+        let path = self.client.config_path().await?;
+        let text = tokio::fs::read(path).await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        Ok(text.lines().any(|l| l.starts_with("RCLONE_ENCRYPT_V")))
+    }
+
     /// Copies the config once per session, before the first change.
-    async fn backup(&self) -> Result<(), RemoteError> {
+    pub(crate) async fn backup(&self) -> Result<(), RemoteError> {
         let mut done = self.backed_up.lock().await;
         if *done {
             return Ok(());

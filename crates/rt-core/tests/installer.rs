@@ -1,7 +1,10 @@
 use rt_core::{installer::*, proxy::Proxy};
 use sha2::{Digest, Sha256};
 use std::{io::Write, path::Path};
-use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{path, path_regex},
+};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const EXE: &str = if cfg!(windows) {
@@ -191,4 +194,23 @@ async fn downloads_the_real_rclone() {
         locate(Some(b.path.clone()), d.path()).await,
         Located::Found(b)
     );
+}
+
+#[tokio::test]
+async fn a_newer_release_is_found() {
+    let server = MockServer::start().await;
+    let answer = |url: &str| {
+        let body = serde_json::json!({ "tag_name": "v9.0.0", "html_url": url });
+        ResponseTemplate::new(200).set_body_json(body)
+    };
+    for (name, url) in [("a/good", "https://example.com/r"), ("a/bad", "file:///x")] {
+        Mock::given(path(format!("/repos/{name}/releases/latest")))
+            .respond_with(answer(url))
+            .mount(&server)
+            .await;
+    }
+    let ask = async |name| app_release(&server.uri(), name, &Proxy::default()).await;
+    let found = ask("a/good").await.unwrap();
+    assert_eq!(found, ("v9.0.0".into(), "https://example.com/r".into()));
+    assert!(ask("a/bad").await.is_err() && ask("a/none").await.is_err());
 }

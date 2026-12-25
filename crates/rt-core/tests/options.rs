@@ -88,3 +88,37 @@ async fn options_for_all_of_rclone_are_refused() {
         assert!(matches!(e, OptionError::Refused(..)), "{text}: {e}");
     }
 }
+
+#[tokio::test]
+async fn options_for_everything_reach_rclone() {
+    use rt_core::options::{accepted, everywhere};
+    let mut env = Env::new();
+    let good = Options::parse("--tpslimit 7 --drive-chunk-size=64M").unwrap();
+    accepted(&env.rclone, &good).await.unwrap();
+    let vars = everywhere(&good).unwrap();
+    assert_eq!(vars[0], ("RCLONE_TPSLIMIT".into(), "7".into()));
+    env.rclone.env.extend(vars);
+    let d = env.daemon().await;
+    let all: serde_json::Value = d
+        .client()
+        .raw("options/get", serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(all["main"]["TPSLimit"], 7.0);
+    for bad in ["--tpslimits 7", "--tpslimit seven"] {
+        let bad = Options::parse(bad).unwrap();
+        assert!(accepted(&env.rclone, &bad).await.is_err());
+    }
+    for bad in [
+        "--dry-run",
+        "--rc-addr :80",
+        "--exclude x",
+        "--log-file x",
+        "--config x",
+        "--client-pass x",
+        "--retries 1 --retries 2",
+        "--max-delete 5",
+    ] {
+        assert!(everywhere(&Options::parse(bad).unwrap()).is_err(), "{bad}");
+    }
+}
