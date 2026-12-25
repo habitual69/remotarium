@@ -1,7 +1,8 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
-    state::{NOTIFY_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
+    dialogs::{Dialog, Encrypt},
+    state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
     theme::{Tokens, semibold},
     widgets::option_form::{error_text, input},
 };
@@ -25,6 +26,13 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             .show(ui, |ui| {
                 ui.set_max_width(620.0);
                 ui.heading("Settings");
+                if let Some((version, page)) = &s.newer_app {
+                    let version = version.trim_start_matches('v');
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Remotarium {version} is available."));
+                        ui.hyperlink_to("Open its page", page);
+                    });
+                }
                 section(ui, "Appearance");
                 appearance(ui, s);
                 section(ui, "In the background");
@@ -44,6 +52,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     "Your rclone settings are copied to its folder “backups” before Remotarium \
                      first changes them.",
                 );
+                ui.add_space(16.0);
+                hint(ui, concat!("Remotarium ", env!("CARGO_PKG_VERSION")));
             });
     });
 }
@@ -157,6 +167,7 @@ fn rclone(ui: &mut Ui, s: &mut State) {
             }
         });
     });
+    protection(ui, s, busy);
     if busy {
         hint(
             ui,
@@ -170,11 +181,81 @@ fn rclone(ui: &mut Ui, s: &mut State) {
             s.keep_password(on);
         }
     }
+    everything(ui, s, busy);
     let mut on = s.flag(UPDATES_KEY, true);
-    let text = "Ask downloads.rclone.org once a day for a newer version";
+    let text = match s.releases {
+        None => "Ask downloads.rclone.org once a day for a newer version",
+        Some(_) => "Ask downloads.rclone.org and github.com once a day for newer versions",
+    };
     if ui.checkbox(&mut on, text).changed() {
         s.set_flag(UPDATES_KEY, on);
     }
+}
+
+/// The password of the config file.
+fn protection(ui: &mut Ui, s: &mut State, busy: bool) {
+    let changes = s.encrypted;
+    let backups = s.data.join("backups").display().to_string();
+    let mut open = None;
+    ui.add_space(6.0);
+    ui.label(match changes {
+        true => "This file is protected with a password.",
+        false => "This file has no password. Anyone who can read your files can use your remotes.",
+    });
+    // A remote that is being set up would be lost.
+    ui.add_enabled_ui(!busy && s.editor.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            let first = match changes {
+                true => "Change the password…",
+                false => "Protect with a password…",
+            };
+            if ui.button(first).clicked() {
+                open = Some(false);
+            }
+            if changes && ui.button("Remove the password…").clicked() {
+                open = Some(true);
+            }
+        });
+    });
+    if let Some(remove) = open {
+        s.show(Dialog::Encrypt(Box::new(Encrypt {
+            changes,
+            remove,
+            backups,
+            ..Encrypt::default()
+        })));
+    }
+}
+
+/// Options for all that rclone does.
+fn everything(ui: &mut Ui, s: &mut State, busy: bool) {
+    let id = Id::unique("everything_draft");
+    let saved = s.store.setting(OPTIONS_KEY).ok().flatten();
+    let saved = saved.unwrap_or_default();
+    let draft = ui.data(|d| d.get_temp::<String>(id));
+    let mut draft = draft.unwrap_or_else(|| saved.clone());
+    ui.add_space(6.0);
+    let label = ui.label("Options for everything that rclone does");
+    let edit = input(ui, &mut draft, "--tpslimit 10 --user-agent example", false);
+    if edit.labelled_by(label.id).changed() {
+        s.options_error = None;
+    }
+    if let Some(e) = &s.options_error {
+        error_text(ui, e);
+    }
+    if draft.trim() != saved {
+        ui.horizontal(|ui| {
+            let save = |ui: &mut Ui| primary_button(ui, "Save options");
+            if ui.add_enabled_ui(!busy, save).inner.clicked() {
+                s.use_options(draft.clone());
+            }
+            if ui.button("Undo").clicked() {
+                draft.clone_from(&saved);
+                s.options_error = None;
+            }
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(id, draft));
 }
 
 fn proxy(ui: &mut Ui, s: &mut State) {

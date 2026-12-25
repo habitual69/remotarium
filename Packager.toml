@@ -1,0 +1,32 @@
+# Read by cargo-packager. Build first: cargo build --release -p rt-app
+name = "remotarium"
+product-name = "Remotarium"
+version = "0.1.0"
+identifier = "remotarium.desktop"
+description = "Browse, copy, sync, mount and share cloud storage with rclone"
+publisher = "The Remotarium developers"
+category = "Utility"
+license-file = "packaging/licence.txt"
+icons = ["packaging/icon.ico", "packaging/icon.png", "packaging/icon.icns"]
+binaries-dir = "target/release"
+out-dir = "target/packages"
+resources = [
+    { src = "LICENSE-MIT", target = "LICENSE-MIT.txt" },
+    { src = "LICENSE-APACHE", target = "LICENSE-APACHE.txt" },
+    { src = "target/THIRD-PARTY.txt", target = "THIRD-PARTY.txt" },
+]
+
+[[binaries]]
+path = "remotarium"
+main = true
+
+[nsis]
+# As in cargo-packager 0.11.8, but it installs beside other programs instead of into the
+# folder with Remotarium's own data, and takes its entries out of the registry again.
+template = "packaging/installer.nsi"
+installer-mode = "currentUser"
+installer-icon = "packaging/icon.ico"
+appdata-paths = ["$LOCALAPPDATA\\Remotarium"]
+
+[macos]
+minimum-system-version = "11.0"

@@ -52,7 +52,8 @@ impl State {
             return;
         }
         let core = self.core().cloned();
-        let transfers = self.is_busy();
+        let transfers = self.changing > 0 || self.active_jobs() > 0;
+        let commands = self.commands();
         self.tasks.run(async move {
             let uploads = match &core {
                 Some(c) => uploads(c).await,
@@ -62,11 +63,12 @@ impl State {
                 let shares = s.shared();
                 let on = |t: &&rt_core::tasks::Task| t.schedule.as_ref().is_some_and(|s| s.on);
                 let schedules = s.saved.iter().filter(on).count();
-                if transfers || uploads != Some(0) || shares + schedules > 0 {
+                if transfers || uploads != Some(0) || commands + shares + schedules > 0 {
                     s.show_window();
                     s.show(Dialog::Quit {
                         transfers,
                         uploads,
+                        commands,
                         shares,
                         schedules,
                     });
@@ -167,6 +169,7 @@ pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
     }
     let Some(core) = core else { return };
     core.clock.stop();
+    core.commands.stop_all().await;
     core.streams.stop_all().await;
     core.shares.stop_all().await;
     // A drive that does not go by itself goes with rclone.

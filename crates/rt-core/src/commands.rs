@@ -5,6 +5,7 @@
 use crate::{
     cli::Rclone,
     command_line::Shell,
+    location::Location,
     options::{OptionError, Options},
     remotes::Remotes,
     runner::{Line, Run},
@@ -428,6 +429,11 @@ pub struct Call {
     pub dry_run: bool,
 }
 
+/// Whether a form shows the flag.
+pub fn is_offered(name: &str) -> bool {
+    refused(name).is_none() && !matches!(name, "dry-run" | "help")
+}
+
 /// Flags that would break the connection between rclone and this app.
 fn refused(name: &str) -> Option<&'static str> {
     match name {
@@ -441,7 +447,7 @@ fn refused(name: &str) -> Option<&'static str> {
 }
 
 /// Other programs can read arguments, so these go to rclone another way.
-pub(crate) fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     let words = ["pass", "password", "password2", "secret", "token", "key"];
     name.split('-').any(|w| words.contains(&w)) && name != "password-command"
 }
@@ -464,8 +470,10 @@ impl Call {
     /// Whether it changes nothing, as it is filled in.
     pub fn only_reads(&self) -> bool {
         let lists = |(n, v): &(String, String)| n == "dedupe-mode" && v == "list";
+        let explains = |(p, v): &(Param, String)| p.name == "command" && v == "help";
         self.dry_run
             || only_reads(&self.path)
+            || (self.path == "backend" && self.params.iter().any(explains))
             || (self.path == "dedupe"
                 && self.more.trim().is_empty()
                 && self.flags.iter().any(lists))
@@ -476,6 +484,24 @@ impl Call {
     pub fn can_try(&self, help: &Help) -> bool {
         let known = help.flag("dry-run").is_some() && self.path != "backend";
         known && !self.only_reads()
+    }
+
+    /// What to type before it may run, because it could empty a whole remote or drive.
+    pub fn name_to_type(&self) -> Option<String> {
+        if self.path != "delete" || self.only_reads() {
+            return None;
+        }
+        self.places().find_map(|text| {
+            let Some(at) = Location::parse(text) else {
+                // A remote made up on the spot, such as `:s3:`. Better to ask once too often.
+                return text.trim().starts_with(':').then(|| text.trim().to_owned());
+            };
+            // rclone takes `x:a/..` for `x:`.
+            let mut parts = at.path.split(['/', '\\']);
+            let inside = at.path.split(['/', '\\']).any(|p| !matches!(p, "" | "."));
+            let whole = !inside || parts.any(|p| p == "..");
+            whole.then(|| at.root_name().to_owned())
+        })
     }
 
     /// The places it is about, for questions.
@@ -632,7 +658,7 @@ impl RunInfo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Refused {
-    #[error("this command changes things and nobody agreed to it")]
+    #[error("this command changes things and was not confirmed")]
     NotAgreed,
     #[error(transparent)]
     Call(#[from] CallError),
@@ -681,12 +707,14 @@ impl Commands {
         all.iter().find(|e| e.info.id == id).map(|e| e.info.clone())
     }
 
-    /// Runs a command. `agreed` says that a person confirmed what [`Call::text`] shows, which
-    /// anything that is not known to only read needs. Must run inside tokio.
-    pub fn start(&self, call: Call, agreed: bool) -> Result<RunId, Refused> {
+    /// Runs a command. Anything that is not known to only read needs `agreed`: a person
+    /// confirmed what [`Call::text`] shows, and typed this for [`Call::name_to_type`].
+    /// Must run inside tokio.
+    pub fn start(&self, call: Call, agreed: Option<&str>) -> Result<RunId, Refused> {
         let (args, env) = call.words()?;
         call.check()?;
-        if !call.only_reads() && !agreed {
+        let enough = agreed.is_some_and(|typed| call.name_to_type().is_none_or(|n| n == typed));
+        if !call.only_reads() && !enough {
             return Err(Refused::NotAgreed);
         }
         let (stop, stopped) = watch::channel(false);
@@ -932,6 +960,17 @@ mod tests {
         // The last one counts for rclone.
         c.more = "--dedupe-mode newest".into();
         assert!(!c.only_reads());
+    }
+
+    #[test]
+    fn emptying_a_whole_remote_needs_its_name() {
+        let name = |path: &str, at: &str| call(path, &[at]).name_to_type();
+        for at in ["box:", "box:/", "box:.", "box:a/..", " box: "] {
+            assert_eq!(name("delete", at).as_deref(), Some("box"), "{at}");
+        }
+        assert_eq!(name("delete", ":memory:").as_deref(), Some(":memory:"));
+        assert_eq!(name("delete", "box:a"), None);
+        assert_eq!(name("rmdirs", "box:"), None);
     }
 
     #[test]

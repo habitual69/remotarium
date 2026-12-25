@@ -4,18 +4,21 @@ use crate::{
     desktop::Desktop,
     dialogs::Dialog,
     format,
+    palette::Palette,
     pane::{Load, Pane, Side},
-    screens::remotes::Editor,
+    screens::{remotes::Editor, tools::Tools},
     transfers::Start,
 };
 use rt_core::{
     cli::Rclone,
+    commands::{RunId, RunState},
     daemon::DaemonState,
     export::{self, Format},
     installer::{self, Located},
     jobs::{Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
     mounts::{MountId, MountState},
+    options::{self, OptionError, Options},
     proxy::Proxy,
     rc::types::Provider,
     remotes::RemoteInfo,
@@ -27,7 +30,7 @@ use rt_core::{
     tasks::Task,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -42,6 +45,7 @@ pub enum Screen {
     Mounts,
     Shares,
     Tasks,
+    Tools,
     Settings,
 }
 
@@ -104,10 +108,25 @@ pub struct State {
     pub portable: bool,
     /// Off in tests, which must not use the internet.
     pub check_for_updates: bool,
+    /// Where new versions of this app appear: a service, and `owner/name` on it.
+    pub releases: Option<(String, String)>,
+    /// A newer version of this app, and its page.
+    pub newer_app: Option<(String, String)>,
     /// A released rclone that is newer than ours.
     pub newer_rclone: Option<String>,
     /// Tick on the unlock screen.
     pub remember_password: bool,
+    /// The rclone settings are protected with a password.
+    pub encrypted: bool,
+    /// What is wrong with the options that were just typed in Settings.
+    pub options_error: Option<String>,
+    /// For the next start of rclone, after the password was changed.
+    pub next_password: Option<String>,
+    pub tools: Tools,
+    /// The search over everything, while it is open.
+    pub palette: Option<Palette>,
+    /// Commands that ended and were taken note of.
+    seen_runs: HashSet<RunId>,
     /// Being edited in Settings.
     pub proxy: Proxy,
     /// Deletes, renames and remote setups under way. Quitting would leave them half done.
@@ -131,6 +150,7 @@ const RCLONE_KEY: &str = "rclone_path";
 const CONFIG_KEY: &str = "config_path";
 const PROXY_KEY: &str = "proxy";
 const REMEMBER_KEY: &str = "remember_password";
+pub const OPTIONS_KEY: &str = "rclone_options";
 const CHECKED_KEY: &str = "updates_checked";
 pub const UPDATES_KEY: &str = "check_updates";
 /// Whether to tell about scheduled tasks that failed.
@@ -176,6 +196,14 @@ impl State {
             secrets: Arc::new(Session::default()),
             portable: false,
             check_for_updates: false,
+            releases: None,
+            newer_app: None,
+            encrypted: false,
+            next_password: None,
+            options_error: None,
+            tools: Tools::default(),
+            palette: None,
+            seen_runs: HashSet::new(),
             newer_rclone: None,
             remember_password: false,
             proxy: Proxy::default(),
@@ -328,6 +356,12 @@ impl State {
             let cache = self.data.join("cache").to_string_lossy().into_owned();
             env.push(("RCLONE_CACHE_DIR".to_owned(), cache));
         }
+        let given = self.options().and_then(|o| options::everywhere(&o));
+        match given {
+            Ok(given) => env.extend(given),
+            Err(e) => self.notify(sentence(&e.to_string())),
+        }
+        let next = self.next_password.take();
         let secrets = self.secrets.clone();
         let memory = self.data.join("two-way");
         self.tasks.run(async move {
@@ -350,7 +384,7 @@ impl State {
                     config_password: Default::default(),
                     env,
                 };
-                rclone.config_password.set(password);
+                rclone.config_password.set(next.or(password));
                 match Core::start(
                     &s.tasks,
                     rclone,
@@ -361,6 +395,86 @@ impl State {
                     Ok(core) => s.run(core),
                     Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
                 }
+            }
+        });
+    }
+
+    /// Options for everything that rclone does.
+    pub fn options(&self) -> Result<Options, OptionError> {
+        let text = self.store.setting(OPTIONS_KEY).ok().flatten();
+        Options::parse(&text.unwrap_or_default())
+    }
+
+    /// Saves them if rclone understands them, and starts it again. The answer goes to the
+    /// settings screen.
+    pub fn use_options(&mut self, text: String) {
+        let Some(rclone) = self.core().map(|c| c.rclone.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let check = async {
+                let all = Options::parse(&text)?;
+                options::everywhere(&all)?;
+                options::accepted(&rclone, &all).await
+            };
+            let r = check.await;
+            move |s: &mut Self| {
+                s.options_error = r.err().map(|e| sentence(&e.to_string()));
+                if s.options_error.is_some() {
+                    return;
+                }
+                let text = Some(text.trim()).filter(|t| !t.is_empty());
+                match s.store.set_setting(OPTIONS_KEY, text) {
+                    Err(e) => s.notify(e.to_string()),
+                    // Something may have started in the meantime.
+                    Ok(()) if s.engine_in_use() => {
+                        s.notify("Saved. It counts from the next time rclone starts.");
+                    }
+                    Ok(()) => s.locate(),
+                }
+            }
+        });
+    }
+
+    /// Protects the rclone settings with a new password, or removes the protection.
+    pub fn encrypt(&mut self) {
+        let id = self.dialog_id;
+        let Some(core) = self.core().cloned() else {
+            return;
+        };
+        let Some(Dialog::Encrypt(d)) = &mut self.dialog else {
+            return;
+        };
+        if d.busy {
+            return;
+        }
+        (d.busy, d.error) = (true, None);
+        let new = (!d.remove).then(|| d.new.clone());
+        self.tasks.clone().run_change(self, async move {
+            let r = core.remotes.encrypt(new.as_deref()).await;
+            move |s: &mut Self| {
+                if let Err(e) = r {
+                    let e = sentence(&e.to_string());
+                    match s.dialog_for(id) {
+                        Some(Dialog::Encrypt(d)) => (d.busy, d.error) = (false, Some(e)),
+                        _ => s.notify(e),
+                    }
+                    return;
+                }
+                core.rclone.config_password.set(new.clone());
+                if s.remembers_password() {
+                    s.keep_password(new.is_some());
+                }
+                if s.dialog_for(id).is_some() {
+                    s.close_dialog();
+                }
+                s.notify(match new {
+                    Some(_) => "Your rclone settings are protected with the new password.",
+                    None => "Your rclone settings no longer have a password.",
+                });
+                // The running rclone would still save with the old password.
+                s.next_password = new;
+                s.locate();
             }
         });
     }
@@ -438,9 +552,18 @@ impl State {
             return;
         }
         let proxy = self.proxy.clone();
+        let releases = self.releases.clone();
         self.tasks.run(async move {
-            let r = installer::latest(installer::DOWNLOADS, &proxy).await;
+            let app = async {
+                let (base, repository) = releases?;
+                let new = installer::app_release(&base, &repository, &proxy).await;
+                let own = concat!("v", env!("CARGO_PKG_VERSION"));
+                new.ok().filter(|(v, _)| installer::is_newer(v, own))
+            };
+            let rclone = installer::latest(installer::DOWNLOADS, &proxy);
+            let (r, app) = tokio::join!(rclone, app);
             move |s: &mut Self| {
+                s.newer_app = app.or(s.newer_app.take());
                 // Without a connection it asks again at the next start.
                 let Ok(new) = r else { return };
                 let _ = s.store.set_setting(CHECKED_KEY, Some(&now.to_string()));
@@ -456,6 +579,8 @@ impl State {
         self.seen_jobs = known.map(|j| (j.id, j.state)).collect();
         self.was_ready = false;
         self.phase = Phase::Running(Box::new(core));
+        self.seen_runs.clear();
+        self.tools.renew();
         self.load_tasks();
         self.show_hidden(self.flag(HIDDEN_KEY, false));
     }
@@ -506,6 +631,7 @@ impl State {
         if stuck && std::mem::take(&mut self.started_hidden) {
             self.show_window();
         }
+        self.look_at_commands();
         let Some(core) = self.core() else { return };
         let (mounts, shares) = (core.mounts.list(), core.shares.list());
         let state = core.daemon_state.borrow().clone();
@@ -565,6 +691,7 @@ impl State {
             if let DaemonState::Ready { version } = state {
                 self.look_for_updates(version);
             }
+            self.look_at_encryption();
             if self.places.loaded {
                 for side in [Side::Left, Side::Right] {
                     self.refresh(side);
@@ -573,6 +700,37 @@ impl State {
             self.load_places();
         }
         self.was_ready = ready;
+    }
+
+    /// Shows what a command changed.
+    fn look_at_commands(&mut self) {
+        let all = self.core().map(|c| c.commands.list()).unwrap_or_default();
+        let mut ended = all.iter().filter(|r| r.state != RunState::Running);
+        let ended: Vec<_> = ended
+            .by_ref()
+            .filter(|r| !self.seen_runs.contains(&r.id))
+            .collect();
+        for run in ended {
+            self.seen_runs.insert(run.id);
+            let title = format!("rclone {}", run.call.path);
+            match &run.state {
+                RunState::Failed(why) => {
+                    self.tell(&format!("{title} did not finish"), &sentence(why))
+                }
+                RunState::Done => self.tell(&format!("{title} finished"), ""),
+                _ => {}
+            }
+            if run.call.only_reads() {
+                continue;
+            }
+            // It may have changed anything, also when it stopped half way.
+            for side in [Side::Left, Side::Right] {
+                self.refresh(side);
+            }
+            if run.call.path.starts_with("config ") {
+                self.load_places();
+            }
+        }
     }
 
     /// Reports finished transfers to someone who is not looking.
@@ -637,6 +795,10 @@ impl State {
         match self.active_jobs() {
             0 => {}
             n => parts.push(format::count(n, "transfer")),
+        }
+        match self.commands() {
+            0 => {}
+            n => parts.push(format::count(n, "command")),
         }
         let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
         match mounts.iter().filter(|m| m.state.is_on()).count() {
@@ -1165,7 +1327,22 @@ impl State {
 
     /// Whether quitting now would leave something unfinished.
     pub fn is_busy(&self) -> bool {
-        self.changing > 0 || self.active_jobs() > 0
+        self.changing > 0 || self.active_jobs() > 0 || self.commands() > 0
+    }
+
+    /// How many commands from the Tools screen run now.
+    pub fn commands(&self) -> usize {
+        self.core().map_or(0, |c| c.commands.running())
+    }
+
+    fn look_at_encryption(&self) {
+        let Some(remotes) = self.core().map(|c| c.remotes.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let r = remotes.is_encrypted().await;
+            move |s: &mut Self| s.encrypted = r.unwrap_or(false)
+        });
     }
 
     pub fn active_jobs(&self) -> usize {

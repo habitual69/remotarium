@@ -1,3 +1,4 @@
+pub mod command_form;
 pub mod file_table;
 pub mod job_row;
 pub mod option_form;

@@ -1,0 +1,82 @@
+name: Release
+# A tag such as v0.2.0 builds every package and puts them in a draft, which a person
+# looks at and publishes.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+env:
+  # Lets the app look for newer versions here.
+  REMOTARIUM_REPOSITORY: ${{ github.repository }}
+  # The tools for AppImages need no FUSE this way.
+  APPIMAGE_EXTRACT_AND_RUN: 1
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64, formats: nsis }
+          # An older system, so that the program also starts on older ones.
+          - { os: ubuntu-22.04, name: linux-x64, formats: appimage }
+          - { os: macos-latest, name: macos-arm64, formats: dmg }
+          - { os: macos-15-intel, name: macos-x64, formats: dmg }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version
+        shell: bash
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Packager.toml
+      - run: cargo install cargo-packager --version 0.11.8 --locked
+      - run: cargo build --release --locked -p rt-app
+      - name: Licences
+        shell: bash
+        run: |
+          p=python3; if [ "$RUNNER_OS" = Windows ]; then p=python; fi
+          $p packaging/licences.py target/THIRD-PARTY.txt
+      - run: cargo packager --config Packager.toml --formats ${{ matrix.formats }}
+      - name: Portable copy
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash packaging/portable.sh
+      - name: Names and sums
+        shell: bash
+        run: |
+          mkdir out
+          for f in target/packages/*; do
+            case "$f" in
+              *-setup.exe) to=setup.exe ;; *-portable.zip) to=portable.zip ;;
+              *.AppImage) to=AppImage ;; *.dmg) to=dmg ;; *) continue ;;
+            esac
+            cp "$f" "out/Remotarium-${GITHUB_REF_NAME#v}-${{ matrix.name }}-$to"
+          done
+          cd out
+          for f in *; do
+            if command -v sha256sum > /dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi
+          done > "../${{ matrix.name }}.sha256"
+          test -s "../${{ matrix.name }}.sha256"
+          mv "../${{ matrix.name }}.sha256" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd all
+          cat *.sha256 > SHA256SUMS && rm *.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Remotarium ${GITHUB_REF_NAME#v}" --generate-notes *

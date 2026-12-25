@@ -12,13 +12,14 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use rt_core::daemon::DaemonState;
 
-const NAV: [(Screen, &str, &str); 6] = [
+const NAV: [(Screen, &str, &str); 7] = [
     (Screen::Files, icon::FOLDERS, "Files"),
     (Screen::Remotes, icon::CLOUD, "Remotes"),
     (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
     (Screen::Mounts, icon::HARD_DRIVES, "Mounts"),
     (Screen::Shares, icon::SHARE_NETWORK, "Shares"),
     (Screen::Tasks, icon::LIST_CHECKS, "Tasks"),
+    (Screen::Tools, icon::TOOLBOX, "Tools"),
 ];
 
 pub fn sidebar(ui: &mut Ui, s: &mut State) {
@@ -48,6 +49,13 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Remotarium").font(semibold(16.0)));
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    let text = "Search everything (Ctrl+K)";
+                    if icon_button(ui, icon::MAGNIFYING_GLASS, text).clicked() {
+                        s.toggle_palette();
+                    }
+                });
             });
             ui.add_space(14.0);
             for (screen, glyph, label) in NAV {
@@ -56,6 +64,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                     Screen::Transfers => active,
                     Screen::Mounts => mounted,
                     Screen::Shares => shared,
+                    Screen::Tools => s.commands(),
                     _ => 0,
                 };
                 let count = if count == 0 {
@@ -77,10 +86,24 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                     Screen::Settings,
                     icon::GEAR,
                     "Settings",
-                    "",
+                    if s.newer_rclone.is_some() || s.newer_app.is_some() {
+                        "new"
+                    } else {
+                        ""
+                    },
                 );
             });
         });
+}
+
+/// One line of text inside `rect`, cut off where it does not fit. For rows that are a button as
+/// a whole, where a label of its own would be read out twice.
+pub fn line(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let text = ui.painter().layout_job(job);
+    let at = pos2(rect.left(), rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, color);
 }
 
 fn nav_item(ui: &mut Ui, current: &mut Screen, screen: Screen, glyph: &str, label: &str, n: &str) {

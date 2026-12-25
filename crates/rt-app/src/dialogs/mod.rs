@@ -27,6 +27,11 @@ use std::time::Duration;
 use tokio::task::AbortHandle;
 use transfer::{Edit, Sync, Transfer};
 
+pub use command::Question;
+pub use encrypt::Encrypt;
+
+pub mod command;
+pub mod encrypt;
 pub mod mounts;
 pub mod schedule;
 pub mod shares;
@@ -60,6 +65,10 @@ pub enum Dialog {
     },
     Schedule(Box<Plan>),
     Import(Imported),
+    /// Before a command that changes things.
+    Command(Box<Question>),
+    /// The password of the rclone settings.
+    Encrypt(Box<Encrypt>),
     Share(Box<shares::Form>),
     RemoveShare {
         id: ShareId,
@@ -104,6 +113,8 @@ pub enum Dialog {
         transfers: bool,
         /// Files that mounted drives still have to upload. `None` if rclone can't tell.
         uploads: Option<u64>,
+        /// Commands from the Tools screen.
+        commands: usize,
         /// Folders that others can use now.
         shares: usize,
         /// Tasks that run by themselves.
@@ -176,6 +187,11 @@ enum Done {
         run: bool,
     },
     Import,
+    /// Now, or only to see what would happen.
+    Run {
+        dry: bool,
+    },
+    Encrypt,
     SaveMount,
     SaveShare,
     SaveSchedule {
@@ -255,6 +271,17 @@ fn apply(s: &mut State, done: Done) {
         Done::Transfer => s.start_transfer(),
         Done::Preview => s.preview(),
         Done::SaveTask { run } => s.save_task(run),
+        Done::Encrypt => s.encrypt(),
+        Done::Run { dry } => {
+            let Some(Dialog::Command(q)) = s.dialog.take() else {
+                return;
+            };
+            let Question {
+                mut call, typed, ..
+            } = *q;
+            call.dry_run = dry;
+            s.start_command(call, Some(&typed));
+        }
         Done::SaveMount => s.save_mount(),
         Done::SaveShare => s.save_share(),
         Done::SaveSchedule { remove } => s.save_schedule(remove),
@@ -396,6 +423,8 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
         Dialog::Sync(d) => transfer::sync(ui, d),
         Dialog::Task(d) => transfer::edit(ui, d, first),
         Dialog::Import(found) => transfer::import(ui, found),
+        Dialog::Command(d) => command::show(ui, d, first),
+        Dialog::Encrypt(d) => encrypt::show(ui, d, first),
         Dialog::Mount(d) => mounts::form(ui, d, first),
         Dialog::Share(d) => shares::form(ui, d, first),
         Dialog::Schedule(d) => schedule::show(ui, d, now),
@@ -538,10 +567,11 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
         Dialog::Quit {
             transfers,
             uploads,
+            commands,
             shares,
             schedules,
         } => {
-            let unfinished = *transfers || *uploads != Some(0);
+            let unfinished = *transfers || *commands > 0 || *uploads != Some(0);
             title(
                 ui,
                 if unfinished {
@@ -562,6 +592,10 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
             }
             if *transfers {
                 ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
+            }
+            if *commands > 0 {
+                let n = format::count(*commands, "command");
+                ui.label(format!("Still running in Tools: {n}. If you quit now, the work is cut off in the middle."));
             }
             match uploads {
                 Some(0) => {}

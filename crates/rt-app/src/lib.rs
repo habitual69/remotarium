@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod dialogs;
 pub mod format;
 pub mod leaving;
+pub mod palette;
 pub mod pane;
 pub mod screens;
 pub mod state;

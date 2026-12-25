@@ -3,6 +3,7 @@ use crate::state::State;
 use eframe::egui::{Context, OpenUrl, ViewportCommand, ViewportId};
 use rt_core::{
     cli::Rclone,
+    commands::Commands,
     daemon::{Daemon, DaemonState},
     files::FileOps,
     jobs::JobManager,
@@ -58,6 +59,11 @@ impl Tasks {
         self.ctx.request_repaint();
     }
 
+    /// For starting something that needs tokio around it.
+    pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.handle.enter()
+    }
+
     /// Shows a page in the person's browser.
     pub fn open_url(&self, url: String) {
         self.ctx.open_url(OpenUrl::new_tab(url));
@@ -94,7 +100,7 @@ impl Tasks {
     }
 
     /// Redraws whenever `rx` changes, until its sender is gone.
-    fn repaint_on<T: Send + Sync + 'static>(&self, mut rx: watch::Receiver<T>) {
+    pub fn repaint_on<T: Send + Sync + 'static>(&self, mut rx: watch::Receiver<T>) {
         let ctx = self.ctx.clone();
         self.handle.spawn(async move {
             while rx.changed().await.is_ok() {
@@ -137,6 +143,7 @@ pub struct Core {
     pub mounts: Mounts,
     pub streams: Streams,
     pub shares: Shares,
+    pub commands: Commands,
     /// Starts scheduled tasks.
     pub clock: Arc<Clock>,
     /// Missing in tests that fake rclone's replies.
@@ -191,9 +198,13 @@ impl Core {
         tasks.repaint_on(jobs.changes());
         tasks.repaint_on(mounts.changes());
         tasks.repaint_on(shares.changes());
+        let remotes = Remotes::new(client.clone(), rclone.clone(), data.join("backups"));
+        let commands = Commands::new(rclone.clone(), remotes.clone());
+        tasks.repaint_on(commands.changes());
         Ok(Self {
             files: FileOps(client.clone()),
-            remotes: Remotes::new(client.clone(), rclone.clone(), data.join("backups")),
+            remotes,
+            commands,
             streams: Streams::new(client.clone()),
             mounts,
             shares,

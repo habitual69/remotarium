@@ -29,6 +29,8 @@ enum Act {
     Transfer(JobKind, bool),
     Sync,
     TwoWay,
+    Compare,
+    Usage,
     Delete,
     Rename,
     NewFolder,
@@ -75,6 +77,12 @@ fn act(s: &mut State, side: Side, act: Act) {
         Act::Transfer(kind, ask) => s.transfer(side, kind, ask),
         Act::Sync => s.sync(side, JobKind::Sync),
         Act::TwoWay => s.sync(side, JobKind::TwoWay),
+        Act::Compare => s.compare_panes(),
+        Act::Usage => {
+            if let Some(at) = s.pane(side).tab().at.clone() {
+                s.show_usage(&at);
+            }
+        }
         Act::Delete => s.ask_delete(side),
         Act::Rename => s.ask_name(side, true),
         Act::NewFolder => s.ask_name(side, false),
@@ -114,7 +122,7 @@ fn act(s: &mut State, side: Side, act: Act) {
 
 /// Must run before anything is drawn, or Tab would already have moved the focus.
 pub fn keyboard(ctx: &egui::Context, s: &mut State) {
-    if s.dialog.is_some() {
+    if s.dialog.is_some() || s.palette.is_some() {
         return;
     }
     // Typing in a box, or walking through buttons with Tab, is left alone.
@@ -280,12 +288,18 @@ fn header(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 if ui.button("Keep both panes the same…").clicked() {
                     *todo = Some(Act::TwoWay);
                 }
+                if ui.button("Compare with the other pane").clicked() {
+                    *todo = Some(Act::Compare);
+                }
                 ui.separator();
                 if !at.is_local() && ui.button("Mount this folder…").clicked() {
                     *todo = Some(Act::Mount(false));
                 }
                 if ui.button("Share this folder…").clicked() {
                     *todo = Some(Act::Share(false));
+                }
+                if ui.button("What takes up space").clicked() {
+                    *todo = Some(Act::Usage);
                 }
                 if ui.button("Export the list of files…").clicked() {
                     *todo = Some(Act::Export);

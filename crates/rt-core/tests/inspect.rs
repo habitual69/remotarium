@@ -100,17 +100,15 @@ async fn sums_from_a_file() {
                 5d41402abc4b2a76b9719d911017c592  c.txt\n";
     env.file("sums.txt", sums.as_bytes());
     let c = compare(&env, How::Sums("md5".into()), "sums.txt", "d").await;
-    let c = c.get();
-    assert_eq!(
-        (&c.found[..], c.same),
-        (
-            &[
-                (What::Differs, "b.txt".to_owned()),
-                (What::OnlyInOne, "c.txt".into())
-            ][..],
-            1
-        )
-    );
+    let found = {
+        let c = c.get();
+        (c.found.clone(), c.same)
+    };
+    let expected = vec![
+        (What::Differs, "b.txt".to_owned()),
+        (What::OnlyInOne, "c.txt".into()),
+    ];
+    assert_eq!(found, (expected, 1));
     // A file of another kind is not taken for an empty list.
     let c = compare(&env, How::Sums("md5".into()), "d/a.txt", "d").await;
     assert!(!c.get().problems.is_empty());
@@ -154,11 +152,12 @@ async fn adds_up_what_rclone_lists() {
     while !tree.get().done {
         changes.changed().await.unwrap();
     }
-    let t = tree.get();
-    assert_eq!((t.total(""), t.total("films")), ((3015, 3), (3010, 2)));
-    assert_eq!(t.parts("films")[0].name, "big, file.bin");
-    assert_eq!(t.error, None);
-    drop(t);
+    {
+        let t = tree.get();
+        assert_eq!((t.total(""), t.total("films")), ((3015, 3), (3010, 2)));
+        assert_eq!(t.parts("films")[0].name, "big, file.bin");
+        assert_eq!(t.error, None);
+    }
     let tree = usage::scan(env.rclone.clone(), at(&env, "gone"));
     let mut changes = tree.changes();
     while !tree.get().done {

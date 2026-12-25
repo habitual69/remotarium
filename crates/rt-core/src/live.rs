@@ -9,6 +9,7 @@ use tokio::{sync::watch, task::AbortHandle};
 pub struct Live<T> {
     data: Arc<Shared<T>>,
     task: AbortHandle,
+    stopped: bool,
 }
 
 pub(crate) struct Shared<T> {
@@ -34,7 +35,15 @@ impl<T: Send + 'static> Live<T> {
             changed: watch::Sender::new(0),
         });
         let task = tokio::spawn(work(data.clone())).abort_handle();
-        Self { data, task }
+        Self {
+            data,
+            task,
+            stopped: false,
+        }
+    }
+    /// Something that is already known. Must run inside tokio.
+    pub fn of(value: T) -> Self {
+        Self::start(value, |_| async {})
     }
     pub fn get(&self) -> MutexGuard<'_, T> {
         self.data
@@ -46,7 +55,12 @@ impl<T: Send + 'static> Live<T> {
         self.data.changed.subscribe()
     }
     pub fn is_running(&self) -> bool {
-        !self.task.is_finished()
+        !self.stopped && !self.task.is_finished()
+    }
+    /// Keeps what was found until now.
+    pub fn stop(&mut self) {
+        self.task.abort();
+        self.stopped = true;
     }
 }
 

@@ -1,0 +1,11 @@
+Remotarium is free software. You may use, change and pass it on under either
+of these licences, as you prefer:
+
+- the MIT licence
+- the Apache licence, version 2.0
+
+Both are installed with the program, together with the licences of the
+software and fonts it contains.
+
+It comes without any warranty. Remotarium is not affiliated with the rclone
+project.

@@ -234,7 +234,9 @@ async fn encrypting_keeps_the_remotes_and_a_backup() {
     ));
     rclone.config_password.set(Some("other".into()));
     again.encrypt(None).await.unwrap();
-    assert_eq!(s.config().trim(), OLD.trim());
+    // rclone writes the line ends of this system.
+    let config = s.config().replace("\r\n", "\n");
+    assert_eq!(config.trim(), OLD.trim());
     assert!(!again.is_encrypted().await.unwrap());
 }
 

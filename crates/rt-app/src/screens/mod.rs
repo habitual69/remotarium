@@ -1,3 +1,4 @@
+pub mod compare;
 pub mod files;
 pub mod mounts;
 pub mod remotes;
@@ -6,4 +7,6 @@ pub mod setup;
 pub mod shares;
 pub mod shell;
 pub mod tasks;
+pub mod tools;
 pub mod transfers;
+pub mod usage;

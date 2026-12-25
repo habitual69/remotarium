@@ -54,12 +54,13 @@ impl Default for Tree {
 }
 
 impl Tree {
-    fn add(&mut self, file: &File) {
-        if file.size < 0 {
+    /// Counts a file. Its size is negative if the storage does not know it.
+    pub fn add(&mut self, path: &str, size: i64) {
+        if size < 0 {
             self.unknown += 1;
         }
-        let size = u64::try_from(file.size).unwrap_or(0);
-        let (mut at, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+        let size = u64::try_from(size).unwrap_or(0);
+        let (mut at, name) = path.rsplit_once('/').unwrap_or(("", path));
         let home = self.dir(at);
         home.named.push((size, name.into()));
         if home.named.len() > 2 * NAMED {
@@ -163,7 +164,7 @@ pub fn scan(rclone: Rclone, place: String) -> Live<Tree> {
             while let Some(line) = run.next().await {
                 let text = line.text.trim_end_matches(',');
                 if let (false, Ok(file)) = (line.err, serde_json::from_str::<File>(text)) {
-                    tree.update(|t| t.add(&file));
+                    tree.update(|t| t.add(&file.path, file.size));
                 }
             }
             run.wait().await
@@ -183,10 +184,7 @@ mod tests {
     fn tree(files: &[(&str, i64)]) -> Tree {
         let mut t = Tree::default();
         for (path, size) in files {
-            t.add(&File {
-                path: (*path).into(),
-                size: *size,
-            });
+            t.add(path, *size);
         }
         t
     }
@@ -220,8 +218,7 @@ mod tests {
     fn many_small_files_are_summed_up() {
         let mut t = Tree::default();
         for i in 0..1000 {
-            let path = format!("d/{i}");
-            t.add(&File { path, size: i });
+            t.add(&format!("d/{i}"), i);
         }
         let parts = t.parts("d");
         assert_eq!(parts.len(), NAMED + 1);

@@ -6,17 +6,21 @@ use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     App,
     dialogs::{
-        Dialog,
+        Dialog, Question,
         schedule::Plan,
         transfer::{Edit, Sync},
     },
     pane::{Listing, Side},
     state::{Phase, Screen, State},
+    widgets::command_form::Form,
 };
 use rt_core::{
+    commands::{Command, Help},
+    compare::{Comparison, What},
     daemon::DaemonState,
     files::Failure,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
+    live::Live,
     location::Location,
     mounts::{MountSpec, Preset, Target},
     options::Options,
@@ -26,6 +30,7 @@ use rt_core::{
     schedule::Schedule,
     shares::{Kind, Reach, ShareSpec},
     tasks::{LastRun, Task},
+    usage::Tree,
 };
 
 fn job(
@@ -329,6 +334,94 @@ fn tasks(h: &mut Ui) {
     s.screen = Screen::Tasks;
 }
 
+fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
+    let s = &mut h.state_mut().state;
+    let command = |(path, about): &(&str, &str)| Command {
+        path: (*path).into(),
+        about: (*about).into(),
+    };
+    let all = [
+        ("about", "Get quota information from the remote."),
+        ("archive create", "Archive source file(s) to destination."),
+        ("archive extract", "Extract archives."),
+        ("check", "Checks the files match."),
+        ("cleanup", "Clean up the remote if possible."),
+        ("dedupe", "Interactively find duplicate files."),
+        ("delete", "Remove the files in path."),
+        ("hashsum", "Produces a hashsum file for all the objects."),
+        ("ncdu", "Explore a remote with a text based user interface."),
+        ("size", "Prints the total size and number of objects."),
+    ];
+    s.tools.all = Some(Ok(all.iter().map(command).collect()));
+    s.screen = Screen::Tools;
+    shot(h, "tools");
+
+    let s = &mut h.state_mut().state;
+    let mut form = Form::new("dedupe", "Interactively find duplicate files.");
+    form.loaded(Ok(Help::parse(include_str!("dedupe.txt"))));
+    form.fill_place("gdrive:Photos");
+    s.tools.forms.insert("dedupe".into(), form);
+    s.open_command("dedupe");
+    shot(h, "command");
+
+    let s = &mut h.state_mut().state;
+    let mut call = s.tools.forms["dedupe"].call();
+    call.flags = vec![("dedupe-mode".into(), "newest".into())];
+    s.show(Dialog::Command(Box::new(Question::new(call, true))));
+    shot(h, "command_question");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    let s = &mut h.state_mut().state;
+    s.open_command("check");
+    let mut c = Comparison {
+        same: 1204,
+        done: true,
+        ..Comparison::default()
+    };
+    for (what, path) in [
+        (What::Differs, "Budget 2026.xlsx"),
+        (What::OnlyInOne, "Goa trip/beach-walk.mov"),
+        (What::OnlyInOne, "Goa trip/market.jpg"),
+        (What::OnlyInTwo, "Old/plan.docx"),
+    ] {
+        c.found.push((what, path.into()));
+    }
+    let inside = s.tasks.enter();
+    let mut tree = Tree::default();
+    for (path, size) in [
+        ("Films/Holiday.mkv", 5_400_000_000),
+        ("Films/Wedding.mp4", 2_100_000_000),
+        ("Goa trip/beach-walk.mov", 1_900_000_000),
+        ("Scans/passport.pdf", 2_400_000),
+        ("birthday.mp4", 1_288_490_188),
+        ("notes.txt", 2048),
+    ] {
+        tree.add(path, size);
+    }
+    tree.done = true;
+    let live = (Live::of(c), Live::of(tree));
+    drop(inside);
+    s.tools.compare.one = "gdrive:Work".into();
+    s.tools.compare.two = "D:/Backup".into();
+    s.tools.compare.live = Some(live.0);
+    shot(h, "compare");
+    let s = &mut h.state_mut().state;
+    s.tools.usage.place = "gdrive:".into();
+    s.tools.usage.top = "gdrive:".into();
+    s.tools.usage.live = Some(live.1);
+    s.open_command("ncdu");
+    shot(h, "usage");
+
+    h.state_mut().state.toggle_palette();
+    h.run_steps(3);
+    h.get_by_label("Search everything").type_text("back");
+    h.run_steps(3);
+    shot(h, "palette");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+}
+
 #[test]
 fn screens_match_their_pictures() {
     let mut results = SnapshotResults::new();
@@ -422,6 +515,8 @@ fn screens_match_their_pictures() {
             h.query_by_label("Client ID (optional)").is_some()
         });
         shot(&mut h, "add_remote");
+
+        tools(&mut h, &mut shot);
 
         h.state_mut().state.screen = Screen::Settings;
         // Not whichever one this computer has.

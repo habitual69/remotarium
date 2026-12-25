@@ -3,12 +3,14 @@ use crate::{
     backend::{Core, Tasks, Update},
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
-    leaving,
-    screens::{files, mounts, remotes, settings, setup, shares, shell, tasks, transfers},
+    leaving, palette,
+    screens::{files, mounts, remotes, settings, setup, shares, shell, tasks, tools, transfers},
     state::{Screen, State},
     theme::{self, Tokens},
 };
-use eframe::egui::{self, Align2, Area, CentralPanel, Context, Frame, Id, Margin, Order};
+use eframe::egui::{
+    self, Align2, Area, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Order,
+};
 use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
     error::Error,
@@ -42,6 +44,9 @@ impl App {
         let mut app = Self::prepare(ctx, store, paths.data)?;
         app.state.portable = paths.portable;
         app.state.check_for_updates = true;
+        // Only a build that was made for a release knows where the next one will be.
+        app.state.releases = option_env!("REMOTARIUM_REPOSITORY")
+            .map(|r| ("https://api.github.com".into(), r.into()));
         if !paths.portable {
             app.state.secrets = Arc::new(secrets::System);
         }
@@ -123,6 +128,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.state;
         let main = s.core().is_some() && s.places.loaded;
+        let search = Modifiers::COMMAND;
+        if main && ui.input_mut(|i| i.consume_key(search, Key::K)) {
+            s.toggle_palette();
+        }
         if main && s.screen == Screen::Files {
             files::keyboard(ui.ctx(), s);
         }
@@ -143,11 +152,13 @@ impl eframe::App for App {
                 Screen::Mounts => mounts::show(ui, s),
                 Screen::Shares => shares::show(ui, s),
                 Screen::Tasks => tasks::show(ui, s),
+                Screen::Tools => tools::show(ui, s),
                 Screen::Settings => settings::show(ui, s),
             });
         });
         drop(setting_up);
         let ctx = ui.ctx().clone();
+        palette::show(&ctx, s);
         dialogs::show(&ctx, s);
         notice(&ctx, s);
     }

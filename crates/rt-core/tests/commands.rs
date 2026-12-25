@@ -83,7 +83,7 @@ async fn running_shows_its_output() {
     let c = runner(&env, &d);
     let dir = env.dir.path().join("d");
     let id = c
-        .start(call(&env, "lsf", &[dir.to_str().unwrap()]).await, false)
+        .start(call(&env, "lsf", &[dir.to_str().unwrap()]).await, None)
         .unwrap();
     let r = ended(&c, id).await;
     assert_eq!(r.state, RunState::Done);
@@ -91,7 +91,7 @@ async fn running_shows_its_output() {
 
     let gone = env.dir.path().join("gone");
     let id = c
-        .start(call(&env, "lsf", &[gone.to_str().unwrap()]).await, false)
+        .start(call(&env, "lsf", &[gone.to_str().unwrap()]).await, None)
         .unwrap();
     let r = ended(&c, id).await;
     assert!(
@@ -114,11 +114,11 @@ async fn a_changing_command_needs_a_yes() {
     let help = commands::help(&env.rclone, "delete").await.unwrap();
     assert!(delete.can_try(&help));
     assert!(matches!(
-        c.start(delete.clone(), false),
+        c.start(delete.clone(), None),
         Err(Refused::NotAgreed)
     ));
     delete.dry_run = true;
-    let id = c.start(delete.clone(), false).unwrap();
+    let id = c.start(delete.clone(), None).unwrap();
     let r = ended(&c, id).await;
     assert!(
         r.output().text().contains("a.txt: Skipped delete"),
@@ -127,7 +127,11 @@ async fn a_changing_command_needs_a_yes() {
     );
     assert!(file.exists());
     delete.dry_run = false;
-    let id = c.start(delete, true).unwrap();
+    // A whole remote needs its name, too.
+    let mut all = delete.clone();
+    all.params[0].1 = "box:".into();
+    assert!(matches!(c.start(all, Some("y")), Err(Refused::NotAgreed)));
+    let id = c.start(delete, Some("")).unwrap();
     assert_eq!(ended(&c, id).await.state, RunState::Done);
     assert!(!file.exists());
 }
@@ -180,7 +184,7 @@ async fn trials_change_nothing() {
         assert!(one.can_try(&help), "{path}");
         one.dry_run = true;
         one.input = (path == "rcat").then(|| b"text".to_vec());
-        let id = c.start(one, false).unwrap();
+        let id = c.start(one, None).unwrap();
         let r = ended(&c, id).await;
         assert_eq!(r.state, RunState::Done, "{path}: {}", r.output().text());
         assert_eq!(look(), before, "{path}");
@@ -193,10 +197,10 @@ async fn input_is_used_and_forgotten() {
     let d = env.daemon().await;
     let c = runner(&env, &d);
     let mut obscure = call(&env, "obscure", &[]).await;
-    assert!(c.start(obscure.clone(), false).is_err());
+    assert!(c.start(obscure.clone(), None).is_err());
     obscure.input = Some(b"hunter2".to_vec());
     assert!(!obscure.text().contains("hunter2"));
-    let id = c.start(obscure, false).unwrap();
+    let id = c.start(obscure, None).unwrap();
     let r = ended(&c, id).await;
     let hidden = r.output().text();
     assert_eq!(r.state, RunState::Done);
@@ -214,7 +218,7 @@ async fn stopping_ends_it() {
     let mut slow = call(&env, "cat", &[dir.to_str().unwrap()]).await;
     slow.more = "--bwlimit 1B".into();
     env.file("d/big.bin", &[b'x'; 5000]);
-    let id = c.start(slow, false).unwrap();
+    let id = c.start(slow, None).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(c.running(), 1);
     c.remove(id);
@@ -231,13 +235,11 @@ async fn config_commands_make_a_backup_first() {
     let config = env.file("rclone.conf", b"[x]\ntype = local\n");
     let d = env.daemon().await;
     let c = runner(&env, &d);
-    let id = c
-        .start(call(&env, "config show", &[]).await, false)
-        .unwrap();
+    let id = c.start(call(&env, "config show", &[]).await, None).unwrap();
     assert!(ended(&c, id).await.output().text().contains("[x]"));
     assert!(!env.exists("backups"));
     let id = c
-        .start(call(&env, "config touch", &[]).await, true)
+        .start(call(&env, "config touch", &[]).await, Some(""))
         .unwrap();
     assert_eq!(ended(&c, id).await.state, RunState::Done);
     let kept = std::fs::read_dir(env.dir.path().join("backups")).unwrap();

@@ -18,9 +18,13 @@ A native desktop app for [rclone](https://rclone.org), built in Rust with egui.
 - mount remotes as drives, which come back if rclone restarts, and wait for their uploads before quitting
 - play videos and music in VLC or another player without downloading them first
 - export lists of files, and show what others shared with you on Google Drive
+- run every other rclone command from a form, with its output, and try the ones that change things without changing anything
+- find any screen, remote, task or command by typing (Ctrl+K)
+- compare two folders, and see what takes up space
+- protect `rclone.conf` with a password, change it or remove it
 - keep running near the clock, start at login, use a proxy, and tell you about new rclone versions
 
-Schedules run while Remotarium is open, also when only its icon near the clock is left. The other rclone commands are planned but not built yet.
+Schedules run while Remotarium is open, also when only its icon near the clock is left.
 
 Mounting needs [WinFsp](https://winfsp.dev/rel/) on Windows, macFUSE or FUSE-T on macOS, and FUSE on Linux. On Linux there is no icon near the clock yet, so closing the window quits.
 
@@ -37,6 +41,7 @@ For a portable copy, make a folder named `remotarium-data` next to the program. 
 | Alt+Left | Back | F7 | New folder |
 | Ctrl+F | Filter | F2 | Rename |
 | Ctrl+T, Ctrl+W | New tab, close tab | Del | Delete |
+| Ctrl+K | Search everything | | |
 
 ## Development
 
@@ -49,5 +54,14 @@ Tests need rclone 1.72 or newer on PATH, or its path in `RCLONE_BIN`. They use t
 - What was checked by hand: `docs/notes/`
 
 Update screen snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p rt-app`.
+
+## Packages
+
+    cargo build --release -p rt-app
+    python packaging/licences.py target/THIRD-PARTY.txt
+    cargo packager --config Packager.toml --formats nsis   # or appimage, dmg
+    bash packaging/portable.sh                             # Windows zip
+
+Pushing a tag such as `v0.2.0` builds all of them on GitHub and puts them in a draft release. The version is in `Cargo.toml` and `Packager.toml`. Packages are not signed, so Windows and macOS warn before they open them.
 
 Licensed under MIT or Apache-2.0. The bundled IBM Plex Sans font uses the SIL Open Font License. Remotarium is not affiliated with the rclone project.
