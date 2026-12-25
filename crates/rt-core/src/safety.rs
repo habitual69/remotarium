@@ -1,5 +1,5 @@
 //! The one gate every destructive action passes through.
-use crate::{location::Location, preview::SyncPreview};
+use crate::{location::Location, options::Options, preview::Preview};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,8 +21,9 @@ pub enum Action {
     Sync {
         from: Location,
         to: Location,
+        options: Options,
         /// What the person was shown. The sync may do less than this, never more.
-        preview: SyncPreview,
+        preview: Preview,
     },
 }
 
@@ -147,7 +148,8 @@ mod tests {
         let a = Action::Sync {
             from: Location::remote("a"),
             to: Location::remote("b"),
-            preview: SyncPreview::default(),
+            options: Options::default(),
+            preview: Preview::default(),
         };
         assert!(a.clone().approve("").is_err());
         assert!(a.approve("b").is_ok());

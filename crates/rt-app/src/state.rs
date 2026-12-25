@@ -10,7 +10,7 @@ use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
     installer::{self, Located},
-    jobs::{Consent, Existing, JobId, JobKind, JobSpec, JobState},
+    jobs::{Consent, JobId, JobKind, JobSpec, JobState},
     location::Location,
     preview,
     rc::types::Provider,
@@ -470,15 +470,7 @@ impl State {
         to: Location,
         ask: bool,
     ) {
-        let spec = JobSpec {
-            kind,
-            from,
-            items,
-            to,
-            existing: Existing::Overwrite,
-            per_file_limit: None,
-            dry_run: false,
-        };
+        let spec = JobSpec::new(kind, from, items, to);
         self.check(spec, ask || kind == JobKind::Move, None);
     }
 
@@ -560,7 +552,7 @@ impl State {
         };
         let Some(job) = core.jobs.job(id) else { return };
         if job.spec.kind == JobKind::Sync {
-            return self.sync_places(job.spec.from, job.spec.to);
+            return self.ask_sync(job.spec);
         }
         if self.retrying.replace(id) == Some(id) {
             return;
@@ -592,11 +584,11 @@ impl State {
         let (Some(from), Some(to)) = places else {
             return self.notify("Open a folder in both panes first.");
         };
-        self.sync_places(from, to);
+        self.ask_sync(JobSpec::new(JobKind::Sync, from, vec![], to));
     }
 
-    fn sync_places(&mut self, from: Location, to: Location) {
-        if from.contains(&to) || to.contains(&from) {
+    fn ask_sync(&mut self, spec: JobSpec) {
+        if spec.from.contains(&spec.to) || spec.to.contains(&spec.from) {
             return self
                 .notify("One of these folders is inside the other, so they can't be synced.");
         }
@@ -604,10 +596,10 @@ impl State {
             return;
         };
         let id = self.dialog_id + 1;
-        let (a, b) = (from.clone(), to.clone());
+        let job = spec.clone();
         let task = self.tasks.run(async move {
             ready(&core.daemon_state).await;
-            let r = preview::sync(&core.rclone, &core.client, &a, &b).await;
+            let r = preview::dry_run(&core.rclone, &core.client, &job).await;
             move |s: &mut Self| {
                 if let Some(Dialog::Sync { preview, .. }) = s.dialog_for(id) {
                     *preview = Some(r.map_err(|e| e.to_string()));
@@ -615,8 +607,7 @@ impl State {
             }
         });
         self.show(Dialog::Sync {
-            from,
-            to,
+            spec,
             preview: None,
             typed: String::new(),
             task,
@@ -851,15 +842,8 @@ impl State {
             move |s: &mut Self| {
                 let (groups, unreadable) = r.unwrap_or_default();
                 for (from, items) in groups {
-                    s.waiting.push_back(JobSpec {
-                        kind: JobKind::Copy,
-                        from,
-                        items,
-                        to: to.clone(),
-                        existing: Existing::Overwrite,
-                        per_file_limit: None,
-                        dry_run: false,
-                    });
+                    s.waiting
+                        .push_back(JobSpec::new(JobKind::Copy, from, items, to.clone()));
                 }
                 if !unreadable.is_empty() {
                     s.show(Dialog::Message {

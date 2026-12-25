@@ -14,7 +14,7 @@ use rt_core::{
     files::Failure,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
     location::Location,
-    preview::{Conflict, SyncPreview},
+    preview::{Conflict, Preview},
     rc::types::Stats,
     safety::Item,
 };
@@ -34,17 +34,18 @@ fn job(
         id,
         state,
         spec: JobSpec {
-            kind: JobKind::Copy,
-            from: Location::remote("gdrive").join("Photos"),
-            items: vec![Item {
-                name: name.into(),
-                is_dir: true,
-                size: -1,
-            }],
-            to,
             existing: Existing::Overwrite,
             per_file_limit: (id == 5).then(|| "5M".into()),
-            dry_run: false,
+            ..JobSpec::new(
+                JobKind::Copy,
+                Location::remote("gdrive").join("Photos"),
+                vec![Item {
+                    name: name.into(),
+                    is_dir: true,
+                    size: -1,
+                }],
+                to,
+            )
         },
         stats: Stats {
             transfers: 31,
@@ -135,7 +136,7 @@ fn sync_dialog(h: &mut Ui) {
         new_time: "2026-12-01T09:00:00Z".into(),
         old_time: old.into(),
     };
-    let preview = SyncPreview {
+    let preview = Preview {
         copies: (0..14).map(|i| format!("{i}")).collect(),
         copy_bytes: 31_000_000,
         replaces: vec![
@@ -147,11 +148,15 @@ fn sync_dialog(h: &mut Ui) {
     let s = &mut h.state_mut().state;
     let task = s.tasks.run(async { |_: &mut State| {} });
     s.show(Dialog::Sync {
-        from: Location::remote("gdrive").join("Work"),
-        to: Location {
-            fs: "D:/".into(),
-            path: "Backup".into(),
-        },
+        spec: JobSpec::new(
+            JobKind::Sync,
+            Location::remote("gdrive").join("Work"),
+            vec![],
+            Location {
+                fs: "D:/".into(),
+                path: "Backup".into(),
+            },
+        ),
         preview: Some(Ok(preview)),
         typed: String::new(),
         task,

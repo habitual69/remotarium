@@ -54,6 +54,33 @@ const REFUSED: [(&str, &str); 9] = [
     ("config", "choose the config file in Settings"),
 ];
 
+/// Options that choose files. rclone's commands for single files refuse them, and its API
+/// ignores them there.
+pub const FILTERS: [&str; 22] = [
+    "delete-excluded",
+    "exclude",
+    "exclude-from",
+    "exclude-if-present",
+    "files-from",
+    "files-from-raw",
+    "filter",
+    "filter-from",
+    "hash-filter",
+    "ignore-case",
+    "include",
+    "include-from",
+    "max-age",
+    "max-size",
+    "metadata-exclude",
+    "metadata-exclude-from",
+    "metadata-filter",
+    "metadata-filter-from",
+    "metadata-include",
+    "metadata-include-from",
+    "min-age",
+    "min-size",
+];
+
 impl Options {
     /// Reads flags as typed in a shell: `--max-depth 3 --exclude "a b"`.
     pub fn parse(text: &str) -> Result<Self, OptionError> {
@@ -93,6 +120,16 @@ impl Options {
         self.0.retain(|(n, _)| n != name);
         let new = values.into_iter().map(|v| (name.to_owned(), v));
         self.0.extend(new);
+    }
+    pub fn has_filters(&self) -> bool {
+        self.iter().any(|(n, _)| FILTERS.contains(&n))
+    }
+    pub fn without_filters(&self) -> Self {
+        let kept = self
+            .0
+            .iter()
+            .filter(|(n, _)| !FILTERS.contains(&n.as_str()));
+        Self(kept.cloned().collect())
     }
     pub fn args(&self) -> Vec<String> {
         self.iter().map(|(n, v)| format!("--{n}={v}")).collect()
@@ -153,7 +190,8 @@ struct Known {
 /// Every option the running rclone accepts for one transfer.
 pub struct Catalog(HashMap<String, Known>);
 
-type Request = (Map<String, Value>, Map<String, Value>);
+/// `_config` and `_filter` for a call.
+pub type Request = (Map<String, Value>, Map<String, Value>);
 
 impl Catalog {
     pub async fn load(client: &Client) -> Result<Self, RcError> {
@@ -183,6 +221,14 @@ impl Catalog {
             }
         }
         Ok(Self(known))
+    }
+
+    /// The names of all options that choose files, sorted.
+    pub fn filters(&self) -> Vec<&str> {
+        let filters = self.0.iter().filter(|(_, k)| k.filter);
+        let mut names: Vec<_> = filters.map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        names
     }
 
     /// The `_config` and `_filter` for these options.

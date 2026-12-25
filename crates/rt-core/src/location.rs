@@ -69,6 +69,29 @@ impl Location {
         })
     }
 
+    /// Reads what [`display`](Self::display) or [`full`](Self::full) wrote, or a person typed.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let drive = |t: &str| {
+            let b = t.as_bytes();
+            cfg!(windows) && b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        if text.starts_with(['/', '\\']) || drive(text) {
+            return Some(Self::local(Path::new(text)));
+        }
+        // Settings in a remote's name may hold colons inside quotes: `x,url="http://a":path`.
+        let mut quoted = false;
+        let end = text.char_indices().find(|(_, c)| {
+            quoted ^= *c == '"';
+            *c == ':' && !quoted
+        })?;
+        let (fs, path) = text.split_at(end.0 + 1);
+        (fs.len() > 1).then(|| Self {
+            fs: fs.to_owned(),
+            path: path.trim_matches('/').to_owned(),
+        })
+    }
+
     /// Last path part, or the remote or drive name at the top.
     pub fn name(&self) -> &str {
         match self.path.rsplit('/').next() {
@@ -78,11 +101,15 @@ impl Location {
     }
 
     pub fn root_name(&self) -> &str {
-        match self.fs.trim_end_matches([':', '/']) {
-            "" => "/",
-            _ if self.is_local() => self.fs.trim_end_matches('/'),
-            name => name,
+        if self.is_local() {
+            return match self.fs.trim_end_matches('/') {
+                "" => "/",
+                drive => drive,
+            };
         }
+        // Without settings, as in `gdrive,shared_with_me=true:`.
+        let end = self.fs.find([',', ':']).unwrap_or(self.fs.len());
+        &self.fs[..end]
     }
 
     /// The form rclone accepts as a whole, e.g. `gdrive:Photos/2026`.
@@ -132,6 +159,33 @@ mod tests {
         assert_eq!(l.name(), "2026");
         let top = l.parent().unwrap().parent().unwrap();
         assert_eq!((top.name(), top.parent()), ("gdrive", None));
+    }
+
+    #[test]
+    fn parses_places() {
+        for (text, fs, path) in [
+            ("gd:a/b", "gd:", "a/b"),
+            ("gd:/a b/", "gd:", "a b"),
+            ("gd:", "gd:", ""),
+            ("g,shared_with_me=true:x", "g,shared_with_me=true:", "x"),
+            ("w,url=\"http://h:1/\":d/e", "w,url=\"http://h:1/\":", "d/e"),
+        ] {
+            let l = Location::parse(text).unwrap();
+            assert_eq!(l, at(fs, path), "{text}");
+            assert_eq!(Location::parse(&l.full()), Some(l));
+        }
+        assert_eq!(Location::parse("g,x=1:").unwrap().root_name(), "g");
+        for text in ["", "folder", ":", "a/b"] {
+            assert_eq!(Location::parse(text), None, "{text}");
+        }
+        #[cfg(windows)]
+        for text in [r"C:\a\b", "C:/a/b", r"\\nas\share\x", "D:"] {
+            let l = Location::parse(text).unwrap();
+            assert!(l.is_local(), "{text}");
+            assert_eq!(Location::parse(&l.display()), Some(l));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(Location::parse("/a/b").unwrap(), at("/", "a/b"));
     }
 
     #[test]

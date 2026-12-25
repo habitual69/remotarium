@@ -1,5 +1,6 @@
 //! Remotarium engine: rclone process, jobs, files and storage. Never depends on a UI toolkit.
 pub mod cli;
+pub mod command_line;
 pub mod daemon;
 pub mod files;
 pub mod installer;

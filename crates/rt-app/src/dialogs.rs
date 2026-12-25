@@ -13,7 +13,7 @@ use eframe::egui::{
 use rt_core::{
     jobs::{Consent, Existing, JobId, JobKind, JobSpec},
     location::Location,
-    preview::{Conflict, SyncPreview},
+    preview::{Conflict, Preview},
     safety::{Action, Item, Risk},
 };
 use std::time::{Duration, Instant};
@@ -48,9 +48,8 @@ pub enum Dialog {
         task: AbortHandle,
     },
     Sync {
-        from: Location,
-        to: Location,
-        preview: Option<Result<SyncPreview, String>>,
+        spec: JobSpec,
+        preview: Option<Result<Preview, String>>,
         typed: String,
         task: AbortHandle,
     },
@@ -183,23 +182,12 @@ fn apply(ctx: &Context, s: &mut State, done: Done) {
                     s.submit(spec, consent, old);
                 }
                 Dialog::Sync {
-                    from,
-                    to,
+                    spec,
                     preview: Some(Ok(preview)),
                     typed,
                     ..
                 } => {
-                    let spec = JobSpec {
-                        kind: JobKind::Sync,
-                        from: from.clone(),
-                        to: to.clone(),
-                        items: vec![],
-                        existing: Existing::Overwrite,
-                        per_file_limit: None,
-                        dry_run: false,
-                    };
-                    let action = Action::Sync { from, to, preview };
-                    if let Ok(approved) = action.approve(&typed) {
+                    if let Ok(approved) = spec.sync_action(preview).approve(&typed) {
                         s.submit(spec, Consent::Sync(approved), None);
                     }
                 }
@@ -293,19 +281,14 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             spec, conflicts, ..
         } => transfer(ui, spec, conflicts),
         Dialog::Sync {
-            from,
-            to,
+            spec,
             preview,
             typed,
             ..
         } => {
-            title(ui, &format!("Sync {}?", from.name()));
+            title(ui, &format!("Sync {}?", spec.from.name()));
             // Without a preview nothing can be approved yet, but the risk is the same.
-            let action = Action::Sync {
-                from: from.clone(),
-                to: to.clone(),
-                preview: SyncPreview::default(),
-            };
+            let action = spec.sync_action(Preview::default());
             let ok = risk(ui, &action, typed, false);
             let mut ready = false;
             match preview {
@@ -401,7 +384,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
     }
 }
 
-fn sync_preview(ui: &mut Ui, p: &SyncPreview) {
+fn sync_preview(ui: &mut Ui, p: &Preview) {
     let t = Tokens::of(ui);
     let new = p.copies.len().saturating_sub(p.replaces.len());
     let head = |ui: &mut Ui, text: String, color| {

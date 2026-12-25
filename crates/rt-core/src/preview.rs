@@ -1,13 +1,15 @@
 //! What a transfer would do, before it does it.
 use crate::{
     cli::{Leash, Rclone},
+    command_line,
     jobs::{JobKind, JobSpec},
     location::Location,
+    options::{Catalog, OptionError},
 };
 use jiff::Timestamp;
 use rt_rc::{Client, RcError, types::Entry};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     process::Stdio,
@@ -85,7 +87,7 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
     if spec.kind == JobKind::Sync {
         return Ok(found);
     }
-    let there = list(client, &spec.to, false).await?;
+    let there = list(client, &spec.to, spec.whole, &Map::new()).await?;
     if there.is_empty() {
         return Ok(found);
     }
@@ -99,6 +101,14 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
             found.conflicts.push(conflict(path, new, old));
         }
     };
+    if spec.whole {
+        for (path, new) in list(client, &spec.from, true, &Map::new()).await? {
+            if let Some(old) = there.get(&rules.key(&path)) {
+                note(path, &new, old);
+            }
+        }
+        return Ok(found);
+    }
     let mut sources = None;
     for item in &spec.items {
         let Some(old) = there.get(&rules.key(&item.name)) else {
@@ -106,15 +116,16 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
         };
         if !item.is_dir {
             if sources.is_none() {
-                sources = Some(list(client, &spec.from, false).await?);
+                sources = Some(list(client, &spec.from, false, &Map::new()).await?);
             }
             let new = sources.iter().flatten().find(|(p, _)| *p == item.name);
             if let Some((_, new)) = new {
                 note(item.name.clone(), new, old);
             }
         } else if old.is_dir {
-            let old = rules.index(list(client, &spec.to.join(&item.name), true).await?);
-            for (path, new) in list(client, &spec.from.join(&item.name), true).await? {
+            let old =
+                rules.index(list(client, &spec.to.join(&item.name), true, &Map::new()).await?);
+            for (path, new) in list(client, &spec.from.join(&item.name), true, &Map::new()).await? {
                 if let Some(old) = old.get(&rules.key(&path)) {
                     note(format!("{}/{path}", item.name), &new, old);
                 }
@@ -138,6 +149,7 @@ async fn list(
     client: &Client,
     at: &Location,
     recurse: bool,
+    filter: &Map<String, Value>,
 ) -> Result<Vec<(String, Entry)>, RcError> {
     #[derive(Deserialize)]
     struct Item {
@@ -148,7 +160,8 @@ async fn list(
     }
     // Listing the folder as its own root makes the paths relative to it.
     let body = json!({ "fs": at.full(), "remote": "",
-                       "opt": { "recurse": recurse, "noMimeType": true } });
+                       "opt": { "recurse": recurse, "noMimeType": true },
+                       "_filter": filter });
     let mut reply = match client.raw("operations/list", body).await {
         Err(RcError::NotFound(_)) => return Ok(vec![]),
         r => r?,
@@ -160,7 +173,7 @@ async fn list(
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct SyncPreview {
+pub struct Preview {
     /// Every file to copy, including those in `replaces`.
     pub copies: Vec<String>,
     pub replaces: Vec<Conflict>,
@@ -168,7 +181,7 @@ pub struct SyncPreview {
     pub deletes: Vec<String>,
 }
 
-impl SyncPreview {
+impl Preview {
     /// Whether everything `now` destroys was already in this preview.
     pub fn covers(&self, now: &Self) -> bool {
         let deletes: HashSet<_> = self.deletes.iter().collect();
@@ -196,14 +209,82 @@ pub enum PreviewError {
     Rclone(#[from] RcError),
 }
 
-/// Asks rclone itself what a sync would copy, replace and delete. Changes nothing.
-/// Uses a separate process, because the API reports only the last 100 files.
-pub async fn sync(
+/// The job without the chosen files that its own filters exclude. rclone applies filters
+/// only inside folders, and would transfer such a file anyway.
+pub async fn narrowed(client: &Client, spec: &JobSpec) -> Result<JobSpec, PreviewError> {
+    if spec.options.is_empty() {
+        return Ok(spec.clone());
+    }
+    let fail = |e: OptionError| match e {
+        OptionError::Rclone(e) => PreviewError::Rclone(e),
+        e => PreviewError::Failed(e.to_string()),
+    };
+    let catalog = Catalog::load(client).await?;
+    let (_, filter) = catalog
+        .confirmed(client, &spec.options)
+        .await
+        .map_err(fail)?;
+    let loose = spec.items.iter().any(|i| !i.is_dir);
+    if spec.is_whole() || !loose || !spec.options.has_filters() {
+        return Ok(spec.clone());
+    }
+    let kept = list(client, &spec.from, false, &filter).await?;
+    let kept: HashSet<_> = kept.into_iter().map(|(name, _)| name).collect();
+    let mut spec = spec.clone();
+    spec.items.retain(|i| i.is_dir || kept.contains(&i.name));
+    if spec.items.is_empty() {
+        let text = "the filters of this transfer exclude every chosen file";
+        return Err(PreviewError::Failed(text.into()));
+    }
+    Ok(spec)
+}
+
+/// Asks rclone itself what a transfer would copy, replace and delete. Changes nothing.
+/// Uses separate processes, because the API reports only the last 100 files.
+pub async fn dry_run(
     rclone: &Rclone,
     client: &Client,
-    from: &Location,
-    to: &Location,
-) -> Result<SyncPreview, PreviewError> {
+    spec: &JobSpec,
+) -> Result<Preview, PreviewError> {
+    let spec = &narrowed(client, spec).await?;
+    let mut preview = Preview::default();
+    for (i, args) in command_line::args(spec).iter().enumerate() {
+        let item = spec.items.get(i).filter(|i| i.is_dir);
+        let inside = item.map_or(String::new(), |i| format!("{}/", i.name));
+        one(rclone, args, &inside, &mut preview).await?;
+    }
+    if spec.kind != JobKind::Sync {
+        // Whatever a move deletes at its source was copied first.
+        preview.deletes.clear();
+        let copies: HashSet<_> = preview.copies.iter().collect();
+        let mut replaces = existing(client, spec).await?.conflicts;
+        replaces.retain(|c| copies.contains(&c.path));
+        preview.replaces = replaces;
+        return Ok(preview);
+    }
+    if !preview.copies.is_empty() {
+        let there = list(client, &spec.to, true, &Map::new()).await?;
+        if !there.is_empty() {
+            let rules = Rules::of(client, &spec.from, &spec.to).await?;
+            let there = rules.index(there);
+            let here = list(client, &spec.from, true, &Map::new()).await?;
+            let here: HashMap<_, _> = here.into_iter().collect();
+            let replaced = preview.copies.iter().filter_map(|path| {
+                let old = there.get(&rules.key(path)).filter(|e| !e.is_dir)?;
+                Some(conflict(path.clone(), here.get(path)?, old))
+            });
+            preview.replaces = replaced.collect();
+        }
+    }
+    Ok(preview)
+}
+
+async fn one(
+    rclone: &Rclone,
+    args: &[String],
+    inside: &str,
+    preview: &mut Preview,
+) -> Result<(), PreviewError> {
     #[derive(Deserialize)]
     struct Line {
         #[serde(default)]
@@ -218,25 +299,31 @@ pub async fn sync(
         size: i64,
     }
     let fail = |e: std::io::Error| PreviewError::Failed(e.to_string());
+    let (verb, rest) = args.split_first().expect("every command has a verb");
     let mut child = rclone
         .command()
-        .args(["sync", "--dry-run", "--use-json-log", "-v", "--stats", "0"])
-        .args(["--create-empty-src-dirs", "--retries", "1", "--"])
-        .args([from.full(), to.full()])
+        .arg(verb)
+        .args([
+            "--dry-run",
+            "--use-json-log",
+            "-v",
+            "--stats=0",
+            "--retries=1",
+        ])
+        .args(rest)
         .stdout(Stdio::null())
         .spawn()
         .map_err(fail)?;
     let _leash = Leash::attach(&child).map_err(fail)?;
     let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
-    let mut preview = SyncPreview::default();
     let mut error = String::new();
     while let Some(line) = lines.next_line().await.map_err(fail)? {
         let Ok(l) = serde_json::from_str::<Line>(&line) else {
             continue;
         };
         match l.skipped.as_str() {
-            "copy" => {
-                preview.copies.push(l.object);
+            "copy" | "move" => {
+                preview.copies.push(format!("{inside}{}", l.object));
                 preview.copy_bytes += l.size.max(0);
             }
             "delete" | "remove directory" => preview.deletes.push(l.object),
@@ -247,22 +334,9 @@ pub async fn sync(
     let status = child.wait().await.map_err(fail)?;
     if !status.success() {
         if error.is_empty() {
-            error = format!("rclone could not check this sync ({status})");
+            error = format!("rclone could not check this transfer ({status})");
         }
         return Err(PreviewError::Failed(error));
     }
-    if !preview.copies.is_empty() {
-        let there = list(client, to, true).await?;
-        if !there.is_empty() {
-            let rules = Rules::of(client, from, to).await?;
-            let there = rules.index(there);
-            let here: HashMap<_, _> = list(client, from, true).await?.into_iter().collect();
-            let replaced = preview.copies.iter().filter_map(|path| {
-                let old = there.get(&rules.key(path)).filter(|e| !e.is_dir)?;
-                Some(conflict(path.clone(), here.get(path)?, old))
-            });
-            preview.replaces = replaced.collect();
-        }
-    }
-    Ok(preview)
+    Ok(())
 }

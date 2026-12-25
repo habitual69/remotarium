@@ -1,6 +1,13 @@
 mod common;
 use common::Env;
-use rt_core::{jobs::*, location::Location, preview, safety::Item};
+use rt_core::{
+    command_line::{self, Shell},
+    jobs::*,
+    location::Location,
+    options::Options,
+    preview,
+    safety::Item,
+};
 
 #[tokio::test]
 async fn conflicts_are_listed_before_start() {
@@ -31,19 +38,16 @@ async fn conflicts_are_listed_before_start() {
         is_dir,
         size: 0,
     };
-    let mut spec = JobSpec {
-        kind: JobKind::Copy,
-        from: root.join("src"),
-        items: vec![
+    let mut spec = JobSpec::new(
+        JobKind::Copy,
+        root.join("src"),
+        vec![
             item("a.txt", false),
             item("new.txt", false),
             item("D", true),
         ],
-        to: root.join("dst"),
-        existing: Existing::Overwrite,
-        per_file_limit: None,
-        dry_run: false,
-    };
+        root.join("dst"),
+    );
     let got = preview::existing(&d.client(), &spec).await.unwrap();
     assert_eq!(got.identical, 1);
     let got = got.conflicts;
@@ -78,14 +82,23 @@ async fn sync_preview_lists_every_delete() {
         env.file(&format!("dst/old {i}.txt"), b"x");
     }
     let root = Location::local(env.dir.path());
-    let p = preview::sync(&env.rclone, &c, &root.join("src"), &root.join("dst"))
-        .await
-        .unwrap();
+    let p = preview::dry_run(
+        &env.rclone,
+        &c,
+        &JobSpec::new(JobKind::Sync, root.join("src"), vec![], root.join("dst")),
+    )
+    .await
+    .unwrap();
     assert_eq!(p.deletes.len(), 150);
     assert_eq!((p.copies, p.copy_bytes), (vec!["new é.txt".to_owned()], 5));
     assert!(env.exists("dst/old 0.txt") && !env.exists("dst/new é.txt"));
 
-    let missing = preview::sync(&env.rclone, &c, &root.join("nope"), &root.join("dst")).await;
+    let missing = preview::dry_run(
+        &env.rclone,
+        &c,
+        &JobSpec::new(JobKind::Sync, root.join("nope"), vec![], root.join("dst")),
+    )
+    .await;
     assert!(missing.unwrap_err().to_string().contains("not found"));
 }
 
@@ -102,7 +115,13 @@ async fn sync_preview_names_what_it_replaces() {
     drop(f);
     let root = Location::local(env.dir.path());
     let (c, from, to) = (d.client(), root.join("src"), root.join("dst"));
-    let p = preview::sync(&env.rclone, &c, &from, &to).await.unwrap();
+    let p = preview::dry_run(
+        &env.rclone,
+        &c,
+        &JobSpec::new(JobKind::Sync, from, vec![], to),
+    )
+    .await
+    .unwrap();
     assert_eq!((p.copies.len(), p.deletes.len()), (2, 0));
     assert_eq!(p.replaces.len(), 1);
     assert_eq!(p.replaces[0].path, "D/f.txt");
@@ -133,16 +152,87 @@ async fn conflicts_follow_the_remotes_rules() {
         is_dir: false,
         size: 0,
     };
-    let spec = JobSpec {
-        kind: JobKind::Copy,
-        from: Location::local(&env.dir.path().join("src")),
-        items: vec![item("report.txt"), item("same.txt")],
-        to: Location::remote("mine"),
-        existing: Existing::Overwrite,
-        per_file_limit: None,
-        dry_run: false,
-    };
+    let spec = JobSpec::new(
+        JobKind::Copy,
+        Location::local(&env.dir.path().join("src")),
+        vec![item("report.txt"), item("same.txt")],
+        Location::remote("mine"),
+    );
     let found = preview::existing(&d.client(), &spec).await.unwrap();
     assert_eq!(found.conflicts.len(), 2);
     assert_eq!(std::fs::read(old).unwrap(), b"old");
+}
+
+#[tokio::test]
+async fn dry_run_lists_and_changes_nothing() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    env.file("src/D/a.txt", b"mine");
+    env.file("src/D/a.tmp", b"t");
+    env.file("src/b.txt", b"b");
+    env.file("src/-dash.txt", b"d");
+    env.file("dst/D/a.txt", b"there");
+    let root = Location::local(env.dir.path());
+    let item = |name: &str, is_dir| Item {
+        name: name.into(),
+        is_dir,
+        size: 1,
+    };
+    env.file("src/loose.tmp", b"t");
+    let loose = ["b.txt", "loose.tmp", "-dash.txt"].map(|n| item(n, false));
+    let items = [vec![item("D", true)], loose.into()].concat();
+    for kind in [JobKind::Copy, JobKind::Move] {
+        let mut s = JobSpec::new(kind, root.join("src"), items.clone(), root.join("dst"));
+        s.options = Options::parse("--exclude *.tmp").unwrap();
+        let p = preview::dry_run(&env.rclone, &d.client(), &s)
+            .await
+            .unwrap();
+        assert_eq!(p.copies, ["D/a.txt", "b.txt", "-dash.txt"], "{kind:?}");
+        assert_eq!((p.replaces.len(), p.deletes.len()), (1, 0));
+        assert_eq!(p.replaces[0].path, "D/a.txt");
+        assert!(env.exists("src/D/a.txt") && !env.exists("dst/b.txt"));
+    }
+}
+
+/// Pastes the command into a real shell.
+#[tokio::test]
+async fn copied_command_survives_the_shell() {
+    let env = Env::new();
+    let names = ["it's $HOME `x`.txt", "a ’b‘ 100% & (é) ;#.txt", "-dash.txt"];
+    for n in names {
+        env.file(&format!("src/{n}"), b"x");
+    }
+    let root = Location::local(env.dir.path());
+    let items = names.map(|n| Item {
+        name: n.into(),
+        is_dir: false,
+        size: 1,
+    });
+    let mut s = JobSpec::new(
+        JobKind::Copy,
+        root.join("src"),
+        items.into(),
+        root.join("dst"),
+    );
+    s.options = Options::parse("--user-agent 'no $such; thing'").unwrap();
+    let text = command_line::text(&s, &env.rclone.binary, Shell::HERE);
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        // The older PowerShell reads files without a mark in the system's own encoding.
+        std::fs::write(env.dir.path().join("t.ps1"), format!("\u{feff}{text}")).unwrap();
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(env.dir.path().join("t.ps1"));
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", &text]);
+        c
+    };
+    let out = c
+        .env("RCLONE_CONFIG", env.rclone.config.as_ref().unwrap())
+        .output()
+        .unwrap();
+    for n in names {
+        assert!(env.exists(&format!("dst/{n}")), "{n}\n{text}\n{out:?}");
+    }
 }

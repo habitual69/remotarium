@@ -1,6 +1,6 @@
 mod common;
 use common::Env;
-use rt_core::options::{Catalog, OptionError, Options};
+use rt_core::options::{Catalog, FILTERS, OptionError, Options};
 use serde_json::json;
 
 #[tokio::test]
@@ -9,6 +9,7 @@ async fn every_option_reaches_rclone() {
     let daemon = env.daemon().await;
     let client = daemon.client();
     let catalog = Catalog::load(&client).await.unwrap();
+    assert_eq!(catalog.filters(), FILTERS);
     let text = "--max-depth 3 --checksum --contimeout 7s --transfers 2 --exclude *.tmp \
                 --exclude \"a b/**\" --min-size 1k --max-age 3d --delete-excluded \
                 --metadata-exclude x=y --tpslimit 2.5 --max-delete 10";

@@ -8,7 +8,7 @@ use remotarium_app::{
     state::Screen,
 };
 use rt_core::{
-    jobs::{Consent, Existing, JobKind, JobSpec, JobState},
+    jobs::{Consent, JobKind, JobSpec, JobState},
     location::Location,
     safety::{Action, Item},
 };
@@ -293,19 +293,16 @@ fn retrying_asks_about_files_that_appeared() {
     env.file("left/f.txt", "from here");
     env.file("right/f.txt", "made since");
     let mut h = open(&env);
-    let spec = JobSpec {
-        kind: JobKind::Copy,
-        from: Location::local(&env.path("left")),
-        items: vec![Item {
+    let spec = JobSpec::new(
+        JobKind::Copy,
+        Location::local(&env.path("left")),
+        vec![Item {
             name: "f.txt".into(),
             is_dir: false,
             size: 9,
         }],
-        to: Location::local(&env.path("right")),
-        existing: Existing::Overwrite,
-        per_file_limit: None,
-        dry_run: false,
-    };
+        Location::local(&env.path("right")),
+    );
     // As if the file appeared while the job was waiting.
     h.state_mut()
         .state

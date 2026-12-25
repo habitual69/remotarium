@@ -4,6 +4,7 @@ use rt_core::{
     daemon::{Daemon, DaemonState},
     jobs::*,
     location::Location,
+    options::Options,
     preview,
     rc::{CallFuture, Client, Transport},
     safety::{Action, Item},
@@ -29,15 +30,7 @@ fn item(name: &str, is_dir: bool) -> Item {
 
 fn spec(env: &Env, kind: JobKind, items: Vec<Item>) -> JobSpec {
     let root = Location::local(env.dir.path());
-    JobSpec {
-        kind,
-        from: root.join("src"),
-        items,
-        to: root.join("dst"),
-        existing: Existing::Overwrite,
-        per_file_limit: None,
-        dry_run: false,
-    }
+    JobSpec::new(kind, root.join("src"), items, root.join("dst"))
 }
 
 fn manager(env: &Env, d: &Daemon) -> JobManager {
@@ -58,12 +51,8 @@ async fn retry(d: &Daemon, m: &JobManager, id: JobId) -> JobId {
     m.submit_again(id, spec, consent).unwrap()
 }
 async fn approve_sync(env: &Env, d: &Daemon, s: &JobSpec) -> Consent {
-    let preview = preview::sync(&env.rclone, &d.client(), &s.from, &s.to).await;
-    let action = Action::Sync {
-        from: s.from.clone(),
-        to: s.to.clone(),
-        preview: preview.unwrap(),
-    };
+    let preview = preview::dry_run(&env.rclone, &d.client(), s).await;
+    let action = s.sync_action(preview.unwrap());
     Consent::Sync(action.approve("").unwrap())
 }
 fn read(env: &Env, path: &str) -> String {
@@ -250,6 +239,7 @@ async fn sync_needs_matching_approval_and_dry_run_deletes_nothing() {
     let other = Action::Sync {
         from: s.from.clone(),
         to: s.to.join("sub"),
+        options: Default::default(),
         preview: Default::default(),
     };
     let other = other.approve("").unwrap();
@@ -529,4 +519,109 @@ async fn a_sync_stops_if_the_preview_is_outdated() {
     assert_eq!(read(&env, "dst/b.txt"), "b");
     let left = std::fs::read_dir(env.dir.path().join("dst")).unwrap();
     assert_eq!(left.count(), 1);
+}
+
+fn options(text: &str) -> Options {
+    Options::parse(text).unwrap()
+}
+
+#[tokio::test]
+async fn options_apply_and_bad_ones_stop_the_job() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let m = manager(&env, &d);
+    env.file("src/D/a.txt", b"a");
+    env.file("src/D/a.tmp", b"t");
+    env.file("src/D/deep/b.txt", b"b");
+    let mut s = spec(&env, JobKind::Copy, vec![item("D", true)]);
+    for wrong in [
+        "--exclud *.tmp",
+        "--drive-chunk-size 8M",
+        "--max-depth deep",
+    ] {
+        s.options = options(wrong);
+        assert!(m.confirm(&s.options).await.is_err(), "{wrong}");
+        let id = m.submit(s.clone(), Consent::NOTHING_REPLACED).unwrap();
+        assert_eq!(finished(&m, id).await.state, JobState::Failed, "{wrong}");
+        assert!(!env.exists("dst/D"));
+    }
+    // Also for files chosen by name, which rclone itself would copy.
+    env.file("src/loose.tmp", b"t");
+    env.file("src/loose.txt", b"t");
+    s.items
+        .extend([item("loose.tmp", false), item("loose.txt", false)]);
+    s.options = options("--exclude *.tmp --max-depth 1");
+    let id = m.submit(s, Consent::NOTHING_REPLACED).unwrap();
+    assert_eq!(finished(&m, id).await.state, JobState::Succeeded);
+    assert!(env.exists("dst/D/a.txt") && env.exists("dst/loose.txt"));
+    assert!(!env.exists("dst/D/a.tmp") && !env.exists("dst/loose.tmp"));
+    assert!(!env.exists("dst/D/deep/b.txt"));
+}
+
+#[tokio::test]
+async fn excluded_files_survive_a_sync() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let m = manager(&env, &d);
+    env.file("src/a.txt", b"a");
+    env.file("dst/keep.me", b"x");
+    env.file("dst/extra.txt", b"x");
+    let mut s = spec(&env, JobKind::Sync, vec![]);
+    let without = approve_sync(&env, &d, &s).await;
+    s.options = options("--exclude *.me");
+    // Approving a sync does not approve it with other options.
+    let r = m.submit(s.clone(), without);
+    assert!(matches!(r, Err(SubmitError::NotApproved)));
+    let ok = approve_sync(&env, &d, &s).await;
+    let id = m.submit(s, ok).unwrap();
+    assert_eq!(finished(&m, id).await.state, JobState::Succeeded);
+    assert!(env.exists("dst/keep.me") && !env.exists("dst/extra.txt"));
+}
+
+#[tokio::test]
+async fn whole_folder_transfers_its_contents() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let m = manager(&env, &d);
+    env.file("src/D/f.txt", b"mine");
+    env.file("src/new.txt", b"n");
+    env.file("dst/D/f.txt", b"there");
+    for kind in [JobKind::Copy, JobKind::Move] {
+        let mut s = spec(&env, kind, vec![]);
+        s.whole = true;
+        let found = preview::existing(&d.client(), &s).await.unwrap().conflicts;
+        assert_eq!(found.len(), 1, "{kind:?}");
+        // Nobody was asked about D/f.txt.
+        let id = m.submit(s.clone(), Consent::NOTHING_REPLACED).unwrap();
+        assert_eq!(finished(&m, id).await.state, JobState::Failed);
+        let id = m.submit(s, Consent::Replace(found)).unwrap();
+        assert_eq!(finished(&m, id).await.state, JobState::Succeeded);
+        assert_eq!(read(&env, "dst/D/f.txt"), "mine");
+        assert!(env.exists("dst/new.txt"));
+        env.file("dst/D/f.txt", b"there");
+    }
+    assert!(!env.exists("src/D") && !env.exists("src/new.txt"));
+}
+
+#[test]
+fn a_move_refuses_options_that_skip_different_files() {
+    let env = Env::new();
+    for text in ["--size-only", "--ignore-size", "--modify-window 1h"] {
+        let mut s = spec(&env, JobKind::Move, vec![item("f", false)]);
+        s.options = options(text);
+        assert!(s.check().is_err(), "{text}");
+        s.kind = JobKind::Copy;
+        assert!(s.check().is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn old_history_without_options_still_loads() {
+    let env = Env::new();
+    let s = spec(&env, JobKind::Copy, vec![item("f", false)]);
+    let mut old = serde_json::to_value(&s).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .retain(|k, _| k != "options" && k != "whole");
+    assert_eq!(serde_json::from_value::<JobSpec>(old).unwrap(), s);
 }

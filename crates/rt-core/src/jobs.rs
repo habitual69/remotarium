@@ -4,6 +4,7 @@ use crate::{
     daemon::DaemonState,
     files::Failure,
     location::Location,
+    options::{Catalog, OptionError, Options, Request},
     preview::{self, Conflict},
     safety::{Action, Approved, Item},
     store::{Store, StoreError},
@@ -50,17 +51,74 @@ pub struct JobSpec {
     pub from: Location,
     /// Items inside `from`. Empty for a sync, which covers the whole of `from`.
     pub items: Vec<Item>,
+    /// Transfer everything inside `from`, not the folder itself. `items` is empty then.
+    #[serde(default)]
+    pub whole: bool,
     pub to: Location,
     pub existing: Existing,
     /// rclone ignores a total limit for one job, so this applies to each file.
     pub per_file_limit: Option<String>,
     pub dry_run: bool,
+    #[serde(default)]
+    pub options: Options,
 }
 
+/// With these, rclone treats some different files as the same. A move then deletes the
+/// source without having copied it.
+const UNSAFE_FOR_MOVE: [&str; 5] = [
+    "size-only",
+    "ignore-size",
+    "compare-dest",
+    "copy-dest",
+    "modify-window",
+];
+
 impl JobSpec {
+    /// Replaces files that differ. A sync, and nothing else, may have no items.
+    pub fn new(kind: JobKind, from: Location, items: Vec<Item>, to: Location) -> Self {
+        Self {
+            kind,
+            from,
+            items,
+            whole: false,
+            to,
+            existing: Existing::Overwrite,
+            per_file_limit: None,
+            dry_run: false,
+            options: Options::default(),
+        }
+    }
+
+    /// What a person must approve before this sync starts.
+    pub fn sync_action(&self, preview: preview::Preview) -> Action {
+        Action::Sync {
+            from: self.from.clone(),
+            to: self.to.clone(),
+            options: self.options.clone(),
+            preview,
+        }
+    }
+
+    /// Everything in `from` rather than chosen items.
+    pub fn is_whole(&self) -> bool {
+        self.whole || self.kind == JobKind::Sync
+    }
+
     /// Whether a copy or move makes sense at all.
     pub fn check(&self) -> Result<(), SubmitError> {
-        if self.items.is_empty() {
+        if self.kind == JobKind::Move
+            && let Some(name) = UNSAFE_FOR_MOVE
+                .iter()
+                .find(|n| self.options.get(n).is_some())
+        {
+            let why = "a move could delete files that it did not copy";
+            return Err(OptionError::Refused((*name).into(), why).into());
+        }
+        if self.is_whole() {
+            if self.from.contains(&self.to) || self.to.contains(&self.from) {
+                return Err(SubmitError::IntoItself(self.from.display()));
+            }
+        } else if self.items.is_empty() {
             return Err(SubmitError::Empty);
         }
         if self.kind == JobKind::Move && self.existing == Existing::ReplaceOlder {
@@ -141,6 +199,8 @@ pub enum SubmitError {
     #[error("this transfer can't be retried")]
     NotRetryable,
     #[error(transparent)]
+    Options(#[from] OptionError),
+    #[error(transparent)]
     Rclone(#[from] RcError),
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -161,6 +221,7 @@ struct Inner {
     client: Client,
     /// For checking a sync again before it starts.
     rclone: Rclone,
+    catalog: tokio::sync::OnceCell<Catalog>,
     daemon: watch::Receiver<DaemonState>,
     store: Arc<Store>,
     state: Mutex<State>,
@@ -188,6 +249,7 @@ impl JobManager {
             runtime: tokio::runtime::Handle::current(),
             client,
             rclone,
+            catalog: tokio::sync::OnceCell::new(),
             daemon,
             store,
             state: Mutex::new(State {
@@ -217,7 +279,21 @@ impl JobManager {
         self.0.changed.subscribe()
     }
 
-    /// A sync needs approval for exactly these two places.
+    /// Whether rclone would apply all of these. Checked again when a job starts.
+    pub async fn confirm(&self, options: &Options) -> Result<(), OptionError> {
+        self.request(options).await.map(drop)
+    }
+
+    async fn request(&self, options: &Options) -> Result<Request, OptionError> {
+        if options.is_empty() {
+            return Ok(Request::default());
+        }
+        let load = || Catalog::load(&self.0.client);
+        let catalog = self.0.catalog.get_or_try_init(load).await?;
+        catalog.confirmed(&self.0.client, options).await
+    }
+
+    /// A sync needs approval for exactly these places and options.
     pub fn submit(&self, spec: JobSpec, consent: Consent) -> Result<JobId, SubmitError> {
         self.add(None, spec, consent)
     }
@@ -421,7 +497,7 @@ impl JobManager {
             _ = stop.wait_for(|s| *s) => return End::cancelled(),
         }
 
-        let guard = tokio::select! {
+        let (spec, guard) = tokio::select! {
             r = self.check_again(spec, consent) => match r {
                 Ok(g) => g,
                 Err(end) => return end,
@@ -429,7 +505,7 @@ impl JobManager {
             _ = stop.wait_for(|s| *s) => return End::cancelled(),
         };
         let group = format!("rt-{id}");
-        let started = match client.start_batch(&group, inputs(spec, &guard)).await {
+        let started = match client.start_batch(&group, inputs(&spec, &guard)).await {
             Ok(s) => s,
             Err(RcError::Connection(_)) => return End::interrupted(),
             Err(e) => return End::new(JobState::Failed, &e.to_string()),
@@ -456,7 +532,7 @@ impl JobManager {
                         self.update(id, |j| j.stats = stats);
                     }
                     if s.finished {
-                        return self.finish(spec, &group, &s, asked).await;
+                        return self.finish(&spec, &group, &s, asked).await;
                     }
                 }
                 Err(RcError::Connection(_)) => {
@@ -472,23 +548,35 @@ impl JobManager {
     }
 
     /// Makes sure that the job still destroys nothing beyond what was agreed to.
-    async fn check_again(&self, spec: &JobSpec, consent: Consent) -> Result<Guard, End> {
-        let mut guard = Guard::default();
-        if spec.dry_run {
-            return Ok(guard);
-        }
+    /// Returns it without the chosen files that its filters exclude.
+    async fn check_again(&self, spec: &JobSpec, consent: Consent) -> Result<(JobSpec, Guard), End> {
+        let request = match self.request(&spec.options).await {
+            Err(OptionError::Rclone(RcError::Connection(_))) => return Err(End::interrupted()),
+            r => r.map_err(|e| End::new(JobState::Failed, &e.to_string()))?,
+        };
+        let mut guard = Guard {
+            request,
+            ..Default::default()
+        };
         let failed = |e: String| End::new(JobState::Failed, &e);
         let lost = |e: RcError| match e {
             RcError::Connection(_) => End::interrupted(),
             e => End::new(JobState::Failed, &e.to_string()),
         };
+        let (rclone, client) = (&self.0.rclone, &self.0.client);
+        let check = |e: preview::PreviewError| match e {
+            preview::PreviewError::Rclone(e) => lost(e),
+            e => failed(e.to_string()),
+        };
+        let spec = preview::narrowed(client, spec).await.map_err(check)?;
+        if spec.dry_run {
+            return Ok((spec, guard));
+        }
         match consent {
             Consent::Unchecked => {}
             Consent::Replace(_) if spec.existing != Existing::Overwrite => {}
             Consent::Replace(shown) => {
-                let now = preview::existing(&self.0.client, spec)
-                    .await
-                    .map_err(lost)?;
+                let now = preview::existing(client, &spec).await.map_err(lost)?;
                 if let Some(c) = preview::unexpected(&shown, &now.conflicts) {
                     return Err(failed(format!(
                         "{} appeared or changed at the destination, so nothing was started. \
@@ -498,18 +586,18 @@ impl JobManager {
                 }
                 // Covers files that appear while the job runs. A move would leave files
                 // behind that are already identical, so there it needs an empty place.
-                guard.keep_existing =
-                    now.conflicts.is_empty() && (spec.kind == JobKind::Copy || now.identical == 0);
+                // These options replace files that look the same by size and time.
+                let by_content = ["checksum", "ignore-times"];
+                guard.keep_existing = now.conflicts.is_empty()
+                    && (spec.kind == JobKind::Copy || now.identical == 0)
+                    && !by_content.iter().any(|n| spec.options.get(n).is_some());
             }
             Consent::Sync(approved) => {
                 let Action::Sync { preview, .. } = approved.action() else {
                     return Err(failed("this sync was not confirmed".into()));
                 };
-                let (rclone, client) = (&self.0.rclone, &self.0.client);
-                let now = match preview::sync(rclone, client, &spec.from, &spec.to).await {
-                    Err(preview::PreviewError::Rclone(e)) => return Err(lost(e)),
-                    r => r.map_err(|e| failed(e.to_string()))?,
-                };
+                let now = preview::dry_run(rclone, client, &spec).await;
+                let now = now.map_err(check)?;
                 if !preview.covers(&now) {
                     return Err(failed(
                         "The folders changed after you checked this sync, so nothing was \
@@ -520,7 +608,7 @@ impl JobManager {
                 guard.max_delete = Some(now.deletes.len());
             }
         }
-        Ok(guard)
+        Ok((spec, guard))
     }
 
     async fn finish(&self, spec: &JobSpec, group: &str, s: &JobStatus, asked: bool) -> End {
@@ -550,7 +638,11 @@ impl JobManager {
                 let still = self.0.client.list(&from.fs, &from.path).await;
                 let still: HashSet<_> = still.iter().flatten().map(|e| &e.name).collect();
                 let names = spec.items.iter().map(|i| &i.name);
-                end.left = names.filter(|n| still.contains(n)).cloned().collect();
+                end.left = if spec.whole {
+                    still.into_iter().cloned().collect()
+                } else {
+                    names.filter(|n| still.contains(n)).cloned().collect()
+                };
             }
             return end;
         }
@@ -589,6 +681,8 @@ struct End {
 /// Limits given to rclone, for changes that happen while a job runs.
 #[derive(Default)]
 struct Guard {
+    /// The job's own options, as rclone takes them.
+    request: Request,
     keep_existing: bool,
     max_delete: Option<usize>,
 }
@@ -632,16 +726,17 @@ async fn keep_limit(inner: std::sync::Weak<Inner>) {
 }
 
 fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
+    spec.check()?;
     if spec.kind != JobKind::Sync {
-        return spec.check();
-    }
-    if spec.from.contains(&spec.to) || spec.to.contains(&spec.from) {
-        return Err(SubmitError::IntoItself(spec.from.display()));
+        return Ok(());
     }
     let approved = match consent {
-        Consent::Sync(a) => {
-            matches!(a.action(), Action::Sync { from, to, .. } if *from == spec.from && *to == spec.to)
-        }
+        Consent::Sync(a) => match a.action() {
+            Action::Sync {
+                from, to, options, ..
+            } => *from == spec.from && *to == spec.to && *options == spec.options,
+            Action::Delete { .. } => false,
+        },
         _ => spec.dry_run,
     };
     approved.then_some(()).ok_or(SubmitError::NotApproved)
@@ -673,8 +768,8 @@ struct Touched {
 impl Touched {
     fn by(spec: &JobSpec) -> Self {
         let mut t = Self::default();
-        if spec.items.is_empty() {
-            t.note(&spec.from, false);
+        if spec.is_whole() {
+            t.note(&spec.from, spec.kind == JobKind::Move);
             t.note(&spec.to, true);
         }
         for i in &spec.items {
@@ -714,11 +809,14 @@ impl Touched {
 }
 
 fn inputs(spec: &JobSpec, guard: &Guard) -> Vec<Map<String, Value>> {
-    let mut config = Map::new();
+    let (mut config, filter) = guard.request.clone();
     if spec.dry_run {
         config.insert("DryRun".into(), true.into());
     }
     if let Some(n) = guard.max_delete {
+        // A lower limit chosen by the person stays.
+        let own = config.get("MaxDelete").and_then(Value::as_u64);
+        let n = own.map_or(n as u64, |own| own.min(n as u64));
         config.insert("MaxDelete".into(), n.into());
     }
     match spec.existing {
@@ -737,15 +835,19 @@ fn inputs(spec: &JobSpec, guard: &Guard) -> Vec<Map<String, Value>> {
             unreachable!("inputs are objects")
         };
         m.insert("_config".into(), config.clone().into());
+        m.insert("_filter".into(), filter.clone().into());
         m
     };
-    if spec.kind == JobKind::Sync {
-        return vec![input(
-            json!({ "_path": "sync/sync", "createEmptySrcDirs": true,
-            "srcFs": spec.from.full(), "dstFs": spec.to.full() }),
-        )];
-    }
     let moving = spec.kind == JobKind::Move;
+    if spec.is_whole() {
+        let path = match spec.kind {
+            JobKind::Copy => "sync/copy",
+            JobKind::Move => "sync/move",
+            JobKind::Sync => "sync/sync",
+        };
+        return vec![input(json!({ "_path": path, "createEmptySrcDirs": true,
+            "deleteEmptySrcDirs": moving, "srcFs": spec.from.full(), "dstFs": spec.to.full() }))];
+    }
     let each = spec.items.iter().map(|i| {
         let (src, dst) = (spec.from.join(&i.name), spec.to.join(&i.name));
         input(if i.is_dir {
