@@ -35,4 +35,6 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo test --workspace
       - if: runner.os != 'Windows'
-        run: cargo test --workspace --exclude rt-app
+        run: |
+          cargo test --workspace --exclude rt-app
+          cargo test -p rt-app --lib --test flows --test desktop --test extras

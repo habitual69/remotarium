@@ -136,6 +136,10 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
             file("Old", -1, "2026-12-01"), file("notes.txt", 2048, "2026-12-01"),
             file("cover.jpg", 4_100_000, "2026-10-09"),
         ]}),
+        // Only the pictures mount something, and there it stays.
+        "mount/listmounts" => {
+            json!({ "mountPoints": [{ "Fs": "gdrive:Films", "MountPoint": "C:" }] })
+        }
         "job/batch" => json!({ "jobid": 1, "executeId": "x" }),
         "job/status" => json!({ "finished": false, "executeId": "x" }),
         "core/stats" => json!({

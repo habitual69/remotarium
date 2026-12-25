@@ -193,6 +193,11 @@ fn apply(s: &mut State, done: Done) {
         Done::Close => s.close_dialog(),
         Done::SaveName => s.save_name(),
         Done::Stay => s.stay_in_tray(),
+        // Here nobody has looked yet at what is unfinished.
+        Done::Quit if matches!(s.dialog, Some(Dialog::Stay)) => {
+            s.dialog = None;
+            s.ask_quit();
+        }
         Done::Quit => s.leave(),
         Done::QuitLater => {
             s.dialog = None;
@@ -344,7 +349,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             title(ui, &format!("Unmount {name}?"));
             ui.label(match pending {
                 Some(n) => format!(
-                    "{} that you saved there still have to be uploaded.",
+                    "Not uploaded yet: {} that you saved there.",
                     format::count(*n as usize, "file")
                 ),
                 None => {
@@ -479,7 +484,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
                 Some(0) => {}
                 Some(n) => {
                     let n = format::count(*n as usize, "file");
-                    ui.label(format!("{n} that you saved on a mounted drive still have to be uploaded. If you quit now, they are uploaded the next time you mount it."));
+                    ui.label(format!("Not uploaded yet: {n} that you saved on a mounted drive. If you quit now, the rest is uploaded the next time you mount it."));
                 }
                 None => {
                     ui.label("Remotarium can't tell whether everything you saved on a mounted drive is uploaded. Anything left is uploaded the next time you mount it.");

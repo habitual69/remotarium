@@ -9,7 +9,14 @@ async fn every_option_reaches_rclone() {
     let daemon = env.daemon().await;
     let client = daemon.client();
     let catalog = Catalog::load(&client).await.unwrap();
-    assert_eq!(catalog.filters(), FILTERS);
+    // One that is missing here would be ignored for single files. Older versions have fewer.
+    let theirs = catalog.filters();
+    let unknown: Vec<_> = theirs
+        .iter()
+        .filter(|f| !FILTERS.contains(&&***f))
+        .collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+    assert!(theirs.len() >= FILTERS.len() - 1, "{theirs:?}");
     let text = "--max-depth 3 --checksum --contimeout 7s --transfers 2 --exclude *.tmp \
                 --exclude \"a b/**\" --min-size 1k --max-age 3d --delete-excluded \
                 --metadata-exclude x=y --tpslimit 2.5 --max-delete 10";

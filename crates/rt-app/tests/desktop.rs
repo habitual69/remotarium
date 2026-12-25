@@ -186,3 +186,17 @@ fn quitting_during_a_transfer_asks() {
     h.run_steps(3);
     assert!(!h.state().state.leaving);
 }
+
+/// The first time the window closes, people can also choose to quit. That asks as well.
+#[test]
+fn quitting_from_the_first_close_asks_too() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    let s = &mut h.state_mut().state;
+    s.changing = 1;
+    s.show(remotarium_app::dialogs::Dialog::Stay);
+    h.run_steps(6);
+    press(&mut h, "Quit");
+    until(&mut h, "the question", |h| sees(h, "Quit before this"));
+    h.state_mut().state.changing = 0;
+}

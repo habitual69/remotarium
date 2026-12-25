@@ -56,13 +56,15 @@ const REFUSED: [(&str, &str); 9] = [
 
 /// Options that choose files. rclone's commands for single files refuse them, and its API
 /// ignores them there.
-pub const FILTERS: [&str; 22] = [
+pub const FILTERS: [&str; 23] = [
     "delete-excluded",
     "exclude",
     "exclude-from",
     "exclude-if-present",
     "files-from",
     "files-from-raw",
+    // Since rclone 1.76.
+    "files-from0",
     "filter",
     "filter-from",
     "hash-filter",

@@ -289,7 +289,7 @@ fn status(state: &MountState, t: Tokens) -> (String, Color32) {
         },
         MountState::Unmounting { pending, .. } => match pending {
             Some(n) if *n > 0 => (
-                format!("Unmounts when {} are uploaded.", uploads(*n)),
+                format!("Unmounts after uploading {}.", uploads(*n)),
                 t.accent,
             ),
             _ => ("Unmounting…".into(), t.muted),

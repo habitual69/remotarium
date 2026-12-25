@@ -10,12 +10,21 @@ A native desktop app for [rclone](https://rclone.org), built in Rust with egui.
 - copy, move, rename and delete, showing what would be replaced or deleted first
 - make one folder identical to another, after listing what would be deleted
 - queue, limit, stop and retry transfers, and keep their history
+- save transfers as tasks with filters and other options, preview them, copy them as an rclone command, and import tasks from RcloneBrowser
+- mount remotes as drives, which come back if rclone restarts, and wait for their uploads before quitting
+- play videos and music in VLC or another player without downloading them first
+- export lists of files, and show what others shared with you on Google Drive
+- keep running near the clock, start at login, use a proxy, and tell you about new rclone versions
 
-Mounting, streaming, scheduling, serving and the other rclone commands are planned but not built yet.
+Scheduling, serving, two-way sync and the other rclone commands are planned but not built yet.
+
+Mounting needs [WinFsp](https://winfsp.dev/rel/) on Windows, macFUSE or FUSE-T on macOS, and FUSE on Linux. On Linux there is no icon near the clock yet, so closing the window quits.
 
     cargo run --release -p rt-app
 
 It uses your existing `rclone.conf`, and backs it up before the first change in each session.
+
+For a portable copy, make a folder named `remotarium-data` next to the program. Everything is then kept there, including `rclone.conf`.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -32,7 +41,8 @@ Tests need rclone 1.72 or newer on PATH, or its path in `RCLONE_BIN`. They use t
     cargo test --workspace
 
 - Design: `docs/superpowers/specs/2026-12-25-remotarium-design.md`
-- Plan: `docs/superpowers/plans/2026-12-25-m0-m1.md`
+- Plans: `docs/superpowers/plans/`
+- What was checked by hand: `docs/notes/`
 
 Update screen snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p rt-app`.
 

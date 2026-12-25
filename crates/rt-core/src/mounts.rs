@@ -237,7 +237,7 @@ impl Mounts {
         let at = match (back_at, &spec.target) {
             (Some(at), _) => at.to_owned(),
             (None, Target::Path(p)) => p.clone(),
-            (None, Target::Auto) if cfg!(windows) => "*".into(),
+            (None, Target::Auto) if cfg!(windows) => free_letter().await?,
             (None, Target::Auto) => {
                 let name = format!("{}-{}", spec.from.root_name(), spec.id);
                 self.0.folders.join(name).to_string_lossy().into_owned()
@@ -527,6 +527,18 @@ pub fn missing_driver() -> Option<(&'static str, &'static str)> {
             .any(|d| d.join("fusermount3").exists() || d.join("fusermount").exists());
         (!found).then_some(("FUSE", "https://rclone.org/commands/rclone_mount/"))
     }
+}
+
+/// rclone can choose one itself, but before 1.74 it does not tell which.
+async fn free_letter() -> Result<String, String> {
+    for letter in ('D'..='Z').rev() {
+        let root = tokio::fs::metadata(format!("{letter}:\\")).await;
+        // Any other error is a drive that is there, such as one without a disc.
+        if root.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(format!("{letter}:"));
+        }
+    }
+    Err("Every drive letter is in use.".into())
 }
 
 /// `X:` alone means the current folder of that drive, not its top.
