@@ -29,9 +29,11 @@ use transfer::{Edit, Sync, Transfer};
 
 pub use command::Question;
 pub use encrypt::Encrypt;
+pub use handover::Handover;
 
 pub mod command;
 pub mod encrypt;
+pub mod handover;
 pub mod mounts;
 pub mod schedule;
 pub mod shares;
@@ -69,6 +71,8 @@ pub enum Dialog {
     Command(Box<Question>),
     /// The password of the rclone settings.
     Encrypt(Box<Encrypt>),
+    /// Sending remotes to another device.
+    Handover(Box<Handover>),
     Share(Box<shares::Form>),
     RemoveShare {
         id: ShareId,
@@ -192,6 +196,7 @@ enum Done {
         dry: bool,
     },
     Encrypt,
+    Handover,
     SaveMount,
     SaveShare,
     SaveSchedule {
@@ -272,6 +277,7 @@ fn apply(s: &mut State, done: Done) {
         Done::Preview => s.preview(),
         Done::SaveTask { run } => s.save_task(run),
         Done::Encrypt => s.encrypt(),
+        Done::Handover => s.hand_over(),
         Done::Run { dry } => {
             let Some(Dialog::Command(q)) = s.dialog.take() else {
                 return;
@@ -425,6 +431,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
         Dialog::Import(found) => transfer::import(ui, found),
         Dialog::Command(d) => command::show(ui, d, first),
         Dialog::Encrypt(d) => encrypt::show(ui, d, first),
+        Dialog::Handover(d) => handover::show(ui, d, first),
         Dialog::Mount(d) => mounts::form(ui, d, first),
         Dialog::Share(d) => shares::form(ui, d, first),
         Dialog::Schedule(d) => schedule::show(ui, d, now),

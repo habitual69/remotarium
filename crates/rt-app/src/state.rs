@@ -2,7 +2,7 @@
 use crate::{
     backend::{Core, Tasks},
     desktop::Desktop,
-    dialogs::Dialog,
+    dialogs::{Dialog, Handover},
     format,
     palette::Palette,
     pane::{Load, Pane, Side},
@@ -14,6 +14,7 @@ use rt_core::{
     commands::{RunId, RunState},
     daemon::DaemonState,
     export::{self, Format},
+    handover::{self, HandoverError},
     installer::{self, Located},
     jobs::{Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
@@ -1359,6 +1360,60 @@ impl State {
             move |s: &mut Self| {
                 if let Err(e) = r {
                     s.notify(sentence(&e.to_string()));
+                }
+            }
+        });
+    }
+
+    pub fn ask_handover(&mut self) {
+        let Some(client) = self.core().map(|c| c.client.clone()) else {
+            return;
+        };
+        self.tasks.run(async move {
+            let all = client.dump_config().await;
+            move |s: &mut Self| {
+                s.show(match all {
+                    Ok(all) => Dialog::Handover(Box::new(Handover::new(&all))),
+                    Err(e) => Dialog::message("The remotes can't be read", &e.to_string()),
+                });
+            }
+        });
+    }
+
+    pub fn hand_over(&mut self) {
+        let id = self.dialog_id;
+        let Some(client) = self.core().map(|c| c.client.clone()) else {
+            return;
+        };
+        let Some(Dialog::Handover(d)) = &mut self.dialog else {
+            return;
+        };
+        if d.busy {
+            return;
+        }
+        (d.busy, d.error) = (true, None);
+        let (names, address, code) = (d.chosen(), d.address.clone(), d.code.clone());
+        self.tasks.run(async move {
+            let send = async {
+                let remotes = handover::pack(&client.dump_config().await?, &names)?;
+                let n = remotes.len();
+                handover::send(&address, &code, remotes).await?;
+                Ok::<_, HandoverError>(n)
+            };
+            let r = send.await;
+            move |s: &mut Self| match r {
+                Ok(n) => {
+                    if s.dialog_for(id).is_some() {
+                        s.close_dialog();
+                    }
+                    s.notify(format!("Sent {}.", format::count(n, "remote")));
+                }
+                Err(e) => {
+                    let e = sentence(&e.to_string());
+                    match s.dialog_for(id) {
+                        Some(Dialog::Handover(d)) => (d.busy, d.error) = (false, Some(e)),
+                        _ => s.notify(e),
+                    }
                 }
             }
         });

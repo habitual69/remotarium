@@ -6,7 +6,7 @@ use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     App,
     dialogs::{
-        Dialog, Question,
+        Dialog, Handover, Question,
         schedule::Plan,
         transfer::{Edit, Sync},
     },
@@ -19,6 +19,7 @@ use rt_core::{
     compare::{Comparison, What},
     daemon::DaemonState,
     files::Failure,
+    handover::Remotes,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
     live::Live,
     location::Location,
@@ -369,6 +370,30 @@ fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     call.flags = vec![("dedupe-mode".into(), "newest".into())];
     s.show(Dialog::Command(Box::new(Question::new(call, true))));
     shot(h, "command_question");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    let set = |all: &[(&str, &str)]| {
+        let one = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+        all.iter().map(one).collect()
+    };
+    let mut d = Handover::new(&Remotes::from([
+        ("gdrive".into(), set(&[("type", "drive")])),
+        (
+            "films".into(),
+            set(&[("type", "crypt"), ("remote", "gdrive:enc")]),
+        ),
+        (
+            "nas".into(),
+            set(&[("type", "alias"), ("remote", "D:/Media")]),
+        ),
+    ]));
+    d.remotes[0].chosen = true;
+    d.address = "192.168.1.20:47620".into();
+    d.code = "ABCD-EFGH-JKLM".into();
+    d.error = Some("The code is wrong.".into());
+    h.state_mut().state.show(Dialog::Handover(Box::new(d)));
+    shot(h, "handover");
     h.key_press(Key::Escape);
     h.run_steps(3);
 

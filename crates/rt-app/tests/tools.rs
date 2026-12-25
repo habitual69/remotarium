@@ -9,8 +9,8 @@ use remotarium_app::{
     screens::tools::View,
     state::{Phase, Screen},
 };
-use rt_core::{commands::RunState, location::Location};
-use std::path::PathBuf;
+use rt_core::{commands::RunState, handover::Receiver, location::Location};
+use std::{path::PathBuf, sync::Arc};
 
 fn sees(h: &Ui, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
@@ -338,4 +338,43 @@ fn a_newer_release_is_announced() {
     h.run_steps(3);
     assert!(sees(&h, "Remotarium 9.1.0 is available"));
     assert!(h.query_by_label("Open its page").is_some());
+}
+
+#[test]
+fn remotes_are_sent_to_another_device() {
+    let env = Real::new("");
+    let conf = "[cloud]\ntype = memory\n\n[films]\ntype = crypt\nremote = cloud:x\n\n\
+                [here]\ntype = alias\nremote = /srv/films\n\n[other]\ntype = memory\n";
+    std::fs::write(env.path("rclone.conf"), conf).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let receiver = Arc::new(runtime.block_on(Receiver::open()).unwrap());
+    let port = receiver.port();
+    let waiting = receiver.clone();
+    let got = runtime.spawn(async move { waiting.receive().await });
+
+    let mut h = open(&env);
+    press(&mut h, "Remotes");
+    press(&mut h, "Send to a TV or phone…");
+    until(&mut h, "the dialog", |h| {
+        h.query_by_label("Address").is_some()
+    });
+    assert!(sees(&h, "“here” leads to a folder of this computer"));
+    press(&mut h, "here");
+    press(&mut h, "films");
+    fill(&mut h, "Address", &format!("127.0.0.1:{port}"));
+    fill(&mut h, "Code", "AAAA-AAAA-AAAA");
+    press(&mut h, "Send");
+    until(&mut h, "the answer", |h| sees(h, "The code is wrong."));
+
+    let Some(Dialog::Handover(d)) = &mut h.state_mut().state.dialog else {
+        panic!("the dialog is gone");
+    };
+    d.code.clear();
+    h.run_steps(2);
+    fill(&mut h, "Code", &receiver.code());
+    press(&mut h, "Send");
+    until(&mut h, "the end", |h| h.state().state.dialog.is_none());
+    assert!(sees(&h, "Sent 2 remotes."));
+    let got = runtime.block_on(got).unwrap().unwrap();
+    assert_eq!(got.keys().collect::<Vec<_>>(), ["cloud", "films"]);
 }

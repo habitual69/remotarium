@@ -396,6 +396,10 @@ fn list(ui: &mut Ui, s: &mut State) {
                     if primary_button(ui, "Add a remote").clicked() {
                         s.add_remote();
                     }
+                    if !s.places.remotes.is_empty() && ui.button("Send to a TV or phone…").clicked()
+                    {
+                        s.ask_handover();
+                    }
                 });
             });
             ui.add_space(8.0);

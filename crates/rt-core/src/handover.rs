@@ -5,6 +5,7 @@
 use crate::{places::used, shares::own_address};
 use argon2::Argon2;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::Aead};
+use rt_rc::RcError;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -43,6 +44,8 @@ pub enum HandoverError {
     Broken(#[from] std::io::Error),
     #[error("the other device uses a version that this one does not understand")]
     Unknown,
+    #[error(transparent)]
+    Rclone(#[from] RcError),
 }
 
 const MAGIC: &[u8; 8] = b"RTARIUM1";
@@ -127,10 +130,13 @@ impl Receiver {
         [&self.code[..4], &self.code[4..8], &self.code[8..]].join("-")
     }
 
+    pub fn port(&self) -> u16 {
+        self.listener.local_addr().map_or(0, |a| a.port())
+    }
+
     /// Where to send to. `None` without a network.
     pub fn address(&self) -> Option<String> {
-        let port = self.listener.local_addr().ok()?.port();
-        Some(SocketAddr::new(own_address()?, port).to_string())
+        Some(SocketAddr::new(own_address()?, self.port()).to_string())
     }
 
     /// The remotes that someone with the code sent.
@@ -290,7 +296,7 @@ mod tests {
     }
     async fn pair() -> (Receiver, String) {
         let r = Receiver::bind(0).await.unwrap();
-        let at = format!("127.0.0.1:{}", r.listener.local_addr().unwrap().port());
+        let at = format!("127.0.0.1:{}", r.port());
         (r, at)
     }
 
