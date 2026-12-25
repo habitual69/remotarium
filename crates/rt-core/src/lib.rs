@@ -6,6 +6,7 @@ pub mod compare;
 pub mod daemon;
 pub mod export;
 pub mod files;
+pub mod handover;
 pub mod import;
 pub mod installer;
 pub mod jobs;

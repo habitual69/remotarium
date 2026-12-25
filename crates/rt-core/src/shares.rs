@@ -601,7 +601,7 @@ fn address(spec: &ShareSpec, port: u16) -> Option<String> {
 }
 
 /// This computer's address in its network. Asks the system for a route; sends nothing.
-fn own_address() -> Option<IpAddr> {
+pub(crate) fn own_address() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     // An address that is reserved for examples.
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;

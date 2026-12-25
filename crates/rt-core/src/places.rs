@@ -55,7 +55,7 @@ pub(crate) async fn of_folder(client: &Client, at: &Location) -> Result<String, 
 }
 
 /// The remotes named in these texts, and those that they are built on.
-fn used<'a>(config: &'a Config, texts: &[String]) -> BTreeSet<&'a str> {
+pub(crate) fn used<'a>(config: &'a Config, texts: &[String]) -> BTreeSet<&'a str> {
     let mut found = BTreeSet::new();
     let mut texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     while let Some(text) = texts.pop() {
