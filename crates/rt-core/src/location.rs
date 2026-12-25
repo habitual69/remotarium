@@ -10,6 +10,9 @@ pub struct Location {
     pub path: String,
 }
 
+/// A setting inside a remote's name, understood by rclone.
+const SHARED: &str = ",shared_with_me=true";
+
 impl Location {
     pub fn remote(name: &str) -> Self {
         Self {
@@ -90,6 +93,22 @@ impl Location {
             fs: fs.to_owned(),
             path: path.trim_matches('/').to_owned(),
         })
+    }
+
+    /// Whether this shows what other people shared, in Google Drive.
+    pub fn is_shared_with_me(&self) -> bool {
+        self.fs.contains(SHARED)
+    }
+    /// The top of the same drive, showing either what others shared or one's own files.
+    pub fn shared_with_me(&self, on: bool) -> Self {
+        let mut fs = self.fs.replace(SHARED, "");
+        if on && !self.is_local() {
+            fs.insert_str(self.root_name().len(), SHARED);
+        }
+        Self {
+            fs,
+            path: String::new(),
+        }
     }
 
     /// Last path part, or the remote or drive name at the top.
@@ -186,6 +205,16 @@ mod tests {
         }
         #[cfg(not(windows))]
         assert_eq!(Location::parse("/a/b").unwrap(), at("/", "a/b"));
+    }
+
+    #[test]
+    fn shared_files_have_their_own_root() {
+        let mine = at("g,team=1:", "a/b");
+        let shared = mine.shared_with_me(true);
+        assert_eq!(shared, at("g,shared_with_me=true,team=1:", ""));
+        assert!(shared.is_shared_with_me() && !mine.is_shared_with_me());
+        assert_eq!(shared.shared_with_me(true), shared);
+        assert_eq!(shared.shared_with_me(false), at("g,team=1:", ""));
     }
 
     #[test]

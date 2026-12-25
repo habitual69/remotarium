@@ -102,6 +102,11 @@ impl Options {
         Ok(Self(all))
     }
 
+    /// Text that could not be read. No job with it starts, so nothing is dropped silently.
+    pub fn unreadable(text: &str) -> Self {
+        Self(vec![(text.to_owned(), "true".into())])
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

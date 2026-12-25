@@ -1,9 +1,13 @@
-//! Job history and settings, in SQLite.
-use crate::jobs::{Job, JobId};
+//! Job history, saved tasks, mounts and settings, in SQLite.
+use crate::{
+    jobs::{Job, JobId},
+    tasks::{LastRun, Task, TaskId},
+};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{path::Path, sync::Mutex};
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -17,9 +21,24 @@ pub enum StoreError {
 
 pub struct Store(Mutex<Connection>);
 
+fn version(db: &Connection) -> Result<i64, StoreError> {
+    Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        Self::prepare(Connection::open(path)?)
+        let db = Connection::open(path)?;
+        let found = version(&db)?;
+        if (1..VERSION).contains(&found) {
+            let mut name = path.file_stem().unwrap_or_default().to_owned();
+            name.push(format!("-v{found}.db"));
+            let copy = path.with_file_name(name);
+            // An older copy is from an upgrade that was cut off, and just as good.
+            if !copy.exists() {
+                db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+            }
+        }
+        Self::prepare(db)
     }
     pub fn in_memory() -> Result<Self, StoreError> {
         Self::prepare(Connection::open_in_memory()?)
@@ -27,7 +46,7 @@ impl Store {
 
     fn prepare(mut db: Connection) -> Result<Self, StoreError> {
         db.pragma_update(None, "journal_mode", "WAL")?;
-        let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let found = version(&db)?;
         if found > VERSION {
             return Err(StoreError::Newer);
         }
@@ -37,6 +56,15 @@ impl Store {
                 "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
                  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                  PRAGMA user_version = 1;",
+            )?;
+            tx.commit()?;
+        }
+        if found < 2 {
+            let tx = db.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+                 CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+                 PRAGMA user_version = 2;",
             )?;
             tx.commit()?;
         }
@@ -73,6 +101,51 @@ impl Store {
             .iter()
             .filter_map(|d| serde_json::from_str(d).ok())
             .collect())
+    }
+
+    /// In the order they were made. Entries that cannot be read are skipped, not deleted.
+    pub fn tasks(&self) -> Result<Vec<Task>, StoreError> {
+        let read = |(id, task): (_, Task)| Task { id, ..task };
+        Ok(self.all("tasks")?.into_iter().map(read).collect())
+    }
+    /// Adds the task if its `id` is 0. Returns the id.
+    pub fn save_task(&self, task: &Task) -> Result<TaskId, StoreError> {
+        self.put("tasks", task.id, task)
+    }
+    pub fn delete_task(&self, id: TaskId) -> Result<(), StoreError> {
+        self.remove("tasks", id)
+    }
+    /// Notes how a task ended. Does nothing if the task was deleted meanwhile.
+    pub fn task_ran(&self, id: TaskId, run: &LastRun) -> Result<(), StoreError> {
+        let sql = "UPDATE tasks SET data = json_set(data, '$.last_run', json(?2)) WHERE id = ?1";
+        let run = serde_json::to_string(run)?;
+        self.db().execute(sql, params![id, run])?;
+        Ok(())
+    }
+
+    fn all<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<(i64, T)>, StoreError> {
+        let db = self.db();
+        let mut q = db.prepare(&format!("SELECT id, data FROM {table} ORDER BY id"))?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        let read = |(id, data): (i64, String)| Some((id, serde_json::from_str(&data).ok()?));
+        Ok(rows.into_iter().filter_map(read).collect())
+    }
+    fn put(&self, table: &str, id: i64, value: &impl Serialize) -> Result<i64, StoreError> {
+        let data = serde_json::to_string(value)?;
+        let db = self.db();
+        if id == 0 {
+            db.execute(&format!("INSERT INTO {table} (data) VALUES (?1)"), [data])?;
+            return Ok(db.last_insert_rowid());
+        }
+        let sql = format!("UPDATE {table} SET data = ?2 WHERE id = ?1");
+        db.execute(&sql, params![id, data])?;
+        Ok(id)
+    }
+    fn remove(&self, table: &str, id: i64) -> Result<(), StoreError> {
+        let sql = format!("DELETE FROM {table} WHERE id = ?1");
+        self.db().execute(&sql, [id])?;
+        Ok(())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {

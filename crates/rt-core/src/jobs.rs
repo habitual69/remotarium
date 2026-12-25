@@ -8,6 +8,7 @@ use crate::{
     preview::{self, Conflict},
     safety::{Action, Approved, Item},
     store::{Store, StoreError},
+    tasks::{LastRun, TaskId},
 };
 use rt_rc::{
     Client, RcError,
@@ -61,6 +62,9 @@ pub struct JobSpec {
     pub dry_run: bool,
     #[serde(default)]
     pub options: Options,
+    /// The saved task that this runs.
+    #[serde(default)]
+    pub task: Option<TaskId>,
 }
 
 /// With these, rclone treats some different files as the same. A move then deletes the
@@ -86,6 +90,7 @@ impl JobSpec {
             per_file_limit: None,
             dry_run: false,
             options: Options::default(),
+            task: None,
         }
     }
 
@@ -424,6 +429,10 @@ impl JobManager {
     fn saved(&self, job: &Job) {
         // The job itself is unaffected if history cannot be written.
         let _ = self.0.store.save_job(job);
+        if let (Some(task), Some(at)) = (job.spec.task, job.finished_at) {
+            let (state, error) = (job.state, job.error.clone());
+            let _ = self.0.store.task_ran(task, &LastRun { at, state, error });
+        }
         self.touch();
     }
 

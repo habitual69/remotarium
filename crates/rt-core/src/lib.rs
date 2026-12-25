@@ -3,6 +3,7 @@ pub mod cli;
 pub mod command_line;
 pub mod daemon;
 pub mod files;
+pub mod import;
 pub mod installer;
 pub mod jobs;
 pub mod location;
@@ -13,5 +14,6 @@ pub mod remotes;
 pub mod safety;
 pub mod store;
 pub mod streams;
+pub mod tasks;
 
 pub use rt_rc as rc;

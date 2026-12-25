@@ -9,6 +9,7 @@ use rt_core::{
     rc::{CallFuture, Client, Transport},
     safety::{Action, Item},
     store::Store,
+    tasks::Task,
 };
 use serde_json::{Value, json};
 use std::{
@@ -615,6 +616,29 @@ fn a_move_refuses_options_that_skip_different_files() {
     }
 }
 
+#[tokio::test]
+async fn a_task_remembers_how_it_ended() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let store = Arc::new(Store::in_memory().unwrap());
+    let m = JobManager::new(d.client(), env.rclone.clone(), d.state(), store.clone()).unwrap();
+    env.file("src/f", b"x");
+    let mut spec = spec(&env, JobKind::Copy, vec![]);
+    spec.whole = true;
+    let mut task = Task {
+        id: 0,
+        name: "t".into(),
+        spec,
+        last_run: None,
+    };
+    task.id = store.save_task(&task).unwrap();
+    task.spec.task = Some(task.id);
+    let id = m.submit(task.spec, Consent::NOTHING_REPLACED).unwrap();
+    finished(&m, id).await;
+    let run = store.tasks().unwrap()[0].last_run.clone().unwrap();
+    assert_eq!(run.state, JobState::Succeeded);
+}
+
 #[test]
 fn old_history_without_options_still_loads() {
     let env = Env::new();
@@ -622,6 +646,6 @@ fn old_history_without_options_still_loads() {
     let mut old = serde_json::to_value(&s).unwrap();
     old.as_object_mut()
         .unwrap()
-        .retain(|k, _| k != "options" && k != "whole");
+        .retain(|k, _| !["options", "whole", "task"].contains(&k.as_str()));
     assert_eq!(serde_json::from_value::<JobSpec>(old).unwrap(), s);
 }

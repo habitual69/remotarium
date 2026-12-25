@@ -45,7 +45,6 @@ impl Shell {
 pub fn args(spec: &JobSpec) -> Vec<Vec<String>> {
     let mut shared = vec![];
     match spec.existing {
-        _ if spec.kind == JobKind::Sync => {}
         Existing::Overwrite => {}
         Existing::Skip => shared.push("--ignore-existing".into()),
         Existing::ReplaceOlder => shared.push("--update".into()),
