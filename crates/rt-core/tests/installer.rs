@@ -1,4 +1,4 @@
-use rt_core::installer::*;
+use rt_core::{installer::*, proxy::Proxy};
 use sha2::{Digest, Sha256};
 use std::{io::Write, path::Path};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
@@ -75,7 +75,7 @@ async fn checksum_mismatch_installs_nothing() {
     let entry = format!("rclone-v9.9.9-{}/{EXE}", os_arch());
     let s = serve(zip(&[(entry, b"evil")]), Some(&"0".repeat(64))).await;
     let d = with_previous();
-    let r = install(&s.uri(), d.path(), |_, _| {}).await;
+    let r = install(&s.uri(), d.path(), &Proxy::default(), |_, _| {}).await;
     assert!(matches!(r, Err(InstallError::Checksum)));
     assert_untouched(d.path());
 }
@@ -85,7 +85,7 @@ async fn a_program_that_does_not_run_is_not_installed() {
     let entry = format!("rclone-v9.9.9-{}/{EXE}", os_arch());
     let s = serve(zip(&[(entry, b"not a program")]), None).await;
     let d = with_previous();
-    let r = install(&s.uri(), d.path(), |_, _| {}).await;
+    let r = install(&s.uri(), d.path(), &Proxy::default(), |_, _| {}).await;
     assert!(matches!(r, Err(InstallError::DoesNotRun)), "{r:?}");
     assert_untouched(d.path());
 }
@@ -99,7 +99,7 @@ async fn archive_paths_cannot_escape_target() {
     .await;
     let d = tempfile::tempdir().unwrap();
     let inner = d.path().join("inner");
-    let r = install(&s.uri(), &inner, |_, _| {}).await;
+    let r = install(&s.uri(), &inner, &Proxy::default(), |_, _| {}).await;
     assert!(matches!(r, Err(InstallError::Download(_))));
     assert_eq!(files(d.path()), ["inner"]);
     assert!(files(&inner).is_empty());
@@ -131,7 +131,7 @@ async fn interrupted_download_keeps_previous_binary() {
         }
     });
     let d = with_previous();
-    let r = install(&base, d.path(), |_, _| {}).await;
+    let r = install(&base, d.path(), &Proxy::default(), |_, _| {}).await;
     assert!(matches!(r, Err(InstallError::Download(_))), "{r:?}");
     assert_untouched(d.path());
 }
@@ -147,13 +147,38 @@ async fn setting_wins_over_path() {
     assert!(matches!(r, Located::Found(b) if b.path == Path::new(&real)));
 }
 
+/// Windows refuses to overwrite a program that runs.
+#[tokio::test]
+async fn a_running_copy_is_updated() {
+    let real = std::env::var_os("RCLONE_BIN").expect("set RCLONE_BIN to a file");
+    let program = std::fs::read(&real).unwrap();
+    let entry = format!("rclone-v9.9.9-{}/{EXE}", os_arch());
+    let s = serve(zip(&[(entry, &program)]), None).await;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(EXE);
+    std::fs::copy(&real, &path).unwrap();
+    let mut running = std::process::Command::new(&path)
+        .args(["rcd", "--rc-addr=127.0.0.1:0", "--rc-no-auth"])
+        .env("RCLONE_CONFIG", d.path().join("rclone.conf"))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..2 {
+        let r = install(&s.uri(), d.path(), &Proxy::default(), |_, _| {}).await;
+        assert_eq!(r.unwrap().path, path);
+    }
+    assert!(running.try_wait().unwrap().is_none());
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
 /// Needs the internet: `cargo test -- --ignored downloads_the_real_rclone`
 #[tokio::test]
 #[ignore]
 async fn downloads_the_real_rclone() {
     let d = tempfile::tempdir().unwrap();
     let last = std::sync::atomic::AtomicU64::new(0);
-    let b = install(DOWNLOADS, d.path(), |n, total| {
+    let b = install(DOWNLOADS, d.path(), &Proxy::default(), |n, total| {
         assert!(total.is_some());
         last.store(n, std::sync::atomic::Ordering::Relaxed);
     })

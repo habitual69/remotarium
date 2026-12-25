@@ -9,7 +9,7 @@ use crate::{
     theme::{self, Tokens},
 };
 use eframe::egui::{self, Align2, Area, CentralPanel, Context, Frame, Id, Margin, Order};
-use rt_core::store::Store;
+use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
     error::Error,
     path::PathBuf,
@@ -30,16 +30,21 @@ type Failure = Box<dyn Error + Send + Sync>;
 impl App {
     pub fn new(
         ctx: &Context,
-        data: PathBuf,
+        paths: Paths,
         instance: Option<Instance>,
         hidden: bool,
     ) -> Result<Self, Failure> {
-        let (store, problem) = match Store::open(&data.join("remotarium.db")) {
+        let (store, problem) = match Store::open(&paths.data.join("remotarium.db")) {
             Ok(s) => (s, None),
             // Still usable without history. The file is left as it is.
             Err(e) => (Store::in_memory()?, Some(e.to_string())),
         };
-        let mut app = Self::prepare(ctx, store, data)?;
+        let mut app = Self::prepare(ctx, store, paths.data)?;
+        app.state.portable = paths.portable;
+        app.state.check_for_updates = true;
+        if !paths.portable {
+            app.state.secrets = Arc::new(secrets::System);
+        }
         let saved = app.state.store.setting(settings::THEME_KEY).ok().flatten();
         ctx.set_theme(settings::theme_from(saved.as_deref()));
         if let Some(p) = problem {
@@ -53,8 +58,9 @@ impl App {
         app.tray = Tray::new(&tasks);
         app.state.desktop = Desktop {
             tray: app.tray.is_some(),
-            notify: Some(Box::new(notify::system)),
-            login: login::system(),
+            notify: Some(Box::new(notify::system(!paths.portable))),
+            // Its place may be a stick that is not there the next time.
+            login: login::system().filter(|_| !paths.portable),
         };
         if hidden && app.state.desktop.tray {
             app.state.started_hidden = true;

@@ -106,6 +106,11 @@ fn unlock(ui: &mut Ui, s: &mut State, wrong: bool) {
     if wrong && !waiting {
         error_text(ui, "That password is not right. Try again.");
     }
+    // Portable use leaves nothing on the computer.
+    if !s.portable {
+        ui.add_space(6.0);
+        ui.checkbox(&mut s.remember_password, "Remember it on this computer");
+    }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         let ready = !waiting && !s.password.is_empty();

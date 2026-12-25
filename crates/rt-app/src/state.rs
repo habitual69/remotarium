@@ -15,14 +15,16 @@ use rt_core::{
     location::Location,
     mounts::{MountId, MountState},
     preview,
+    proxy::Proxy,
     rc::types::Provider,
     remotes::RemoteInfo,
     safety::{Action, Approved, Item},
+    secrets::{Secrets, Session},
     store::Store,
 };
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -87,6 +89,16 @@ pub struct State {
     /// The person is looking at this window.
     pub in_front: bool,
     pub desktop: Desktop,
+    pub secrets: Arc<dyn Secrets>,
+    pub portable: bool,
+    /// Off in tests, which must not use the internet.
+    pub check_for_updates: bool,
+    /// A released rclone that is newer than ours.
+    pub newer_rclone: Option<String>,
+    /// Tick on the unlock screen.
+    pub remember_password: bool,
+    /// Being edited in Settings.
+    pub proxy: Proxy,
     /// Deletes, renames and remote setups under way. Quitting would leave them half done.
     pub changing: usize,
     /// Dropped files from further folders, asked about one after another.
@@ -102,7 +114,19 @@ pub struct State {
 }
 
 const RCLONE_KEY: &str = "rclone_path";
+const CONFIG_KEY: &str = "config_path";
+const PROXY_KEY: &str = "proxy";
+const REMEMBER_KEY: &str = "remember_password";
+const CHECKED_KEY: &str = "updates_checked";
+pub const UPDATES_KEY: &str = "check_updates";
 pub const NOTIFY_KEY: &str = "notifications";
+
+/// A name in the password store. Each config file has its own password.
+fn config_secret(config: Option<&Path>) -> String {
+    let config = config.map_or("rclone.conf".into(), Path::to_string_lossy);
+    format!("Password of {config}")
+}
+const PROXY_SECRET: &str = "Proxy login";
 
 impl State {
     pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
@@ -129,6 +153,12 @@ impl State {
             started_hidden: false,
             in_front: true,
             desktop: Desktop::default(),
+            secrets: Arc::new(Session::default()),
+            portable: false,
+            check_for_updates: false,
+            newer_rclone: None,
+            remember_password: false,
+            proxy: Proxy::default(),
             changing: 0,
             waiting: VecDeque::new(),
             retrying: None,
@@ -205,6 +235,7 @@ impl State {
 
     pub fn install(&mut self) {
         let (managed, tasks) = (self.data.join("rclone"), self.tasks.clone());
+        let proxy = self.proxy.clone();
         let task = self.tasks.run(async move {
             let last = std::sync::Mutex::new(Instant::now());
             let progress = |done, total| {
@@ -221,7 +252,7 @@ impl State {
                     });
                 }
             };
-            let r = installer::install(installer::DOWNLOADS, &managed, progress).await;
+            let r = installer::install(installer::DOWNLOADS, &managed, &proxy, progress).await;
             move |s: &mut Self| match r {
                 Ok(b) => s.use_rclone(Some(b.path)),
                 Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
@@ -234,18 +265,145 @@ impl State {
         };
     }
 
-    pub fn start(&mut self, binary: PathBuf) {
-        let config = std::env::var_os("RCLONE_CONFIG").map(PathBuf::from);
-        let rclone = Rclone {
-            binary,
-            config,
-            config_password: Default::default(),
-            env: vec![],
-        };
-        match Core::start(&self.tasks, rclone, self.store.clone(), &self.data) {
-            Ok(core) => self.run(core),
-            Err(e) => self.phase = Phase::NeedRclone(sentence(&e.to_string())),
+    /// The chosen config file. `None` leaves it to rclone.
+    pub fn config_file(&self) -> Option<PathBuf> {
+        let saved = self.store.setting(CONFIG_KEY).ok().flatten();
+        let chosen = saved.map(PathBuf::from);
+        let given = || std::env::var_os("RCLONE_CONFIG").map(PathBuf::from);
+        let own = || self.portable.then(|| self.data.join("rclone.conf"));
+        chosen.or_else(given).or_else(own)
+    }
+    pub fn has_own_config(&self) -> bool {
+        self.store.setting(CONFIG_KEY).ok().flatten().is_some()
+    }
+    pub fn use_config(&mut self, path: Option<PathBuf>) {
+        let text = path.map(|p| p.to_string_lossy().into_owned());
+        if let Err(e) = self.store.set_setting(CONFIG_KEY, text.as_deref()) {
+            self.notify(e.to_string());
         }
+        // Another config has other remotes.
+        self.places = Places::default();
+        self.panes = [Pane::new(self.next_id()), Pane::new(self.next_id())];
+        self.locate();
+    }
+
+    /// Reads what is kept in the password store, then starts rclone.
+    pub fn start(&mut self, binary: PathBuf) {
+        let config = self.config_file();
+        let saved = self.store.setting(PROXY_KEY).ok().flatten();
+        let mut proxy: Proxy = saved
+            .and_then(|p| serde_json::from_str(&p).ok())
+            .unwrap_or_default();
+        let remember = self.flag(REMEMBER_KEY, false);
+        let mut env = vec![];
+        if self.portable {
+            let cache = self.data.join("cache").to_string_lossy().into_owned();
+            env.push(("RCLONE_CACHE_DIR".to_owned(), cache));
+        }
+        let secrets = self.secrets.clone();
+        self.tasks.run(async move {
+            // The store may ask the person first.
+            let read = tokio::task::spawn_blocking(move || {
+                let password = remember.then(|| secrets.get(&config_secret(config.as_deref())));
+                let login = (!proxy.address.is_empty()).then(|| secrets.get(PROXY_SECRET));
+                let known = |r: Option<Result<_, _>>| r.and_then(Result::ok).flatten();
+                proxy.set_login(known(login).as_deref());
+                (proxy, known(password), config)
+            });
+            let (proxy, password, config) = read.await.unwrap_or_default();
+            move |s: &mut Self| {
+                env.extend(proxy.env());
+                s.proxy = proxy;
+                let rclone = Rclone {
+                    binary,
+                    config,
+                    config_password: Default::default(),
+                    env,
+                };
+                rclone.config_password.set(password);
+                match Core::start(&s.tasks, rclone, s.store.clone(), &s.data) {
+                    Ok(core) => s.run(core),
+                    Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
+                }
+            }
+        });
+    }
+
+    /// Saves the proxy and starts rclone again with it.
+    pub fn use_proxy(&mut self, proxy: Proxy) {
+        let secrets = self.secrets.clone();
+        self.tasks.run(async move {
+            let login = proxy.login().filter(|_| !proxy.address.is_empty());
+            let keep = move || secrets.set(PROXY_SECRET, login.as_deref());
+            let kept = tokio::task::spawn_blocking(keep).await;
+            let kept = kept.unwrap_or_else(|e| Err(e.to_string()));
+            move |s: &mut Self| {
+                let text = serde_json::to_string(&proxy).unwrap_or_default();
+                let saved = s.store.set_setting(PROXY_KEY, Some(&text));
+                match (kept, saved) {
+                    (Err(e), _) => {
+                        s.show(Dialog::message("The proxy login could not be saved", &e));
+                    }
+                    (_, Err(e)) => s.notify(e.to_string()),
+                    _ => s.locate(),
+                }
+            }
+        });
+    }
+
+    pub fn remembers_password(&self) -> bool {
+        self.flag(REMEMBER_KEY, false)
+    }
+    /// Keeps the password that just worked, or forgets it.
+    pub fn keep_password(&mut self, keep: bool) {
+        let Some(rclone) = self.core().map(|c| c.rclone.clone()) else {
+            return;
+        };
+        let secrets = self.secrets.clone();
+        self.tasks.run(async move {
+            let set = move || {
+                let password = rclone.config_password.get().filter(|_| keep);
+                secrets.set(
+                    &config_secret(rclone.config.as_deref()),
+                    password.as_deref(),
+                )
+            };
+            let r = tokio::task::spawn_blocking(set).await;
+            let r = r.unwrap_or_else(|e| Err(e.to_string()));
+            move |s: &mut Self| match r {
+                Ok(()) => s.set_flag(REMEMBER_KEY, keep),
+                Err(e) => {
+                    s.show(Dialog::message("The password could not be saved", &e));
+                }
+            }
+        });
+    }
+
+    /// Whether another rclone can take over now without cutting something off.
+    pub fn engine_in_use(&self) -> bool {
+        let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
+        self.is_busy() || mounts.iter().any(|m| m.state.is_on())
+    }
+
+    /// Asks once a day for a newer rclone.
+    fn look_for_updates(&mut self, running: String) {
+        let now = jiff::Timestamp::now().as_second();
+        let last = self.store.setting(CHECKED_KEY).ok().flatten();
+        let last = last.and_then(|t| t.parse().ok()).unwrap_or(0_i64);
+        let recent = (0..86_400).contains(&(now - last));
+        if !self.check_for_updates || !self.flag(UPDATES_KEY, true) || recent {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        self.tasks.run(async move {
+            let r = installer::latest(installer::DOWNLOADS, &proxy).await;
+            move |s: &mut Self| {
+                // Without a connection it asks again at the next start.
+                let Ok(new) = r else { return };
+                let _ = s.store.set_setting(CHECKED_KEY, Some(&now.to_string()));
+                s.newer_rclone = installer::is_newer(&new, &running).then_some(new);
+            }
+        });
     }
 
     pub fn run(&mut self, core: Core) {
@@ -318,7 +476,12 @@ impl State {
         if ready && !self.was_ready {
             self.was_ready = true;
             self.password.clear();
-            self.unlocking = None;
+            if self.unlocking.take().is_some() && self.remember_password {
+                self.keep_password(true);
+            }
+            if let DaemonState::Ready { version } = state {
+                self.look_for_updates(version);
+            }
             if self.places.loaded {
                 for side in [Side::Left, Side::Right] {
                     self.refresh(side);

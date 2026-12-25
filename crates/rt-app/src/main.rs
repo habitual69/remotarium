@@ -11,14 +11,14 @@ use remotarium_app::{
 use rt_core::paths;
 
 fn main() -> eframe::Result {
-    let data = match paths::data_dir() {
-        Ok(d) => d,
+    let paths = match paths::find() {
+        Ok(p) => p,
         Err(e) => {
             say(&format!("Remotarium could not create its data folder: {e}"));
             return Ok(());
         }
     };
-    let instance = match claim(&data) {
+    let instance = match claim(&paths.data) {
         Ok(Claim::First(i)) => Some(i),
         Ok(Claim::Second { shown }) => {
             if !shown {
@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "remotarium",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, data, instance, hidden)?))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, paths, instance, hidden)?))),
     )
 }
 

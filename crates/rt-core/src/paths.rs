@@ -1,14 +1,70 @@
 //! Where Remotarium keeps its own files.
-use std::path::PathBuf;
+use std::{
+    io::{Error, Result},
+    path::{Path, PathBuf},
+};
 
-/// Per-user data folder. `REMOTARIUM_DATA` overrides it, for tests and portable use.
-pub fn data_dir() -> std::io::Result<PathBuf> {
-    let dir = match std::env::var_os("REMOTARIUM_DATA") {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_local_dir()
-            .ok_or_else(|| std::io::Error::other("this user has no data folder"))?
-            .join("Remotarium"),
+/// A folder with this name beside the program makes it portable: everything stays in there.
+pub const PORTABLE: &str = "remotarium-data";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paths {
+    pub data: PathBuf,
+    pub portable: bool,
+}
+
+/// `REMOTARIUM_DATA` overrides the place, for tests.
+pub fn find() -> Result<Paths> {
+    let paths = match std::env::var_os("REMOTARIUM_DATA") {
+        Some(d) => Paths {
+            data: d.into(),
+            portable: false,
+        },
+        None => choose(&std::env::current_exe()?, dirs::data_local_dir())
+            .ok_or_else(|| Error::other("this user has no data folder"))?,
     };
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    std::fs::create_dir_all(&paths.data)?;
+    Ok(paths)
+}
+
+pub fn choose(program: &Path, user: Option<PathBuf>) -> Option<Paths> {
+    // On a Mac the program sits in `Remotarium.app/Contents/MacOS`, and people see the bundle.
+    let bundle = program
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"));
+    let beside = bundle.unwrap_or(program).with_file_name(PORTABLE);
+    if beside.is_dir() {
+        return Some(Paths {
+            data: beside,
+            portable: true,
+        });
+    }
+    Some(Paths {
+        data: user?.join("Remotarium"),
+        portable: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_portable_folder_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        for program in ["remotarium.exe", "Remotarium.app/Contents/MacOS/remotarium"] {
+            let program = dir.path().join(program);
+            let _ = std::fs::remove_dir(dir.path().join(PORTABLE));
+            let normal = choose(&program, Some(user.clone())).unwrap();
+            assert_eq!(
+                (normal.data, normal.portable),
+                (user.join("Remotarium"), false)
+            );
+            std::fs::create_dir(dir.path().join(PORTABLE)).unwrap();
+            let portable = choose(&program, None).unwrap();
+            let beside = dir.path().join(PORTABLE);
+            assert_eq!((portable.data, portable.portable), (beside, true));
+        }
+    }
 }

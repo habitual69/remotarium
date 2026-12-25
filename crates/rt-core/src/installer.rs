@@ -1,5 +1,5 @@
 //! Finds rclone, or downloads the official build.
-use crate::cli::Rclone;
+use crate::{cli::Rclone, proxy::Proxy};
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
@@ -56,7 +56,16 @@ pub async fn locate(setting: Option<PathBuf>, managed: &Path) -> Located {
         };
     }
     let mut old = None;
-    for path in [PathBuf::from("rclone"), managed.join(EXE)] {
+    let mut places = vec![PathBuf::from("rclone")];
+    if cfg!(target_os = "macos") {
+        // Programs started from the Finder don't get Homebrew's PATH.
+        places.extend([
+            "/opt/homebrew/bin/rclone".into(),
+            "/usr/local/bin/rclone".into(),
+        ]);
+    }
+    places.push(managed.join(EXE));
+    for path in places {
         let Some(v) = version(&path).await else {
             continue;
         };
@@ -97,30 +106,58 @@ fn number(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// Downloads into `managed`. An existing copy stays until the new one is verified.
-/// `progress` gets the bytes so far and, if known, the total.
-pub async fn install(
-    base: &str,
-    managed: &Path,
-    progress: impl Fn(u64, Option<u64>),
-) -> Result<RcloneBinary, InstallError> {
-    let (os, arch) = platform().ok_or(InstallError::Unsupported)?;
-    let http = reqwest::Client::builder()
+fn http(base: &str, proxy: &Proxy) -> Result<reqwest::Client, InstallError> {
+    let mut http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(30))
-        .https_only(base.starts_with("https:"))
-        .build()
-        .map_err(failed)?;
-    let text = get(&http, &format!("{base}/version.txt"))
-        .await?
-        .text()
-        .await
-        .map_err(failed)?;
+        .https_only(base.starts_with("https:"));
+    if let Some(url) = proxy.url() {
+        let except = reqwest::NoProxy::from_string(&proxy.except);
+        let proxy = reqwest::Proxy::all(url).map_err(failed)?;
+        http = http.no_proxy().proxy(proxy.no_proxy(except));
+    }
+    http.build().map_err(failed)
+}
+
+/// The newest released version, such as `v1.76.1`.
+pub async fn latest(base: &str, proxy: &Proxy) -> Result<String, InstallError> {
+    newest(&http(base, proxy)?, base).await
+}
+
+async fn newest(http: &reqwest::Client, base: &str) -> Result<String, InstallError> {
+    let reply = get(http, &format!("{base}/version.txt")).await?;
+    let text = reply.text().await.map_err(failed)?;
     let version = text.trim().strip_prefix("rclone ").unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
     if number(version).is_none() || !version.chars().all(plain) {
         return Err(InstallError::Download("unexpected version".into()));
     }
+    Ok(version.to_owned())
+}
+
+pub fn is_newer(new: &str, old: &str) -> bool {
+    let all = |v: &str| {
+        let patch = v
+            .split(['.', '-'])
+            .nth(2)
+            .and_then(|p| p.parse::<u32>().ok());
+        number(v).map(|n| (n, patch.unwrap_or(0)))
+    };
+    // Someone who runs a version we can't read chose it on purpose.
+    all(new).zip(all(old)).is_some_and(|(n, o)| n > o)
+}
+
+/// Downloads into `managed`. An existing copy stays until the new one is verified.
+/// `progress` gets the bytes so far and, if known, the total.
+pub async fn install(
+    base: &str,
+    managed: &Path,
+    proxy: &Proxy,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<RcloneBinary, InstallError> {
+    let (os, arch) = platform().ok_or(InstallError::Unsupported)?;
+    let http = http(base, proxy)?;
+    let version = newest(&http, base).await?;
     let name = format!("rclone-{version}-{os}-{arch}");
     let sums = get(&http, &format!("{base}/{version}/SHA256SUMS"))
         .await?
@@ -172,8 +209,17 @@ pub async fn install(
     // Close it first: Windows and Linux both refuse to run a file open for writing.
     let new = new.into_temp_path();
     let version = self::version(&new).await.ok_or(InstallError::DoesNotRun)?;
-    let path = managed.join(EXE);
-    new.persist(&path).map_err(|e| e.error)?;
+    let (path, old) = (managed.join(EXE), managed.join("old"));
+    // Windows does not replace a program that runs, but lets it be renamed.
+    let _ = std::fs::remove_file(&old);
+    let moved = cfg!(windows) && std::fs::rename(&path, &old).is_ok();
+    if let Err(e) = new.persist(&path) {
+        if moved {
+            std::fs::rename(&old, &path)?;
+        }
+        return Err(e.error.into());
+    }
+    let _ = std::fs::remove_file(&old);
     Ok(RcloneBinary { path, version })
 }
 
@@ -217,5 +263,12 @@ mod tests {
         assert!(is_found("v1.72.0") && is_found("v1.76.1") && is_found("v2.0.0"));
         assert!(is_found("v1.77.0-beta.9.abc"));
         assert!(!is_found("v1.71.9") && !is_found("v1.9.0") && !is_found("DEV"));
+    }
+
+    #[test]
+    fn newer_versions_are_noticed() {
+        assert!(is_newer("v1.76.1", "v1.76.0") && is_newer("v1.100.0", "v1.99.9"));
+        assert!(!is_newer("v1.76.1", "v1.76.1") && !is_newer("v1.76.1", "v1.77.0-beta.9"));
+        assert!(!is_newer("v1.76.1", "DEV") && !is_newer("", "v1.0.0"));
     }
 }

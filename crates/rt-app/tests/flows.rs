@@ -8,6 +8,7 @@ use remotarium_app::{
     state::Screen,
 };
 use rt_core::{
+    daemon::DaemonState,
     jobs::{Consent, JobKind, JobSpec, JobState},
     location::Location,
     safety::{Action, Item},
@@ -385,6 +386,8 @@ fn an_encrypted_config_is_unlocked() {
     until(&mut h, "the question", |h| {
         sees(h, "Unlock your rclone settings")
     });
+    assert!(sees(&h, "Remember it on this computer"));
+    h.state_mut().state.remember_password = true;
     for word in ["wrong", "right"] {
         h.event(eframe::egui::Event::Text(word.into()));
         h.step();
@@ -417,6 +420,81 @@ fn an_encrypted_config_is_unlocked() {
     press(&mut h, "Cancel");
     start_sign_in(&mut h);
     press(&mut h, "Cancel");
+
+    // A new start finds the remembered password.
+    let program = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
+    until(&mut h, "the password", |h| {
+        h.state().state.remembers_password()
+    });
+    let s = &mut h.state_mut().state;
+    s.store
+        .set_setting("rclone_path", program.to_str())
+        .unwrap();
+    s.use_config(Some(env.path("rclone.conf")));
+    let has_remote = |h: &Ui| {
+        h.state()
+            .state
+            .places
+            .remotes
+            .iter()
+            .any(|r| r.name == "al")
+    };
+    until(&mut h, "the remote again", has_remote);
+
+    // And no longer once it is forgotten.
+    h.state_mut().state.keep_password(false);
+    until(&mut h, "it to be gone", |h| {
+        !h.state().state.remembers_password()
+    });
+    h.state_mut().state.locate();
+    until(&mut h, "the question again", |h| {
+        sees(h, "Unlock your rclone settings")
+    });
+}
+
+#[test]
+fn a_proxy_is_saved_without_its_login() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    let program = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
+    let s = &mut h.state_mut().state;
+    s.store
+        .set_setting("rclone_path", program.to_str())
+        .unwrap();
+    s.store
+        .set_setting("config_path", env.path("rclone.conf").to_str())
+        .unwrap();
+    s.screen = Screen::Settings;
+    h.run_steps(3);
+    let mut enter = |label: &str, text: &str| {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        h.event(eframe::egui::Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    enter("Address", "proxy.example:8080");
+    enter("User name", "me");
+    enter("Password", "hidden");
+    assert!(sees(&h, "Start the address with http://"));
+    h.get_by_label("Address").click();
+    h.run_steps(2);
+    h.key_press(Key::Home);
+    h.event(eframe::egui::Event::Text("http://".into()));
+    h.run_steps(3);
+    press(&mut h, "Save proxy");
+    until(&mut h, "rclone with a proxy", |h| {
+        let s = &h.state().state;
+        let env = s.core().map(|c| c.rclone.env.clone()).unwrap_or_default();
+        env.iter()
+            .any(|(_, v)| v == "http://me:hidden@proxy.example:8080")
+            && s.daemon_state()
+                .is_some_and(|d| matches!(d, DaemonState::Ready { .. }))
+    });
+    let s = &h.state().state;
+    let saved = s.store.setting("proxy").unwrap().unwrap();
+    assert!(saved.contains("proxy.example") && !saved.contains("hidden"));
 }
 
 #[test]
