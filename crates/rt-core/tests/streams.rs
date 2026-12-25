@@ -4,7 +4,7 @@ use rt_core::{location::Location, streams::Streams};
 
 struct Setup {
     env: Env,
-    _daemon: rt_core::daemon::Daemon,
+    daemon: rt_core::daemon::Daemon,
     streams: Streams,
     films: Location,
 }
@@ -23,7 +23,7 @@ async fn setup() -> Setup {
     let films = Location::remote("mine").join("films");
     Setup {
         env,
-        _daemon: daemon,
+        daemon,
         streams,
         films,
     }
@@ -58,6 +58,47 @@ async fn wrong_path_is_refused_and_stopping_closes_the_port() {
     // It can start again afterwards.
     let again = s.streams.url(&s.films, NAMES[2]).await.unwrap();
     assert_eq!(read(&again).await.unwrap().0, 206);
+}
+
+/// Otherwise nothing would play after signing in again, until the app starts anew.
+#[tokio::test]
+async fn a_changed_remote_streams_with_its_new_settings() {
+    let s = setup().await;
+    let client = s.daemon.client();
+    let client = &client;
+    // Two servers, and a remote that moves from one to the other. Not an alias, because
+    // rclone knows that by its folder, and others by their name.
+    let cloud = async |name: &str, content: &[u8]| {
+        s.env.file(&format!("{name}/films/x.mp4"), content);
+        let dir = s.env.dir.path().join(name);
+        let body = serde_json::json!({ "type": "webdav", "fs": dir, "addr": "127.0.0.1:0" });
+        let reply = client.raw("serve/start", body).await.unwrap();
+        let url = format!("http://{}", reply["addr"].as_str().unwrap());
+        rt_forms::Values::from([("url".into(), url), ("vendor".into(), "other".into())])
+    };
+    let (a, b) = (
+        cloud("a", b"0123456789").await,
+        cloud("b", b"abcdefghij").await,
+    );
+    client.create_remote("box", "webdav", &a).await.unwrap();
+    let films = Location::remote("box").join("films");
+    let old = s.streams.url(&films, "x.mp4").await.unwrap();
+    assert_eq!(read(&old).await.unwrap().1, "234");
+
+    client.update_remote("box", &b).await.unwrap();
+    client
+        .raw("fscache/clear", Default::default())
+        .await
+        .unwrap();
+    s.streams.renew().await;
+    let url = s.streams.url(&films, "x.mp4").await.unwrap();
+    assert_eq!(read(&url).await.unwrap().1, "cde");
+    // What plays goes on, but not longer than the app.
+    assert_eq!(read(&old).await.unwrap().1, "234");
+    assert!(!s.streams.is_empty().await);
+    s.streams.stop_all().await;
+    assert!(s.streams.is_empty().await);
+    assert!(read(&old).await.is_err() && read(&url).await.is_err());
 }
 
 #[tokio::test]

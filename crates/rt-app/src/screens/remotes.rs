@@ -277,6 +277,12 @@ impl State {
                 let (name, new) = (e.name.trim().to_owned(), e.stored.is_none());
                 self.editor = None;
                 self.load_places();
+                if let Some(streams) = self.core().map(|c| c.streams.clone()) {
+                    self.tasks.run(async move {
+                        streams.renew().await;
+                        |_: &mut Self| {}
+                    });
+                }
                 let at = Location::remote(&name);
                 if new {
                     self.notify(format!("Added {name}."));

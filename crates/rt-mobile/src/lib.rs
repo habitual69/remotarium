@@ -441,10 +441,11 @@ impl Engine {
 
     /// Takes a remote from the list. Its files are not touched.
     pub async fn forget_remote(&self, name: String) -> Result<()> {
-        let client = self.daemon.client();
+        let (client, streams) = (self.daemon.client(), self.streams());
         away(async move {
             client.delete_remote(&name).await?;
             let _ = client.raw("fscache/clear", Default::default()).await;
+            streams.renew().await;
             Ok(())
         })
         .await
@@ -467,6 +468,9 @@ impl Engine {
 impl Engine {
     pub(crate) fn client(&self) -> Client {
         self.daemon.client()
+    }
+    pub(crate) fn streams(&self) -> Streams {
+        self.streams.clone()
     }
 }
 

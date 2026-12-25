@@ -77,7 +77,7 @@ impl Engine {
     /// Adds the remotes. Those with a name that is taken only if `replace` is set.
     pub async fn accept(&self, parcel: Arc<Parcel>, replace: bool) -> Result<()> {
         let rclone = self.rclone.clone();
-        let client = self.client();
+        let (client, streams) = (self.client(), self.streams());
         away(async move {
             let old = client.dump_config().await?;
             let mut new = parcel.remotes.clone();
@@ -91,6 +91,7 @@ impl Engine {
             std::fs::write(&half, merge(old, new)).map_err(Fault::new)?;
             std::fs::rename(&half, &file).map_err(Fault::new)?;
             let _ = client.raw("fscache/clear", Default::default()).await;
+            streams.renew().await;
             Ok(())
         })
         .await

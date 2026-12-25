@@ -11,7 +11,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tempfile::TempDir;
 use tokio::sync::Mutex;
@@ -36,6 +39,11 @@ struct Server {
 struct Inner {
     client: Client,
     servers: Mutex<HashMap<Location, Server>>,
+    /// They have the old settings of a remote. Something may be playing from them still.
+    old: Mutex<Vec<Server>>,
+    /// How often a remote changed. rclone lets servers share what they know of a remote, old
+    /// settings included, if name and options are the same. So the options differ a little.
+    changes: AtomicU64,
     /// Holds the playlists, and disappears with us.
     dir: std::sync::Mutex<Option<TempDir>>,
 }
@@ -48,6 +56,8 @@ impl Streams {
         Self(Arc::new(Inner {
             client,
             servers: Mutex::default(),
+            old: Mutex::default(),
+            changes: AtomicU64::default(),
             dir: std::sync::Mutex::default(),
         }))
     }
@@ -60,9 +70,10 @@ impl Streams {
         servers.retain(|_, s| running.contains(&s.id));
         if !servers.contains_key(folder) {
             let path = secret().map_err(|_| StreamError::Random)?;
+            let changes = self.0.changes.load(Ordering::Relaxed);
             let body = json!({ "type": "http", "fs": folder.full(), "addr": "127.0.0.1:0",
                                "baseurl": format!("/{path}"), "read_only": true,
-                               "dir_cache_time": "10s" });
+                               "dir_cache_time": format!("{}ms", 10_000 + changes) });
             let reply = self.0.client.raw("serve/start", body).await?;
             let part = |key: &str| {
                 let missing = || RcError::Decode(format!("serve/start: no {key}"));
@@ -88,11 +99,20 @@ impl Streams {
             .collect())
     }
 
+    /// After a remote changed: a server keeps the settings that it started with. What plays goes on.
+    pub async fn renew(&self) {
+        let mut servers = self.0.servers.lock().await;
+        self.0.changes.fetch_add(1, Ordering::Relaxed);
+        let old = servers.drain().map(|(_, s)| s);
+        self.0.old.lock().await.extend(old);
+    }
+
     pub async fn is_empty(&self) -> bool {
-        self.0.servers.lock().await.is_empty()
+        self.0.servers.lock().await.is_empty() && self.0.old.lock().await.is_empty()
     }
     pub async fn stop_all(&self) {
-        for (_, s) in self.0.servers.lock().await.drain() {
+        self.renew().await;
+        for s in self.0.old.lock().await.drain(..) {
             let body = json!({ "id": s.id });
             let _ = self.0.client.raw("serve/stop", body).await;
         }

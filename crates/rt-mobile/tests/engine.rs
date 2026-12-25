@@ -262,7 +262,11 @@ async fn takes_remotes_and_asks_before_replacing() {
     let port = mailbox.address().unwrap_or("x:47620".into());
     let at = format!("127.0.0.1:{}", port.rsplit_once(':').unwrap().1);
     let code = mailbox.code();
-    let (got, r) = tokio::join!(mailbox.receive(), handover::send(&at, &code, sent));
+    let both = async { tokio::join!(mailbox.receive(), handover::send(&at, &code, sent)) };
+    // Such as when another program has the port on 127.0.0.1.
+    let (got, r) = tokio::time::timeout(Duration::from_secs(30), both)
+        .await
+        .expect("the parcel arrives");
     r.unwrap();
     let got = got.unwrap();
     assert_eq!(got.names(), ["mine", "new"]);
@@ -283,7 +287,15 @@ async fn takes_remotes_and_asks_before_replacing() {
         kinds().await,
         [pair("mine", "alias"), pair("new", "memory")]
     );
+    env.file("x.mkv", b"0123456789");
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let status = async || {
+        let url = e.stream("mine:x.mkv".into()).await.unwrap();
+        http.get(url).send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(status().await, 200);
     e.accept(got, true).await.unwrap();
+    assert_eq!(status().await, 404, "it plays from the old remote");
     assert_eq!(
         kinds().await,
         [pair("mine", "memory"), pair("new", "memory")]

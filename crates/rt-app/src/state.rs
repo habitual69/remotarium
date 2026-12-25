@@ -1421,11 +1421,13 @@ impl State {
     }
 
     pub fn remove_remote(&mut self, name: String) {
-        let Some(remotes) = self.core().map(|c| c.remotes.clone()) else {
+        let Some(core) = self.core() else {
             return;
         };
+        let (remotes, streams) = (core.remotes.clone(), core.streams.clone());
         self.tasks.run(async move {
             let r = remotes.delete(&name).await;
+            streams.renew().await;
             move |s: &mut Self| {
                 match r {
                     Ok(()) => {
