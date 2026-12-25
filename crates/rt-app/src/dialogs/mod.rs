@@ -10,10 +10,13 @@ use eframe::egui::{
     self, Align, ComboBox, Context, Frame, Id, Key, Layout, Margin, Modal, RichText, ScrollArea,
     TextEdit, Ui,
 };
+use mounts::Form;
 use rt_core::{
+    export::Format,
     import::Imported,
     jobs::Consent,
     location::Location,
+    mounts::MountId,
     safety::{Action, Item, Risk},
     tasks::TaskId,
 };
@@ -21,6 +24,7 @@ use std::time::Duration;
 use tokio::task::AbortHandle;
 use transfer::{Edit, Sync, Transfer};
 
+pub mod mounts;
 pub mod transfer;
 
 /// `None` while counting, `Some(None)` if it could not be counted.
@@ -50,6 +54,21 @@ pub enum Dialog {
         name: String,
     },
     Import(Imported),
+    Mount(Box<Form>),
+    Unmount {
+        id: MountId,
+        name: String,
+        pending: Option<u64>,
+    },
+    RemoveMount {
+        id: MountId,
+        name: String,
+    },
+    Export {
+        at: Location,
+        subfolders: bool,
+        format: Format,
+    },
     Details {
         at: Location,
         time: Option<i64>,
@@ -118,6 +137,12 @@ enum Done {
         run: bool,
     },
     Import,
+    SaveMount,
+    /// Now, or once everything is uploaded.
+    Unmount {
+        now: bool,
+    },
+    Export,
     Remove,
     Stay,
     Quit,
@@ -176,6 +201,7 @@ fn apply(s: &mut State, done: Done) {
         Done::Transfer => s.start_transfer(),
         Done::Preview => s.preview(),
         Done::SaveTask { run } => s.save_task(run),
+        Done::SaveMount => s.save_mount(),
         Done::SaveAs | Done::Command => {
             let spec = match &s.dialog {
                 Some(Dialog::Transfer(d)) => d.spec.clone(),
@@ -188,7 +214,12 @@ fn apply(s: &mut State, done: Done) {
                 s.save_as_task(spec);
             }
         }
-        Done::Delete | Done::Sync | Done::Import | Done::Remove => {
+        Done::Delete
+        | Done::Sync
+        | Done::Import
+        | Done::Unmount { .. }
+        | Done::Export
+        | Done::Remove => {
             let Some(dialog) = s.dialog.take() else {
                 return;
             };
@@ -209,6 +240,15 @@ fn apply(s: &mut State, done: Done) {
                 }
                 Dialog::Import(found) => s.save_imported(&found),
                 Dialog::RemoveTask { id, .. } => s.remove_task(id),
+                Dialog::RemoveMount { id, .. } => s.remove_mount(id),
+                Dialog::Unmount { id, .. } => {
+                    s.unmount(id, done == Done::Unmount { now: true });
+                }
+                Dialog::Export {
+                    at,
+                    subfolders,
+                    format,
+                } => s.export(at, subfolders, format),
                 Dialog::RemoveRemote { name } => s.remove_remote(name),
                 _ => {}
             }
@@ -299,6 +339,49 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
         Dialog::Sync(d) => transfer::sync(ui, d),
         Dialog::Task(d) => transfer::edit(ui, d, first),
         Dialog::Import(found) => transfer::import(ui, found),
+        Dialog::Mount(d) => mounts::form(ui, d, first),
+        Dialog::Unmount { name, pending, .. } => {
+            title(ui, &format!("Unmount {name}?"));
+            ui.label(match pending {
+                Some(n) => format!(
+                    "{} that you saved there still have to be uploaded.",
+                    format::count(*n as usize, "file")
+                ),
+                None => {
+                    "Remotarium can't tell whether everything you saved there is uploaded.".into()
+                }
+            });
+            ui.label("If you unmount now, the rest is uploaded the next time you mount it.");
+            let mut now = false;
+            let done = buttons(ui, |ui| {
+                let wait = primary_button(ui, "Unmount when finished").clicked();
+                now = ui.button("Unmount now").clicked();
+                wait
+            });
+            if now {
+                return Done::Unmount { now };
+            }
+            choose(done, Done::Unmount { now })
+        }
+        Dialog::RemoveMount { name, .. } => {
+            title(ui, &format!("Remove the mount {name}?"));
+            ui.label("Your files are not touched.");
+            let done = buttons(ui, |ui| danger_button(ui, "Remove").clicked());
+            choose(done, Done::Remove)
+        }
+        Dialog::Export {
+            at,
+            subfolders,
+            format,
+        } => {
+            title(ui, &format!("Export the list of files in {}", at.name()));
+            ui.radio_value(format, Format::Csv, "Table with sizes and dates (CSV)");
+            ui.radio_value(format, Format::Text, "Only the paths (text)");
+            ui.add_space(6.0);
+            ui.checkbox(subfolders, "Include everything in subfolders");
+            let done = buttons(ui, |ui| primary_button(ui, "Export…").clicked());
+            choose(done, Done::Export)
+        }
         Dialog::RemoveTask { name, .. } => {
             title(ui, &format!("Delete the task {name}?"));
             ui.label("Only the saved task is deleted. Your files are not touched.");

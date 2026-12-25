@@ -510,6 +510,25 @@ impl Mounts {
     }
 }
 
+/// The driver that mounting needs, and where to get it, if it does not seem to be installed.
+pub fn missing_driver() -> Option<(&'static str, &'static str)> {
+    let there = |p: &str| Path::new(p).exists();
+    if cfg!(windows) {
+        let base = std::env::var_os("ProgramFiles(x86)").unwrap_or_default();
+        let found = Path::new(&base).join("WinFsp/bin").exists();
+        (!found).then_some(("WinFsp", "https://winfsp.dev/rel/"))
+    } else if cfg!(target_os = "macos") {
+        let found =
+            there("/Library/Filesystems/macfuse.fs") || there("/usr/local/lib/libfuse-t.dylib");
+        (!found).then_some(("macFUSE", "https://macfuse.github.io/"))
+    } else {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = std::env::split_paths(&path)
+            .any(|d| d.join("fusermount3").exists() || d.join("fusermount").exists());
+        (!found).then_some(("FUSE", "https://rclone.org/commands/rclone_mount/"))
+    }
+}
+
 /// `X:` alone means the current folder of that drive, not its top.
 pub fn folder(at: &str) -> PathBuf {
     if cfg!(windows) && at.ends_with(':') {

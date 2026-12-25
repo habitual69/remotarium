@@ -1,8 +1,9 @@
 //! Two-pane file browser.
 use super::shell::{icon_button, primary_button};
 use crate::{
+    dialogs::Dialog,
     pane::{Listing, Side},
-    state::{Screen, State, advice, sentence},
+    state::{HIDDEN_KEY, Screen, State, advice, sentence},
     theme::{RADIUS, ROW, Tokens, regular, semibold},
     widgets::{
         file_table::{self, Dragged},
@@ -14,7 +15,7 @@ use eframe::egui::{
     Layout, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui,
 };
 use egui_phosphor::regular as icon;
-use rt_core::{jobs::JobKind, location::Location};
+use rt_core::{export::Format, jobs::JobKind, location::Location, streams};
 
 /// Something the person asked for. Collected while drawing, done afterwards.
 enum Act {
@@ -33,6 +34,11 @@ enum Act {
     Link,
     Details,
     AddRemote,
+    Play,
+    /// `true` for the selected folder, `false` for the open one.
+    Mount(bool),
+    Hidden(bool),
+    Export,
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
@@ -71,6 +77,28 @@ fn act(s: &mut State, side: Side, act: Act) {
         Act::NewFolder => s.ask_name(side, false),
         Act::Link => s.public_link(side),
         Act::Details => s.details(side),
+        Act::Play => s.play(side),
+        Act::Mount(selected) => {
+            let tab = s.pane(side).tab();
+            let Some(at) = tab.at.clone() else { return };
+            match &tab.selection()[..] {
+                [one] if selected => s.ask_mount(at.join(&one.name)),
+                _ => s.ask_mount(at),
+            }
+        }
+        Act::Hidden(on) => {
+            s.set_flag(HIDDEN_KEY, on);
+            s.show_hidden(on);
+        }
+        Act::Export => {
+            if let Some(at) = s.pane(side).tab().at.clone() {
+                s.show(Dialog::Export {
+                    at,
+                    subfolders: false,
+                    format: Format::Csv,
+                });
+            }
+        }
         Act::AddRemote => {
             s.screen = Screen::Remotes;
             s.add_remote();
@@ -226,11 +254,28 @@ fn header(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 if ui.button("New tab").clicked() {
                     *todo = Some(Act::NewTab);
                 }
-                if at.is_some() {
-                    ui.separator();
-                    if ui.button("Sync this folder to the other pane…").clicked() {
-                        *todo = Some(Act::Sync);
+                let mut on = s.pane(side).tab().show_hidden;
+                if ui.checkbox(&mut on, "Show hidden files").changed() {
+                    *todo = Some(Act::Hidden(on));
+                    ui.close();
+                }
+                let Some(at) = &at else { return };
+                if s.is_drive(at) {
+                    let mut on = at.is_shared_with_me();
+                    if ui.checkbox(&mut on, "Shared with me").changed() {
+                        *todo = Some(Act::Open(Some(at.shared_with_me(on))));
+                        ui.close();
                     }
+                }
+                ui.separator();
+                if ui.button("Sync this folder to the other pane…").clicked() {
+                    *todo = Some(Act::Sync);
+                }
+                if !at.is_local() && ui.button("Mount this folder…").clicked() {
+                    *todo = Some(Act::Mount(false));
+                }
+                if ui.button("Export the list of files…").clicked() {
+                    *todo = Some(Act::Export);
                 }
             });
             more.widget_info(|| {
@@ -271,12 +316,14 @@ fn header(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
 }
 
 fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<Act>) {
+    let shared = at.is_some_and(Location::is_shared_with_me);
     let (glyph, name) = match at {
         None => (icon::SQUARES_FOUR, "Places"),
         Some(l) if l.is_local() => (icon::DESKTOP, l.root_name()),
         Some(l) => (icon::CLOUD, l.root_name()),
     };
-    let text = format!("{glyph}  {name}  {}", icon::CARET_DOWN);
+    let note = if shared { ", shared with me" } else { "" };
+    let text = format!("{glyph}  {name}{note}  {}", icon::CARET_DOWN);
     ui.menu_button(RichText::new(text).font(semibold(14.0)), |ui| {
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             for r in &s.places.remotes {
@@ -410,12 +457,17 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
         let text = match (&tab.listing, tab.rows.is_empty()) {
             (Listing::Loading, _) => "Opening…",
             (_, true) => "This folder is empty",
+            _ if tab.filter.trim().is_empty() => "Everything in here is hidden",
             _ => "No names match the filter",
         };
         return middle(ui, |ui| {
             ui.label(RichText::new(text).color(t.muted));
+            if tab.hidden > 0 && ui.button("Show hidden files").clicked() {
+                *todo = Some(Act::Hidden(true));
+            }
         });
     }
+    let local = tab.at.as_ref().is_some_and(Location::is_local);
     let features = tab.features;
     let events = file_table::show(ui, side, s.pane_mut(side).tab_mut());
     if events.activate {
@@ -426,13 +478,22 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     row.context_menu(|ui| {
         let one = items.len() == 1;
         let mut item = |ui: &mut Ui, on: bool, text: &str, key: &str, what: Act| {
-            let b = Button::new(text).shortcut_text(key);
+            let mut b = Button::new(text);
+            if !key.is_empty() {
+                b = b.shortcut_text(key);
+            }
             if ui.add_enabled(on, b).clicked() {
                 *todo = Some(what);
             }
         };
         if one && items[0].is_dir {
             item(ui, true, "Open", "Enter", Act::Activate);
+            if !local {
+                item(ui, true, "Mount as a drive…", "", Act::Mount(true));
+            }
+            ui.separator();
+        } else if one && streams::is_media(&items[0].name) {
+            item(ui, true, "Play", "Enter", Act::Play);
             ui.separator();
         }
         item(

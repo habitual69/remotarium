@@ -17,6 +17,7 @@ use rt_core::{
     files::Failure,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
     location::Location,
+    mounts::{MountSpec, Preset, Target},
     options::Options,
     preview::{Conflict, Preview},
     rc::types::Stats,
@@ -168,6 +169,33 @@ fn sync_dialog(h: &mut Ui) {
     s.show(Dialog::Sync(Box::new(d)));
 }
 
+fn mounts(h: &mut Ui) {
+    let mounts = h.state().state.core().unwrap().mounts.clone();
+    for (name, preset) in [("Films", Preset::Stream), ("Work", Preset::Edit)] {
+        let from = Location::remote("gdrive").join(name);
+        let target = Target::Path("X:".into());
+        let spec = MountSpec {
+            id: 0,
+            from,
+            target,
+            preset,
+            read_only: false,
+            at_start: false,
+        };
+        mounts.save(spec).unwrap();
+    }
+    if cfg!(windows) {
+        // This drive exists everywhere, so it does not look as if it still had to appear.
+        let spec = MountSpec {
+            target: Target::Path("C:".into()),
+            ..mounts.list()[0].spec.clone()
+        };
+        let id = mounts.save(spec).unwrap();
+        h.state_mut().state.mount(id);
+        until(h, "the drive", |_| mounts.list()[0].state.is_on());
+    }
+}
+
 fn tasks(h: &mut Ui) {
     let work = Location::remote("gdrive").join("Work");
     let disk = Location {
@@ -273,6 +301,14 @@ fn screens_match_their_pictures() {
         h.key_press(Key::Escape);
         h.run_steps(3);
 
+        h.state_mut().state.screen = Screen::Mounts;
+        let photos = Location::remote("gdrive").join("Photos");
+        h.state_mut().state.ask_mount(photos);
+        shot(&mut h, "mount");
+        h.key_press(Key::Escape);
+        mounts(&mut h);
+        shot(&mut h, "mounts");
+
         h.state_mut().state.screen = Screen::Remotes;
         shot(&mut h, "remotes");
         h.get_by_label("Add a remote").click();
@@ -286,6 +322,8 @@ fn screens_match_their_pictures() {
         shot(&mut h, "add_remote");
 
         h.state_mut().state.screen = Screen::Settings;
+        // Not whichever one this computer has.
+        h.state_mut().state.use_player("vlc".as_ref());
         shot(&mut h, "settings");
 
         let mut h = fake(

@@ -11,6 +11,7 @@ use crate::{
 use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
+    export::{self, Format},
     installer::{self, Located},
     jobs::{Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
@@ -21,6 +22,7 @@ use rt_core::{
     safety::{Action, Approved, Item},
     secrets::{Secrets, Session},
     store::Store,
+    streams,
     tasks::Task,
 };
 use std::{
@@ -36,6 +38,7 @@ pub enum Screen {
     Files,
     Remotes,
     Transfers,
+    Mounts,
     Tasks,
     Settings,
 }
@@ -126,6 +129,8 @@ const REMEMBER_KEY: &str = "remember_password";
 const CHECKED_KEY: &str = "updates_checked";
 pub const UPDATES_KEY: &str = "check_updates";
 pub const NOTIFY_KEY: &str = "notifications";
+pub const HIDDEN_KEY: &str = "show_hidden";
+const PLAYER_KEY: &str = "player";
 
 /// A name in the password store. Each config file has its own password.
 fn config_secret(config: Option<&Path>) -> String {
@@ -420,6 +425,15 @@ impl State {
         self.was_ready = false;
         self.phase = Phase::Running(Box::new(core));
         self.load_tasks();
+        self.show_hidden(self.flag(HIDDEN_KEY, false));
+    }
+
+    /// Shows or hides names that start with a dot, everywhere.
+    pub fn show_hidden(&mut self, on: bool) {
+        for t in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
+            t.show_hidden = on;
+            t.arrange();
+        }
     }
 
     pub fn unlock(&mut self) {
@@ -653,6 +667,7 @@ impl State {
     }
     pub fn new_tab(&mut self, side: Side) {
         let mut tab = crate::pane::Tab::new(self.next_id());
+        tab.show_hidden = self.pane(side).tab().show_hidden;
         let load = tab.open(self.pane(side).tab().at.clone());
         let pane = self.pane_mut(side);
         pane.tabs.push(tab);
@@ -948,7 +963,97 @@ impl State {
         }
     }
 
-    /// Opens a folder, or shows details of a file.
+    /// The program that plays videos and music.
+    pub fn player(&self) -> Option<PathBuf> {
+        let chosen = self.store.setting(PLAYER_KEY).ok().flatten();
+        chosen.map(PathBuf::from).or_else(streams::find_player)
+    }
+    pub fn use_player(&mut self, path: &Path) {
+        let path = path.to_string_lossy();
+        if let Err(e) = self.store.set_setting(PLAYER_KEY, Some(&path)) {
+            self.notify(e.to_string());
+        }
+    }
+
+    /// Plays a file without downloading it first.
+    pub fn play(&mut self, side: Side) {
+        let Some((at, items)) = self.selected(side) else {
+            return;
+        };
+        let ([item], Some(core)) = (&items[..], self.core()) else {
+            return;
+        };
+        let (name, streams) = (item.name.clone(), core.streams.clone());
+        let Some(player) = self.player() else {
+            self.show(Dialog::Message {
+                title: "No player was found".into(),
+                text: "Install VLC from videolan.org, or choose another player in Settings.".into(),
+                details: String::new(),
+            });
+            return;
+        };
+        self.notify(format!("Opening {name}…"));
+        self.tasks.run(async move {
+            let r = match streams.playable(&at, &name).await {
+                Ok(target) => streams::play(&player, &target),
+                Err(e) => Err(e),
+            };
+            move |s: &mut Self| {
+                if let Err(e) = r {
+                    s.show(Dialog::message("This can't be played", &e.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Asks where to save the list of files, then writes it.
+    pub fn export(&mut self, at: Location, subfolders: bool, format: Format) {
+        self.tasks.run(async move {
+            let name = format!("{}.{}", at.name().trim_end_matches(':'), format.extension());
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Save the list of files")
+                .set_file_name(name)
+                .add_filter(format.extension(), &[format.extension()]);
+            let file = dialog.save_file().await;
+            move |s: &mut Self| {
+                if let Some(f) = file {
+                    s.write_list(at, subfolders, format, f.path().to_path_buf());
+                }
+            }
+        });
+    }
+    pub fn write_list(&mut self, at: Location, subfolders: bool, format: Format, to: PathBuf) {
+        let Some(client) = self.core().map(|c| c.client.clone()) else {
+            return;
+        };
+        self.notify("Reading the list of files…");
+        self.tasks.run(async move {
+            let r = match export::list(&client, &at, subfolders, format).await {
+                Ok((text, n)) => tokio::fs::write(&to, text)
+                    .await
+                    .map(|()| n)
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            move |s: &mut Self| match r {
+                Ok(n) => {
+                    let n = format::count(n, "item");
+                    s.notify(format!("Saved a list of {n} to {}.", to.display()));
+                }
+                Err(e) => {
+                    s.show(Dialog::message("The list was not saved", &e));
+                }
+            }
+        });
+    }
+
+    /// Whether this is a Google Drive, which also has files that others shared.
+    pub fn is_drive(&self, at: &Location) -> bool {
+        let mut all = self.places.remotes.iter();
+        !at.is_local() && all.any(|r| r.name == at.root_name() && r.kind == "drive")
+    }
+
+    /// Opens a folder, plays a film or song, or shows details of any other file.
     pub fn activate(&mut self, side: Side) {
         let tab = self.pane(side).tab();
         let (Some(at), Some(row)) = (&tab.at, tab.cursor_row()) else {
@@ -957,6 +1062,8 @@ impl State {
         if row.entry.is_dir {
             let to = at.join(&row.entry.name);
             self.open(side, Some(to));
+        } else if streams::is_media(&row.entry.name) {
+            self.play(side);
         } else {
             self.details(side);
         }

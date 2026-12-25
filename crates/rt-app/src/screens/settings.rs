@@ -31,6 +31,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 background(ui, s);
                 section(ui, "rclone");
                 rclone(ui, s);
+                section(ui, "Playing videos and music");
+                player(ui, s);
                 section(ui, "Proxy");
                 proxy(ui, s);
                 section(ui, "Your data");
@@ -233,6 +235,31 @@ fn proxy(ui: &mut Ui, s: &mut State) {
         );
     }
     ui.data_mut(|d| d.insert_temp(id, (saved, draft)));
+}
+
+fn player(ui: &mut Ui, s: &mut State) {
+    // Looking for programs on every frame would be slow.
+    let id = Id::unique("player");
+    let known: Option<Option<String>> = ui.data(|d| d.get_temp(id));
+    let now = known.unwrap_or_else(|| s.player().map(|p| p.display().to_string()));
+    ui.label(match &now {
+        Some(p) => format!("Uses {p}"),
+        None => "No player was found. VLC from videolan.org plays almost everything.".into(),
+    });
+    ui.data_mut(|d| d.insert_temp(id, now));
+    if ui.button("Choose another player…").clicked() {
+        let ctx = ui.ctx().clone();
+        s.tasks.run(async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a player");
+            let file = dialog.pick_file().await;
+            move |s: &mut State| {
+                if let Some(f) = file {
+                    s.use_player(f.path());
+                    ctx.data_mut(|d| d.remove::<Option<String>>(id));
+                }
+            }
+        });
+    }
 }
 
 fn pick_config(s: &State) {

@@ -55,6 +55,10 @@ pub struct Tab {
     pub sort: (Column, bool),
     pub filter: String,
     pub filter_open: bool,
+    /// Whether names that start with a dot are shown.
+    pub show_hidden: bool,
+    /// How many are left out because of that.
+    pub hidden: usize,
     pub selected: HashSet<String>,
     /// Position in `shown` that the keyboard moves from.
     pub cursor: Option<usize>,
@@ -88,6 +92,8 @@ impl Tab {
             sort: (Column::Name, true),
             filter: String::new(),
             filter_open: false,
+            show_hidden: true,
+            hidden: 0,
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
@@ -212,8 +218,12 @@ impl Tab {
         let needle = self.filter.trim().to_lowercase();
         let rows = &self.rows;
         self.shown.clear();
+        let hides = |r: &Row| !self.show_hidden && r.key.starts_with('.');
+        self.hidden = rows.iter().filter(|r| hides(r)).count();
         self.shown.extend(
-            (0..rows.len()).filter(|&i| needle.is_empty() || rows[i].key.contains(&needle)),
+            (0..rows.len()).filter(|&i| {
+                !hides(&rows[i]) && (needle.is_empty() || rows[i].key.contains(&needle))
+            }),
         );
         let (column, ascending) = self.sort;
         self.shown.sort_unstable_by(|&a, &b| {
@@ -316,7 +326,11 @@ impl Tab {
 
     pub fn summary(&self) -> String {
         if self.selected.is_empty() {
-            return format::count(self.shown.len(), "item");
+            let n = format::count(self.shown.len(), "item");
+            return match self.hidden {
+                0 => n,
+                h => format!("{n}, {h} hidden"),
+            };
         }
         let items = self.selection();
         let n = items.len();

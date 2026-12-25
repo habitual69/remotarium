@@ -154,8 +154,8 @@ pub fn find_player() -> Option<PathBuf> {
     let mut places = vec![];
     for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
         if let Some(dir) = std::env::var_os(var).map(PathBuf::from) {
-            places.push(dir.join("VideoLAN/VLC/vlc.exe"));
-            places.push(dir.join("mpv/mpv.exe"));
+            places.push(dir.join("VideoLAN").join("VLC").join("vlc.exe"));
+            places.push(dir.join("mpv").join("mpv.exe"));
         }
     }
     places.push("/Applications/VLC.app/Contents/MacOS/VLC".into());

@@ -2,6 +2,7 @@
 pub mod cli;
 pub mod command_line;
 pub mod daemon;
+pub mod export;
 pub mod files;
 pub mod import;
 pub mod installer;

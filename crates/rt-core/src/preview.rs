@@ -145,7 +145,7 @@ fn conflict(path: String, new: &Entry, old: &Entry) -> Conflict {
     }
 }
 
-async fn list(
+pub(crate) async fn list(
     client: &Client,
     at: &Location,
     recurse: bool,
