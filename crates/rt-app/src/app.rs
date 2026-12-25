@@ -82,7 +82,7 @@ impl eframe::App for App {
         }
         self.state.tick();
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing && !self.state.quitting && self.state.active_jobs() > 0 {
+        if closing && !self.state.quitting && self.state.is_busy() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.state.show(Dialog::Quit);
         }

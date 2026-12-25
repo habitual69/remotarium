@@ -1,6 +1,6 @@
 //! What the app knows, and what each action does to it. No drawing here.
 use crate::{
-    backend::{Core, Tasks},
+    backend::{Core, Tasks, ready},
     dialogs::Dialog,
     format,
     pane::{Load, Pane, Side},
@@ -10,7 +10,7 @@ use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
     installer::{self, Located},
-    jobs::{Existing, JobId, JobKind, JobSpec, JobState},
+    jobs::{Consent, Existing, JobId, JobKind, JobSpec, JobState},
     location::Location,
     preview,
     rc::types::Provider,
@@ -19,7 +19,7 @@ use rt_core::{
     store::Store,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -76,6 +76,12 @@ pub struct State {
     unlocking: Option<watch::Receiver<DaemonState>>,
     /// The person already agreed to quit with transfers running.
     pub quitting: bool,
+    /// Deletes, renames and remote setups under way. Quitting would leave them half done.
+    pub changing: usize,
+    /// Dropped files from further folders, asked about one after another.
+    waiting: VecDeque<JobSpec>,
+    /// A retry whose remaining files are still being looked up.
+    retrying: Option<JobId>,
     /// Job whose failures are shown in full.
     pub expanded_job: Option<JobId>,
     seen_jobs: HashMap<JobId, JobState>,
@@ -104,6 +110,9 @@ impl State {
             password: String::new(),
             unlocking: None,
             quitting: false,
+            changing: 0,
+            waiting: VecDeque::new(),
+            retrying: None,
             expanded_job: None,
             seen_jobs: HashMap::new(),
             next_tab: 2,
@@ -210,7 +219,7 @@ impl State {
         let rclone = Rclone {
             binary,
             config,
-            config_password: None,
+            config_password: Default::default(),
         };
         match Core::start(&self.tasks, rclone, self.store.clone(), &self.data) {
             Ok(core) => self.run(core),
@@ -242,6 +251,11 @@ impl State {
 
     /// Reacts to changes in the engine. Called once per frame, before drawing.
     pub fn tick(&mut self) {
+        if self.dialog.is_none()
+            && let Some(spec) = self.waiting.pop_front()
+        {
+            self.check(spec, true, None);
+        }
         let Some(core) = self.core() else { return };
         let state = core.daemon_state.borrow().clone();
         let ready = matches!(state, DaemonState::Ready { .. });
@@ -465,21 +479,28 @@ impl State {
             per_file_limit: None,
             dry_run: false,
         };
-        self.check(spec, ask || kind == JobKind::Move);
+        self.check(spec, ask || kind == JobKind::Move, None);
     }
 
-    fn check(&mut self, spec: JobSpec, ask: bool) {
+    /// Looks for files that would be replaced, then asks or starts.
+    /// `old` is the job this one continues.
+    fn check(&mut self, spec: JobSpec, ask: bool, old: Option<JobId>) {
         if let Err(e) = spec.check() {
             return self.notify(sentence(&e.to_string()));
         }
-        let Some(client) = self.core().map(|c| c.client.clone()) else {
+        let Some((client, daemon)) = self
+            .core()
+            .map(|c| (c.client.clone(), c.daemon_state.clone()))
+        else {
             return;
         };
         let id = self.dialog_id + 1;
         let task = self.tasks.run({
             let spec = spec.clone();
             async move {
-                let found = preview::conflicts(&client, &spec).await;
+                ready(&daemon).await;
+                let found = preview::existing(&client, &spec).await;
+                let found = found.map(|e| e.conflicts);
                 move |s: &mut Self| {
                     let Some(Dialog::Transfer {
                         conflicts,
@@ -493,7 +514,7 @@ impl State {
                     if !*ask && found.as_ref().is_ok_and(Vec::is_empty) {
                         let spec = spec.clone();
                         s.close_dialog();
-                        return s.submit(spec, None);
+                        return s.submit(spec, Consent::NOTHING_REPLACED, old);
                     }
                     *ask = true;
                     *conflicts = Some(found.map_err(|e| e.to_string()));
@@ -502,6 +523,7 @@ impl State {
         });
         self.show(Dialog::Transfer {
             spec,
+            old,
             conflicts: None,
             ask,
             opened: Instant::now(),
@@ -509,13 +531,16 @@ impl State {
         });
     }
 
-    pub fn submit(&mut self, spec: JobSpec, approved: Option<Approved>) {
+    pub fn submit(&mut self, spec: JobSpec, consent: Consent, old: Option<JobId>) {
         let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
             return;
         };
         self.tasks.run(async move {
             let title = job_title(&spec);
-            let r = jobs.submit(spec, approved);
+            let r = match old {
+                Some(old) => jobs.submit_again(old, spec, consent),
+                None => jobs.submit(spec, consent),
+            };
             move |s: &mut Self| match r {
                 Ok(_) => s.notify(format!("Added to transfers: {title}")),
                 Err(e) => {
@@ -528,18 +553,31 @@ impl State {
         });
     }
 
+    /// Continues a job. The destination is checked again, since it may have changed.
     pub fn retry(&mut self, id: JobId) {
-        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
+        let Some(core) = self.core().cloned() else {
             return;
         };
+        let Some(job) = core.jobs.job(id) else { return };
+        if job.spec.kind == JobKind::Sync {
+            return self.sync_places(job.spec.from, job.spec.to);
+        }
+        if self.retrying.replace(id) == Some(id) {
+            return;
+        }
         self.tasks.run(async move {
-            let r = jobs.retry(id).await;
+            ready(&core.daemon_state).await;
+            let r = core.jobs.remaining(id).await;
             move |s: &mut Self| {
-                if let Err(e) = r {
-                    s.show(Dialog::message(
-                        "The transfer did not start",
-                        &e.to_string(),
-                    ));
+                s.retrying = None;
+                match r {
+                    Ok(spec) => s.check(spec, false, Some(id)),
+                    Err(e) => {
+                        s.show(Dialog::message(
+                            "The transfer did not start",
+                            &e.to_string(),
+                        ));
+                    }
                 }
             }
         });
@@ -554,17 +592,22 @@ impl State {
         let (Some(from), Some(to)) = places else {
             return self.notify("Open a folder in both panes first.");
         };
+        self.sync_places(from, to);
+    }
+
+    fn sync_places(&mut self, from: Location, to: Location) {
         if from.contains(&to) || to.contains(&from) {
             return self
                 .notify("One of these folders is inside the other, so they can't be synced.");
         }
-        let Some(rclone) = self.core().map(|c| c.rclone.clone()) else {
+        let Some(core) = self.core().cloned() else {
             return;
         };
         let id = self.dialog_id + 1;
         let (a, b) = (from.clone(), to.clone());
         let task = self.tasks.run(async move {
-            let r = preview::sync(&rclone, &a, &b).await;
+            ready(&core.daemon_state).await;
+            let r = preview::sync(&core.rclone, &core.client, &a, &b).await;
             move |s: &mut Self| {
                 if let Some(Dialog::Sync { preview, .. }) = s.dialog_for(id) {
                     *preview = Some(r.map_err(|e| e.to_string()));
@@ -572,7 +615,8 @@ impl State {
             }
         });
         self.show(Dialog::Sync {
-            action: Action::Sync { from, to },
+            from,
+            to,
             preview: None,
             typed: String::new(),
             task,
@@ -586,6 +630,7 @@ impl State {
         let Some(files) = self.core().map(|c| c.files.clone()) else {
             return;
         };
+        let everything = items.len() == self.pane(side).tab().rows.len();
         let id = self.dialog_id + 1;
         let folders: Vec<_> = items
             .iter()
@@ -613,7 +658,11 @@ impl State {
             }
         });
         self.show(Dialog::Delete {
-            action: Action::Delete { from, items },
+            action: Action::Delete {
+                from,
+                items,
+                everything,
+            },
             size: None,
             typed: String::new(),
             task,
@@ -624,12 +673,12 @@ impl State {
         let Some(files) = self.core().map(|c| c.files.clone()) else {
             return;
         };
-        let Action::Delete { from, items } = approved.action().clone() else {
+        let Action::Delete { from, items, .. } = approved.action().clone() else {
             return;
         };
         let n = items.len();
         self.notify(format!("Deleting {}…", format::count(n, "item")));
-        self.tasks.run(async move {
+        self.tasks.clone().run_change(self, async move {
             let r = files.delete(approved).await;
             move |s: &mut Self| {
                 s.notice = None;
@@ -675,7 +724,7 @@ impl State {
         }
         (*busy, *error) = (true, None);
         let (at, item, name) = (at.clone(), item.clone(), name.clone());
-        self.tasks.run(async move {
+        self.tasks.clone().run_change(self, async move {
             let r = match &item {
                 Some(item) => files.rename(&at, item, &name).await,
                 None => files.mkdir(&at, &name).await,
@@ -791,24 +840,44 @@ impl State {
         }
     }
 
-    /// Files dropped from the desktop onto a pane.
+    /// Files dropped from the desktop onto a pane. They may come from several folders.
     pub fn dropped(&mut self, side: Side, paths: Vec<PathBuf>) {
         let Some(to) = self.pane(side).tab().at.clone() else {
             return self.notify("Open a folder first, then drop the files on it.");
         };
-        let Some(parent) = paths.first().and_then(|p| p.parent()).map(Location::local) else {
-            return;
-        };
-        let items = paths.iter().filter_map(|p| {
-            let meta = std::fs::metadata(p).ok()?;
-            Some(Item {
-                name: p.file_name()?.to_string_lossy().into_owned(),
-                is_dir: meta.is_dir(),
-                size: meta.len() as i64,
-            })
+        self.tasks.run(async move {
+            // Off the interface, because a network drive may take long to answer.
+            let r = tokio::task::spawn_blocking(move || by_folder(&paths)).await;
+            move |s: &mut Self| {
+                let (groups, unreadable) = r.unwrap_or_default();
+                for (from, items) in groups {
+                    s.waiting.push_back(JobSpec {
+                        kind: JobKind::Copy,
+                        from,
+                        items,
+                        to: to.clone(),
+                        existing: Existing::Overwrite,
+                        per_file_limit: None,
+                        dry_run: false,
+                    });
+                }
+                if !unreadable.is_empty() {
+                    s.show(Dialog::Message {
+                        title: format!(
+                            "{} can't be read",
+                            format::count(unreadable.len(), "dropped item")
+                        ),
+                        text: "The others can still be copied.".into(),
+                        details: unreadable.join("\n"),
+                    });
+                }
+            }
         });
-        let items = items.collect();
-        self.prepare(JobKind::Copy, parent, items, to, true);
+    }
+
+    /// Whether quitting now would leave something unfinished.
+    pub fn is_busy(&self) -> bool {
+        self.changing > 0 || self.active_jobs() > 0
     }
 
     pub fn active_jobs(&self) -> usize {
@@ -858,6 +927,30 @@ impl State {
             }
         });
     }
+}
+
+type Groups = Vec<(Location, Vec<Item>)>;
+
+/// Sorts dropped files by the folder they are in. Also returns those that can't be read.
+fn by_folder(paths: &[PathBuf]) -> (Groups, Vec<String>) {
+    let (mut groups, mut unreadable) = (Groups::new(), vec![]);
+    for p in paths {
+        let (Some(parent), Some(name), Ok(meta)) = (p.parent(), p.file_name(), p.metadata()) else {
+            unreadable.push(p.display().to_string());
+            continue;
+        };
+        let item = Item {
+            name: name.to_string_lossy().into_owned(),
+            is_dir: meta.is_dir(),
+            size: meta.len() as i64,
+        };
+        let from = Location::local(parent);
+        match groups.iter_mut().find(|(at, _)| *at == from) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((from, vec![item])),
+        }
+    }
+    (groups, unreadable)
 }
 
 fn pane_key(side: Side) -> &'static str {

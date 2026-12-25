@@ -14,6 +14,7 @@ use std::{
     future::Future,
     path::Path,
     sync::{Arc, mpsc},
+    time::Duration,
 };
 use tokio::{runtime::Handle, sync::watch, task::AbortHandle};
 
@@ -58,6 +59,22 @@ impl Tasks {
         self.ctx.request_repaint();
     }
 
+    /// Like [`run`](Self::run), for changes that quitting would cut in half.
+    pub fn run_change<F, U>(&self, state: &mut State, work: F)
+    where
+        F: Future<Output = U> + Send + 'static,
+        U: FnOnce(&mut State) + Send + 'static,
+    {
+        state.changing += 1;
+        self.run(async move {
+            let update = work.await;
+            move |s: &mut State| {
+                s.changing -= 1;
+                update(s);
+            }
+        });
+    }
+
     /// Redraws whenever `rx` changes, until its sender is gone.
     fn repaint_on<T: Send + Sync + 'static>(&self, mut rx: watch::Receiver<T>) {
         let ctx = self.ctx.clone();
@@ -67,6 +84,13 @@ impl Tasks {
             }
         });
     }
+}
+
+/// Waits until rclone answers, but not forever.
+pub async fn ready(state: &watch::Receiver<DaemonState>) {
+    let mut state = state.clone();
+    let ready = state.wait_for(|s| matches!(s, DaemonState::Ready { .. }));
+    let _ = tokio::time::timeout(Duration::from_secs(20), ready).await;
 }
 
 /// Everything that needs a running rclone.
@@ -105,7 +129,7 @@ impl Core {
         daemon: Option<Arc<Daemon>>,
     ) -> Result<Self, StoreError> {
         let _inside = tasks.handle.enter();
-        let jobs = JobManager::new(client.clone(), daemon_state.clone(), store)?;
+        let jobs = JobManager::new(client.clone(), rclone.clone(), daemon_state.clone(), store)?;
         tasks.repaint_on(daemon_state.clone());
         tasks.repaint_on(jobs.changes());
         Ok(Self {

@@ -100,9 +100,9 @@ fn actions(ui: &mut Ui, s: &mut State, job: &Job) {
         }
         JobState::Succeeded => {}
         JobState::Failed | JobState::Cancelled | JobState::Interrupted => {
-            // A sync must be checked and confirmed again, so it has no retry.
-            if job.spec.kind != JobKind::Sync {
+            {
                 let text = match job.state {
+                    _ if job.spec.kind == JobKind::Sync => "Check again",
                     JobState::Failed if !job.failures.is_empty() => "Retry what failed",
                     JobState::Failed => "Retry",
                     _ => "Resume",
@@ -188,6 +188,15 @@ fn note(ui: &mut Ui, s: &State, job: &Job, tint: Color32, t: Tokens) {
         .map_or(String::new(), |t| format::date_time(t as i64));
     let (text, color) = match job.state {
         JobState::Queued => return,
+        JobState::Succeeded if !job.left.is_empty() => {
+            let n = format::count(job.left.len(), "item");
+            let text = "stayed where it was, because the destination has files with the same name";
+            (format!("Moved, but {n} {text}.  {when}"), t.warn)
+        }
+        // Moving a folder within one place copies nothing.
+        JobState::Succeeded if stats.transfers == 0 && job.spec.kind == JobKind::Move => {
+            (format!("Moved.  {when}"), t.muted)
+        }
         // rclone counts nothing when everything was already there.
         JobState::Succeeded if stats.transfers == 0 => {
             (format!("Nothing needed copying.  {when}"), t.muted)

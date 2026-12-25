@@ -11,7 +11,7 @@ use eframe::egui::{
     TextEdit, Ui, ViewportCommand,
 };
 use rt_core::{
-    jobs::{Existing, JobKind, JobSpec},
+    jobs::{Consent, Existing, JobId, JobKind, JobSpec},
     location::Location,
     preview::{Conflict, SyncPreview},
     safety::{Action, Item, Risk},
@@ -39,6 +39,8 @@ pub enum Dialog {
     },
     Transfer {
         spec: JobSpec,
+        /// The finished job this one continues.
+        old: Option<JobId>,
         /// `None` while checking.
         conflicts: Option<Result<Vec<Conflict>, String>>,
         ask: bool,
@@ -46,7 +48,8 @@ pub enum Dialog {
         task: AbortHandle,
     },
     Sync {
-        action: Action,
+        from: Location,
+        to: Location,
         preview: Option<Result<SyncPreview, String>>,
         typed: String,
         task: AbortHandle,
@@ -167,22 +170,37 @@ fn apply(ctx: &Context, s: &mut State, done: Done) {
                         s.delete(approved);
                     }
                 }
-                Dialog::Transfer { spec, .. } => s.submit(spec, None),
-                Dialog::Sync { action, typed, .. } => {
-                    let Action::Sync { from, to } = action.clone() else {
-                        return;
+                Dialog::Transfer {
+                    spec,
+                    old,
+                    conflicts,
+                    ..
+                } => {
+                    let consent = match conflicts {
+                        Some(Ok(shown)) => Consent::Replace(shown),
+                        _ => Consent::Unchecked,
                     };
+                    s.submit(spec, consent, old);
+                }
+                Dialog::Sync {
+                    from,
+                    to,
+                    preview: Some(Ok(preview)),
+                    typed,
+                    ..
+                } => {
+                    let spec = JobSpec {
+                        kind: JobKind::Sync,
+                        from: from.clone(),
+                        to: to.clone(),
+                        items: vec![],
+                        existing: Existing::Overwrite,
+                        per_file_limit: None,
+                        dry_run: false,
+                    };
+                    let action = Action::Sync { from, to, preview };
                     if let Ok(approved) = action.approve(&typed) {
-                        let spec = JobSpec {
-                            kind: JobKind::Sync,
-                            from,
-                            to,
-                            items: vec![],
-                            existing: Existing::Overwrite,
-                            per_file_limit: None,
-                            dry_run: false,
-                        };
-                        s.submit(spec, Some(approved));
+                        s.submit(spec, Consent::Sync(approved), None);
                     }
                 }
                 Dialog::RemoveRemote { name } => s.remove_remote(name),
@@ -275,35 +293,27 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             spec, conflicts, ..
         } => transfer(ui, spec, conflicts),
         Dialog::Sync {
-            action,
+            from,
+            to,
             preview,
             typed,
             ..
         } => {
-            let Action::Sync { from, .. } = &*action else {
-                return Done::Close;
-            };
             title(ui, &format!("Sync {}?", from.name()));
-            let ok = risk(ui, action, typed, false);
+            // Without a preview nothing can be approved yet, but the risk is the same.
+            let action = Action::Sync {
+                from: from.clone(),
+                to: to.clone(),
+                preview: SyncPreview::default(),
+            };
+            let ok = risk(ui, &action, typed, false);
             let mut ready = false;
             match preview {
                 None => waiting(ui, "Checking what would change…"),
                 Some(Err(e)) => problem(ui, "This could not be checked, so it can't start.", e),
                 Some(Ok(p)) => {
                     ready = true;
-                    let copies = format::count(p.copies.len(), "file");
-                    ui.label(format!("Copy {copies}, {}.", format::size(p.copy_bytes)));
-                    if p.deletes.is_empty() {
-                        ui.label("Nothing will be deleted.");
-                    } else {
-                        let n = format::count(p.deletes.len(), "item");
-                        ui.label(
-                            RichText::new(format!("Delete {n}:"))
-                                .font(semibold(14.0))
-                                .color(t.danger),
-                        );
-                        list(ui, "deletes", p.deletes.len(), |i| p.deletes[i].clone());
-                    }
+                    sync_preview(ui, p);
                 }
             }
             let done = buttons(ui, |ui| {
@@ -383,12 +393,61 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             choose(done, Done::Remove)
         }
         Dialog::Quit => {
-            title(ui, "Stop transfers and quit?");
-            ui.label("Transfers are still running or waiting. You can retry them the next time you open Remotarium.");
+            title(ui, "Quit before this is finished?");
+            ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
             let done = buttons(ui, |ui| danger_button(ui, "Quit").clicked());
             choose(done, Done::Quit)
         }
     }
+}
+
+fn sync_preview(ui: &mut Ui, p: &SyncPreview) {
+    let t = Tokens::of(ui);
+    let new = p.copies.len().saturating_sub(p.replaces.len());
+    let head = |ui: &mut Ui, text: String, color| {
+        ui.label(RichText::new(text).font(semibold(14.0)).color(color));
+    };
+    ui.label(format!(
+        "Copy {} in all, {}. {} of them new.",
+        format::count(p.copies.len(), "file"),
+        format::size(p.copy_bytes),
+        new
+    ));
+    if !p.replaces.is_empty() {
+        let n = format::count(p.replaces.len(), "file");
+        head(ui, format!("Replace {n}:"), t.warn);
+        // Losing newer work matters most, so it comes first.
+        let (newer, older): (Vec<_>, Vec<_>) = p.replaces.iter().partition(|c| c.loses_newer());
+        if !newer.is_empty() {
+            let n = format::count(newer.len(), "file");
+            ui.label(format!(
+                "{n} at the destination would be replaced by an older one."
+            ));
+        }
+        let all: Vec<_> = newer.into_iter().chain(older).collect();
+        list(ui, "replaces", all.len(), |i| replaced(all[i]));
+    }
+    if p.deletes.is_empty() {
+        ui.label("Nothing will be deleted.");
+    } else {
+        let n = format::count(p.deletes.len(), "item");
+        head(ui, format!("Delete {n}:"), t.danger);
+        list(ui, "deletes", p.deletes.len(), |i| p.deletes[i].clone());
+    }
+}
+
+/// Two lines: the file, and what changes about it.
+fn replaced(c: &Conflict) -> String {
+    let date = |time: &str| format::seconds(time).map_or(String::new(), format::date);
+    let note = if c.loses_newer() { "  (older)" } else { "" };
+    format!(
+        "{}\n{} {}  replaced by  {} {}{note}",
+        c.path,
+        format::size(c.old_size),
+        date(&c.old_time),
+        format::size(c.new_size),
+        date(&c.new_time),
+    )
 }
 
 fn transfer(
@@ -418,7 +477,7 @@ fn transfer(
                 "Existing files could not be checked. Choose what should happen to them.",
                 e,
             );
-            existing(ui, &mut spec.existing);
+            existing(ui, spec);
         }
         Some(Ok(c)) if c.is_empty() => {
             ui.label(RichText::new("Nothing at the destination will be replaced.").color(t.muted));
@@ -427,19 +486,8 @@ fn transfer(
             let n = format::count(c.len(), "file");
             let text = format!("{n} already there with different contents:");
             ui.label(RichText::new(text).font(semibold(14.0)).color(t.warn));
-            list(ui, "conflicts", c.len(), |i| {
-                let c = &c[i];
-                let date = |time: &str| format::seconds(time).map_or(String::new(), format::date);
-                format!(
-                    "{}\n{} {}  replaced by  {} {}",
-                    c.path,
-                    format::size(c.old_size),
-                    date(&c.old_time),
-                    format::size(c.new_size),
-                    date(&c.new_time),
-                )
-            });
-            existing(ui, &mut spec.existing);
+            list(ui, "conflicts", c.len(), |i| replaced(&c[i]));
+            existing(ui, spec);
         }
     }
     ui.add_space(6.0);
@@ -468,14 +516,21 @@ fn transfer(
     choose(done, Done::Transfer)
 }
 
-fn existing(ui: &mut Ui, value: &mut Existing) {
+fn existing(ui: &mut Ui, spec: &mut JobSpec) {
     ui.add_space(4.0);
     for (choice, text) in [
         (Existing::Overwrite, "Replace them"),
         (Existing::ReplaceOlder, "Replace only older files"),
-        (Existing::Skip, "Keep them and skip these files"),
+        (
+            Existing::Skip,
+            "Keep them and leave these files where they are",
+        ),
     ] {
-        ui.radio_value(value, choice, text);
+        // rclone would delete the files such a move skips.
+        if choice == Existing::ReplaceOlder && spec.kind == JobKind::Move {
+            continue;
+        }
+        ui.radio_value(&mut spec.existing, choice, text);
     }
 }
 
@@ -573,9 +628,11 @@ fn list(ui: &mut Ui, id: &str, n: usize, text: impl Fn(usize) -> String) {
             let lines = if n > 0 { text(0).lines().count() } else { 1 };
             let height = 17.0 * lines as f32;
             ui.spacing_mut().item_spacing.y = 4.0;
+            // Two lists and the buttons must fit the smallest window.
+            let most = (ui.ctx().content_rect().height() * 0.2).clamp(60.0, 180.0);
             ScrollArea::vertical()
                 .id_salt(id)
-                .max_height(180.0)
+                .max_height(most)
                 .auto_shrink([false, true])
                 .show_rows(ui, height, n, |ui, range| {
                     for i in range {
