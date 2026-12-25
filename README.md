@@ -1,6 +1,6 @@
 # Remotarium
 
-A native desktop app for [rclone](https://rclone.org), built in Rust with egui.
+A native desktop app for [rclone](https://rclone.org), built in Rust with egui, and an app for Android and Android TV that browses and plays the same clouds.
 
 **Status:** early, and tested on Windows only. It can
 
@@ -42,6 +42,29 @@ For a portable copy, make a folder named `remotarium-data` next to the program. 
 | Ctrl+F | Filter | F2 | Rename |
 | Ctrl+T, Ctrl+W | New tab, close tab | Del | Delete |
 | Ctrl+K | Search everything | | |
+
+## Android and Android TV
+
+The app contains rclone. It can
+
+- take remotes from the desktop app: Remotes, "Send to a TV or phone…", then the address and the code that the device shows. They travel encrypted with that code. On devices with a file picker it also opens an `rclone.conf`, encrypted or not
+- browse folders, rename, delete and download, with a remote control or by touch
+- play videos and music with the subtitles beside them, and go on where you stopped
+- show photos
+- open a file in another app, and, if you switch it on, show your clouds in Android's file picker, for reading only
+
+Android does not let apps mount drives, so other apps see cloud files only in these two ways. Remotes that lead to folders of the computer stay there. To sign in to a new service, add it on the desktop and send it again.
+
+Holding OK, or the menu key, shows what can be done with a file.
+
+Building it needs JDK 17, the Android SDK (platform 35), the NDK r28 and Python:
+
+    rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+    ANDROID_NDK_HOME=… bash android/engine.sh arm64-v8a    # the engine, for the processors you want
+    bash android/rclone.sh arm64-v8a                       # rclone's own build, compared with a known sum
+    cd android && ./gradlew assembleDebug -Pabis=arm64-v8a
+
+`./gradlew connectedDebugAndroidTest` runs the app's tests on a device or emulator. They remove the downloads that the app has there. The release build is not signed: that needs a key of your own.
 
 ## Development
 

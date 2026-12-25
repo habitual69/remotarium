@@ -72,6 +72,8 @@ class AppTest {
         File(engine.downloadsPlace()).deleteRecursively()
         val box = engine.openConfig(conf("[box]\ntype = webdav\nurl = http://127.0.0.1:$port\nvendor = other\n").path, null)
         engine.accept(box, true)
+        // From an earlier run.
+        engine.remember("box:Films/$film", 0, 0)
     }
 
     private fun serve() {

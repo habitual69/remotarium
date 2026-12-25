@@ -11,6 +11,9 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin"
 ar="$bin/llvm-ar"; [ -z "$exe" ] || ar="$ar.exe"
 target=${CARGO_TARGET_DIR:-target}
 [ $# -gt 0 ] || set -- arm64-v8a armeabi-v7a x86_64 x86
+python=python3; [ -z "$exe" ] || python=python
+mkdir -p android/app/src/main/assets
+$python packaging/licences.py android/app/src/main/assets/licences.txt android
 for abi in "$@"; do
   case $abi in
     arm64-v8a) rust=aarch64-linux-android clang=aarch64-linux-android ;;

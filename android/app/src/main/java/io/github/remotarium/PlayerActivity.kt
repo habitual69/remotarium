@@ -1,5 +1,6 @@
 package io.github.remotarium
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.net.Uri
 import android.os.Bundle
@@ -266,6 +267,8 @@ class PlayerActivity : ComponentActivity() {
         if (::view.isInitialized) release()
     }
 
+    // Lint takes this method of Android's own Activity for an inner one of AndroidX.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val p = player
         val by = when (e.keyCode) {

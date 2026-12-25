@@ -1,0 +1,3 @@
+AndroidX, Jetpack Compose, Media3, Kotlin, kotlinx.coroutines, Coil, OkHttp, Okio and Guava are under the Apache License 2.0.
+JNA is under the Apache License 2.0 or the LGPL 2.1, as one chooses. It contains libffi, which is under the MIT license.
+rclone contains more software in the language Go. Its source names it: https://github.com/rclone/rclone/blob/v1.76.1/go.mod
