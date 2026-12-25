@@ -1,0 +1,186 @@
+# Decisions and postponed items
+
+Made while building, without asking. Each decision ends with what it costs if it was wrong.
+
+## M0 and M1: remotes, files, transfers
+
+Decided:
+
+- browser sign-in runs `rclone authorize TYPE --auth-no-open-browser` as a child process and feeds the token back via config_is_local=false — cancel is a kill, frees port 53682, never disturbs transfers — cost if wrong: sign-in flow rework
+- config/unlock returns 200 for a wrong password, so unlocking is verified with config/listremotes — cost if wrong: none
+- on macOS orphan prevention is kill-on-drop only for M1 (no Mac to test on) — cost if wrong: a stray rclone after a crash on macOS
+- UI starts async work through a handle and receives messages, instead of one Command enum — same non-blocking guarantee, less code — cost if wrong: small refactor
+- capitals-only folder rename goes through NAME.renaming with rollback, because rclone calls the names overlapping — cost if wrong: a leftover .renaming folder after a crash
+- minimum rclone is 1.72 (first with job/batch, per rclone's changelog) — cost if wrong: a clear message instead of odd failures
+- capture of Tab for switching panes applies only when nothing has focus — cost if wrong: small keymap change
+- a one-off "Sync this folder to the other pane" is included with mandatory preview, though sync screens are M3 — cost if wrong: remove one menu entry
+- a file that appears at the destination during a running copy is kept and skipped, but not reported — checking would mean listing everything again; a move does report it — cost if wrong: a copy can say it succeeded with one file skipped
+- overlapping jobs are recognised by path only, so two remotes that point at the same place (alias, crypt) are not — the check before each start still applies — cost if wrong: the original C2 in that rare setup
+- two running app windows would interrupt each other's jobs; M1 is not released on its own and M2 adds single instance — cost if wrong: none if M2 ships first
+- macOS needs the daemon's PID recorded and cleaned up at launch before any macOS release (M4) — cost if wrong: a transfer run twice after a crash
+
+Postponed:
+
+- M4 small SQLite reads and writes on the UI thread
+- M5 quitting anyway while rclone is creating a remote can leave it half made (it now asks first)
+- M6 Homebrew's rclone is not found when started from Finder
+- dropping onto a folder row; only the active tab of each pane is remembered
+
+## M2: mounts, playing, tasks, tray
+
+Decided:
+
+- no tray on Linux in M2 (needs GTK, and no Linux machine to test on), so closing quits there — cost if wrong: add later behind the same interface
+- Remotarium's own update check moves to M4, since no releases are published anywhere — cost if wrong: none now
+- rclone's API copies a file chosen by name even if a filter excludes it, and its command line refuses filters there — such files are filtered by listing first (preview::narrowed), and copied commands leave filters out for them — cost if wrong: an extra listing before such jobs
+- a move refuses size-only, ignore-size, compare-dest, copy-dest and modify-window, because rclone then deletes sources it did not copy — cost if wrong: those moves need the command line
+- a sync honours "keep" and "replace only older" (RcloneBrowser tasks used them) — the preview runs with the same choice, so approval still covers it — cost if wrong: none seen
+- for uploads RcloneBrowser stored whether the destination was a folder, not the source, so the importer looks at the disk — cost if wrong: a task for a missing single file is read as a folder and fails with rclone's message
+- extra options that can't be read stay in the task and stop it, instead of being dropped (one could be a dry run) — cost if wrong: the person edits them once
+- the same folder can't be mounted twice at once, since rclone can't tell their uploads apart — cost if wrong: a person who wants two presets for one folder must choose one
+- tests and probes had filled rclone's real cache folder; deleted vfs and vfsMeta there (both made today by these tests, nothing else in them), and tests now use their own — cost: none
+- "Quit when finished" waits for transfers and uploads and then looks again, instead of a waiting dialog; a banner cancels it — cost if wrong: none
+- on Windows notifications need one entry in the person's registry (Software\Classes\AppUserModelId\Remotarium), or they would claim to be from PowerShell — cost if wrong: an uninstaller must remove it (M4)
+- a portable copy keeps passwords only until it quits, has no start at login and writes nothing to the registry — cost if wrong: portable users type their password at each start
+- the daily rclone version check is on by default and can be turned off; it sends nothing but the request — cost if wrong: privacy-minded people must untick it
+- a copied command holds the options and places as the person typed them, because hiding a value would break the command; Remotarium adds no password of its own (config and proxy logins are never in it), only --config — cost if wrong: someone who typed a secret into the options pastes it along
+- files matching both "Skip" and "Only" are skipped (rclone alone would take them), written as --filter rules — cost if wrong: the copied command looks different from what was typed
+- a saved move starts without asking if nothing is replaced, since Run on a named task is deliberate (F6 still asks) — cost if wrong: one click moves files
+- names that start with a dot are hidden at first, with a count and a button that shows them; Windows' own hidden mark is not known to rclone — cost if wrong: one click
+- Enter or a double-click on a film or song plays it instead of showing details — cost if wrong: Details is in the menu
+- export cells that look like formulas get a leading apostrophe, so such a name differs from the real one — cost if wrong: use the text format for exact names
+- tray click, real notification, login entry and password store are left for a check with the user, as they change their Windows account — cost if wrong: a fault there is found by the user first
+- moves between places where only sizes can be compared copy files again even if they look the same (this was a declined item, now treated as C2) — cost if wrong: repeated uploads
+- options rclone reads only at its start (--timeout, --tpslimit, --http-proxy…) are refused per transfer instead of silently ignored; imported time limits are dropped with a note — cost if wrong: someone who needs them has no place for them until Settings offers global options
+- tray clicks, notification, login entry, credential store, real cloud and sign-in, Windows sign-out during an upload stay unchecked, need the user's account — cost if wrong: the user finds a fault first
+- copied commands with double quotes in PowerShell 5.1 stay as written for PowerShell 7 and cmd — cost if wrong: such a command fails in the old shell
+- Linux and macOS are compiled for but not run here — cost if wrong: faults appear in CI or with users
+
+Postponed:
+
+- Preview of many single files starts one rclone per file, so it is slow for hundreds
+- a second start while quitting is ignored rather than starting anew
+- "Unmount when finished" does not end after a file from the mounted folder was played, until the player is closed
+- imported tasks from unreachable network folders can stall the window briefly (is_file on the UI thread)
+- backend options in imported tasks get no note
+- the transfer form stays editable while a pressed Copy is still checking
+- the newer-rclone notice is gone for the day after a restart
+- saving a task that finished while it was edited overwrites its last run
+- RCLONE_CONFIG of the host wins over a portable copy's own config
+- with --name-transform conflicts are looked up by the old name
+- options that hold secrets go to the preview process as arguments
+
+## M3: sync, sharing, schedules
+
+Decided:
+
+- a two-way sync uses `rclone bisync` as a process, not the API — on 1.72 the API reports a first run that copied nothing as done — cost if wrong: none visible
+- Action::Sync carries both_ways instead of a new kind of action — cost if wrong: none visible
+- half-written files named *.<8 hex>.partial are never synced — cost if wrong: a file really named so is left out
+- filters from files, --max-age, --min-age, --delete-excluded, --backup-dir are refused for two-way syncs, since rclone would take the changed set for deletions — cost if wrong: such rules must be typed in
+- shares use no write cache, so a device learns whether its file arrived; some programs that write out of order need a mount instead — cost if wrong: those programs fail on a share
+- S3 access keys are letters and digits, at least 3; secret keys have no comma, because rclone can't take others — cost if wrong: none
+- scheduled copies and moves run without asking, also when they replace files, since that was agreed to with the schedule; only syncs have a delete limit — cost if wrong: an unattended copy replaces a changed file at the destination
+- a two-way sync needs a first run by hand before its schedule works, because only that run can overwrite without a copy — cost if wrong: one extra click
+- speed limits are not part of the agreement, so changing one does not ask again — cost if wrong: none
+- a run counts as missed after 5 minutes — cost if wrong: none
+- quitting asks whenever a folder is shared or a task has a schedule, since both stop without a word otherwise — cost if wrong: one more click for people with schedules
+- "show which files match" lists all files of the source at once, without paging — cost if wrong: slow for very large remotes; closing the dialog stops it
+- the schedule button sits in each task's menu, not as its own icon — cost if wrong: less visible
+- a portable copy forgets share passwords when it quits (as with all passwords), so such shares ask for a new one — cost if wrong: portable users type it again
+- a scheduled run never deletes more than half of a folder, even if the preview showed that many — the person then runs it once by hand; a source that is half there looks the same — costs one failed night after a big clean-up
+- what a remote stands for is judged by the config file's path and the remote's settings without passwords and tokens — signing in to another account under the same remote name is not noticed — costs a sync with the wrong account, still limited in deletes
+- a portable copy that moves to another drive letter asks for its schedules and two-way first runs again if they use remotes — the config path changed — costs a few clicks
+- two-way with a whole remote on either side needs its name typed — either side can lose files — costs one more step for a common use
+- failed schedules have a switch of their own, on even if other messages are off — nobody looks for a backup that stopped — costs one more setting
+- saving a share that is on cuts off whoever uses it for a second — the list must be true — costs a broken download
+- scheduled copies and moves replace files that differ without limit — the dialog says so before agreeing — costs replaced files if the source was damaged; a backup folder option helps
+- the quit question names schedules and shares each time — quitting ends them — costs one click
+- "which files match" lists the whole source — rclone has no paging — slow for huge clouds, and can be cancelled
+- in a portable copy passwords of shares last until it is closed — writing them next to the program would expose them — costs typing them again
+- schedules run only while the app is open — a Windows service was a non-goal — costs missed runs, which are made up for
+- two running copies of the app on different data folders may run the same task — the app allows one per data folder — costs a doubled run, which rclone copes with
+- share passwords and files travel unencrypted except with SFTP — the dialog says so — costs privacy in an untrusted network
+- Linux, macOS, DLNA on a TV and real clouds were not tried — no devices or accounts here — listed as not checked
+
+Postponed:
+
+- with catch-up off, today's run is dropped if yesterday's was missed and the app starts within seconds of today's time
+- deletes made between the check and the run of a two-way sync are only limited by rclone's 50 %
+- a network share started before the network is up shows 127.0.0.1 until it is restarted
+- starting the app removes the lock of a two-way command that somebody pasted into a terminal and that still runs
+
+## M4: tools, commands, packages
+
+Decided:
+
+- "Try without changes" is not offered for `backend` — the special commands of some storages ignore the flag that rclone advertises there — cost if wrong: one trial run less.
+- a command this app has not heard of counts as changing things and gets a form — it may delete — cost if wrong: one question too many.
+- left out with a reason shown: `completion`, `gitannex`, `serve docker` (terminals and other programs), `gendocs`, `test` (developers), `rc`, `rcd`, `gui` (the app does this itself) — as in the spec — cost if wrong: someone needs a terminal for these.
+- `dedupe` in the mode "list" and `backend help` count as reading, so they run without a question — cost if wrong: none known, both only print.
+- `rclone delete` on a whole remote or drive needs its name typed, checked in the engine — the spec asks for this for purge and sync, and `delete` is as final — cost if wrong: a little typing.
+- the palette lives in `src/palette.rs`, not under `dialogs/` — it is no question and closes by a click beside it — cost if wrong: none.
+- a form for a command that changes things starts empty; one that only reads starts with the folder on screen — so nobody deletes the open folder by accident — cost if wrong: one click on "From Files".
+- only the last run of each command is kept on screen — a list of runs was not asked for — cost if wrong: earlier output is gone unless copied or saved.
+- choosing a task in the palette runs it as its Run button does, with the same questions — cost if wrong: a copy task starts on Enter.
+- compare and disk usage work on one place at a time and stop when the app quits, without asking — they change nothing — cost if wrong: they have to be started again.
+- encrypting leaves the unprotected copy in `backups` and says so with its path, instead of deleting it — losing the password would otherwise lose every remote — cost if wrong: sign-ins stay readable until the person deletes that file.
+- options for everything are checked by rclone itself before they are saved, and rclone starts again — cost if wrong: they can't be changed while something runs.
+- the installer puts the program into `%LOCALAPPDATA%\Programs\Remotarium`, not where cargo-packager would (`%LOCALAPPDATA%\Remotarium`, the data folder) — cost if wrong: none.
+- packages are not signed, because there is no certificate — Windows and macOS warn when one opens them — cost if wrong: fewer people dare to install it.
+- success of protecting the settings is not checked again by reading the file, because the known cause is refused before — cost if wrong: the copy in `backups` must be put back by hand.
+- the installer was not run here, since it would install on the person's computer — cost if wrong: a fault in install, update or uninstall is found by the first user.
+- `config show`, `config dump` and `authorize` print sign-ins on one click, because that is what they are for — cost if wrong: somebody looking on sees them.
+- a task chosen in the palette runs, also a saved move, because its line says Run — cost if wrong: a move starts by a hasty Enter.
+- packages for macOS and Linux were not judged; nothing here can build them — cost if wrong: the first release build fails or the app does not start there.
+- commands that need a real cloud (copyurl, cleanup, settier, dedupe, archive, backend) were tried only against local folders — cost if wrong: a form misses something for one service.
+- a browser that `authorize` starts, settings read while drawing, options for everything that also change the tools, one-letter remote names, changing the password without the old one, and commands left in an old engine stay as they are, for the reasons in the review — cost if wrong: small oddities.
+
+Postponed:
+
+- uninstalling from the installer's own page leaves the entries for login and notifications.
+- installer and uninstaller end every running remotarium.exe, also a portable one, after asking; stored passwords stay after an uninstall.
+- the engine believes a trial run for commands that don't know trials; the interface never asks for one.
+- Further options takes only flags, no extra values without a name.
+- very long lines of output may slow the window.
+- a schedule that starts while the password dialog is open is cut off when rclone restarts.
+- a copied command leaves out `--`; the page of a new release is not checked to be on GitHub; options for everything are not checked again for another rclone; reading commands with --output-file replace a local file without a question.
+
+## M5: Android and TV app
+
+Decided:
+
+- the design and plan were not shown for approval first, because the goal says to finish all phases without asking — cost if wrong: parts of the TV app are redone.
+- rclone runs as its own program inside the app (official Android build, bundled as a native library), not librclone — checked: v1.76.1 runs on Android TV 14 in the emulator and lists over HTTPS — cost if wrong: only the transport changes.
+- rclone's Android builds come from its beta site, the only place that has them, and it publishes no checksums there; the sums in our repository are those of the first download over HTTPS — cost if wrong: a build that was bad on the first day would go unnoticed.
+- plain Compose with an own focus style instead of the TV component library, because phones need touch too — cost if wrong: looks slightly less like other TV apps.
+- application ID io.github.remotarium is a placeholder — cost if wrong: must be changed before the first publication, never after.
+- `subtitles(place)` became `playlist(place)`, which gives the whole folder with its subtitles in one call, and `close` became `stop`, because Kotlin's objects have a `close` already — cost if wrong: none.
+- the app's tests read the screen through Android's accessibility tree, not through Compose's test rule, because that rule resumes in the engine's thread and a nested JNA call from there aborts the process — cost if wrong: tests are a little slower.
+- a film whose picture can't be decoded gets a message with "Open with…"; missing sound only a short note — cost if wrong: one more tap.
+- rclone.conf is flushed to the disk before it replaces the old one, without a failing test — a power cut can't be tested here, and an empty file would lose every remote — cost if wrong: none but a moment
+- a video file whose picture the player doesn't report plays its sound with a note instead of being refused — audio-only .mp4 files are common — cost if wrong: a few old .avi files play sound over black, with a note that says so
+- places keep a space at their end also when typed — a listed folder has to be reachable — cost if wrong: an accidental space at the end of a typed folder means another folder, as in rclone itself
+- no media session, picture-in-picture or music with the screen off — beyond the first version — cost if wrong: an addition
+- IPv6-only networks, shared sign-in tokens, ARM and 16 KB pages, real players: stay as listed under "Not checked" — they need devices — cost if wrong: a fix after the first try on a real device
+- other places that change remotes (import, rename) and stream renewal not traced further — a restart of the app cures it — cost if wrong: a stream uses old settings until then
+
+Postponed:
+
+- choosing a huge file as rclone.conf copies all of it first
+- a chosen rclone.conf stays in the app's private cache if the screen is left while it opens
+- a network error on accept ends the receiving screen, with a message
+- union/combine remotes and key files that lead to the computer are sent without a warning
+- a film named "Film: Part 2" shows as "Part 2" in the player
+- an expired sign-in while playing says "The connection broke off"
+- a photo that fails to load has no "Try again"
+- coming back from Home scrolls a long folder to the last opened item, and every Back lists again
+- Back during "Deleting…" stops waiting without a refresh
+- one request per track before a film starts in a large folder
+- stream servers of visited folders stay until the app ends
+- a download that was cut off goes on only when one chooses it
+- no wake lock, so a phone may pause a download with the screen off
+- after five quick crashes of rclone the TV app needs a force stop
+- a failed first start leaves an engine behind when one tries again
+- a list of clouds that is loaded twice may flash a line about a cancelled job
+- the place in a film is written on the main thread every 5 seconds
