@@ -210,7 +210,12 @@ fn note(ui: &mut Ui, s: &State, job: &Job, tint: Color32, t: Tokens) {
                 n => format!("{n} items failed. "),
             };
             let why = advice(error).map_or_else(|| sentence(error), str::to_owned);
-            (format!("{what}{why}"), tint)
+            let soon = if job.again {
+                " It is tried again soon."
+            } else {
+                ""
+            };
+            (format!("{what}{why}{soon}"), tint)
         }
         _ => (format!("{} {moved} finished.", sentence(error)), tint),
     };

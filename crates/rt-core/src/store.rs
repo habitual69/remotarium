@@ -101,6 +101,13 @@ impl Store {
         self.db().execute("DELETE FROM jobs WHERE id = ?1", [id])?;
         Ok(())
     }
+    /// Keeps only the newest ones.
+    pub fn forget_old_jobs(&self, keep: u32) -> Result<(), StoreError> {
+        let sql =
+            "DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?1)";
+        self.db().execute(sql, [keep])?;
+        Ok(())
+    }
     /// Newest first. Entries that cannot be read are skipped, not deleted.
     pub fn recent_jobs(&self, limit: u32) -> Result<Vec<Job>, StoreError> {
         let db = self.db();

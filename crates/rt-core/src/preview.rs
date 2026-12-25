@@ -5,6 +5,7 @@ use crate::{
     jobs::{JobKind, JobSpec},
     location::Location,
     options::{Catalog, OptionError},
+    places,
     runner::Run,
     two_way,
 };
@@ -241,10 +242,15 @@ pub enum PreviewError {
 }
 
 /// The job without the chosen files that its own filters exclude. rclone applies filters
-/// only inside folders, and would transfer such a file anyway.
+/// only inside folders, and would transfer such a file anyway. Also notes what its remotes
+/// stand for, if that matters.
 pub async fn narrowed(client: &Client, spec: &JobSpec) -> Result<JobSpec, PreviewError> {
+    let mut spec = spec.clone();
+    if spec.scheduled || spec.kind == JobKind::TwoWay {
+        spec.places = places::of_job(client, &spec).await?;
+    }
     if spec.options.is_empty() {
-        return Ok(spec.clone());
+        return Ok(spec);
     }
     let fail = |e: OptionError| match e {
         OptionError::Rclone(e) => PreviewError::Rclone(e),
@@ -257,11 +263,10 @@ pub async fn narrowed(client: &Client, spec: &JobSpec) -> Result<JobSpec, Previe
         .map_err(fail)?;
     let loose = spec.items.iter().any(|i| !i.is_dir);
     if spec.is_whole() || !loose || !spec.options.has_filters() {
-        return Ok(spec.clone());
+        return Ok(spec);
     }
     let kept = list(client, &spec.from, false, &filter).await?;
     let kept: HashSet<_> = kept.into_iter().map(|(name, _)| name).collect();
-    let mut spec = spec.clone();
     spec.items.retain(|i| i.is_dir || kept.contains(&i.name));
     if spec.items.is_empty() {
         let text = "the filters of this transfer exclude every chosen file";
@@ -440,8 +445,13 @@ pub(crate) fn is_harmless(step: &str) -> bool {
     step.is_empty() || starts.iter().any(|s| step.starts_with(s))
 }
 
-/// Whether there is no file at all in this folder.
-pub(crate) async fn is_empty(client: &Client, at: &Location) -> Result<bool, RcError> {
-    let all = list(client, at, true, &Map::new()).await?;
-    Ok(all.iter().all(|(_, e)| e.is_dir))
+/// How many files are in this folder, and how many files and folders, under these filters.
+pub(crate) async fn count(
+    client: &Client,
+    at: &Location,
+    filter: &Map<String, Value>,
+) -> Result<(usize, usize), RcError> {
+    let all = list(client, at, true, filter).await?;
+    let files = all.iter().filter(|(_, e)| !e.is_dir).count();
+    Ok((files, all.len()))
 }

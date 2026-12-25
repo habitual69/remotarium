@@ -114,6 +114,7 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
         "config/dump" => json!({
             "gdrive": { "type": "drive" }, "backup": { "type": "s3" }, "vault": { "type": "crypt" }
         }),
+        "config/paths" => json!({ "config": "C:/rclone.conf" }),
         "config/listremotes" => json!({ "remotes": [] }),
         "core/disks" => json!({ "disks": ["D:/Backup", "C:/"] }),
         "config/providers" => serde_json::from_str(include_str!(

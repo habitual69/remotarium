@@ -5,15 +5,20 @@ use rt_core::{
     daemon::Daemon,
     jobs::*,
     location::Location,
+    options::Options,
+    places,
+    preview::{self, Preview},
+    safety::Approved,
     schedule::*,
     store::Store,
     tasks::{Task, TaskId},
 };
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
 struct Setup {
     env: Env,
-    _d: Daemon,
+    d: Daemon,
     store: Arc<Store>,
     jobs: JobManager,
     scheduler: Scheduler,
@@ -27,7 +32,7 @@ async fn setup() -> Setup {
     let scheduler = Scheduler::new(store.clone(), jobs.clone());
     Setup {
         env,
-        _d: d,
+        d,
         store,
         jobs,
         scheduler,
@@ -39,6 +44,15 @@ fn at(text: &str) -> ZonedDateTime {
 }
 const NOON: &str = "2026-12-25T12:00:00";
 
+fn agree(spec: &JobSpec, typed: &str) -> Option<Approved> {
+    let action = spec.sync_action(Preview::default());
+    action.approve(typed).ok().filter(|_| spec.kind.is_sync())
+}
+fn plan(when: &str, spec: &JobSpec, places: String, now: &ZonedDateTime) -> Schedule {
+    let approved = agree(spec, "");
+    Schedule::new(when, spec, places, approved.as_ref(), now).unwrap()
+}
+
 impl Setup {
     fn spec(&self, kind: JobKind) -> JobSpec {
         let root = Location::local(self.env.dir.path());
@@ -48,7 +62,7 @@ impl Setup {
     }
     /// A task that runs daily at 13:00, saved at noon.
     fn daily(&self, spec: JobSpec) -> TaskId {
-        let schedule = Schedule::new("0 13 * * *", &spec, 0, &at(NOON));
+        let schedule = plan("0 13 * * *", &spec, String::new(), &at(NOON));
         self.save(spec, schedule)
     }
     fn save(&self, spec: JobSpec, schedule: Schedule) -> TaskId {
@@ -260,7 +274,17 @@ fn the_shown_number_raises_the_limit() {
         vec![],
         Location::remote("b"),
     );
-    let new = |shown| Schedule::new("0 13 * * *", &spec, shown, &at(NOON)).max_delete;
+    let new = |shown| {
+        let deletes = vec![String::new(); shown];
+        let shown = Preview {
+            deletes,
+            ..Preview::default()
+        };
+        let approved = spec.sync_action(shown).approve("b").unwrap();
+        let places = String::new();
+        let s = Schedule::new("0 13 * * *", &spec, places, Some(&approved), &at(NOON));
+        s.unwrap().max_delete
+    };
     assert_eq!((new(3), new(80)), (50, 80));
 }
 
@@ -322,4 +346,301 @@ fn saving_a_task_keeps_its_newer_result() {
     store.save_task(&task).unwrap();
     let got = store.tasks().unwrap().remove(0);
     assert_eq!((got.name.as_str(), got.last_run), ("new", Some(run)));
+}
+
+/// The folder is still there, but nothing in it matches the filters any more.
+#[tokio::test]
+async fn a_source_without_matching_files_changes_nothing() {
+    let s = setup().await;
+    s.env.file("src/notes.txt", b"x");
+    s.env.file("dst/1.jpg", b"x");
+    let mut spec = s.spec(JobKind::Sync);
+    spec.options = Options::parse("--include *.jpg").unwrap();
+    s.daily(spec);
+    s.scheduler.look(&at("2026-12-25T13:00:05"));
+    s.settled().await;
+    let job = s.last();
+    assert_eq!(job.state, JobState::Failed);
+    let e = job.error.unwrap();
+    assert!(e.contains("has no files for this task"), "{e}");
+    assert!(s.env.exists("dst/1.jpg"));
+}
+
+/// Such as a folder that was only half restored.
+#[tokio::test]
+async fn half_a_source_changes_nothing() {
+    for (kept, state) in [(1, JobState::Failed), (2, JobState::Succeeded)] {
+        let s = setup().await;
+        for i in 0..4 {
+            s.env.file(&format!("dst/{i}.txt"), b"x");
+        }
+        for i in 0..kept {
+            s.env.file(&format!("src/{i}.txt"), b"x");
+        }
+        s.daily(s.spec(JobKind::Sync));
+        s.scheduler.look(&at("2026-12-25T13:00:05"));
+        s.settled().await;
+        let job = s.last();
+        assert_eq!(job.state, state, "{:?}", job.error);
+        assert_eq!(s.env.exists("dst/3.txt"), state == JobState::Failed);
+        if state == JobState::Failed {
+            assert!(job.error.unwrap().contains("more than half"));
+        }
+    }
+}
+
+impl Setup {
+    /// Makes a remote that leads to a folder here.
+    async fn alias(&self, name: &str, dir: &str) {
+        let to = self.env.dir.path().join(dir);
+        std::fs::create_dir_all(&to).unwrap();
+        let to = to.to_string_lossy().replace('\\', "/");
+        let body = json!({ "name": name, "type": "alias", "parameters": { "remote": to } });
+        self.d.client().raw("config/create", body).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_remote_that_leads_elsewhere_waits_for_agreement() {
+    let s = setup().await;
+    s.env.file("src/a.txt", b"a");
+    s.alias("box", "one").await;
+    let mut spec = s.spec(JobKind::Sync);
+    spec.to = Location::remote("box").join("in");
+    let places = places::of_job(&s.d.client(), &spec).await.unwrap();
+    let schedule = plan("0 13 * * *", &spec, places, &at(NOON));
+    s.save(spec, schedule);
+    s.scheduler.look(&at("2026-12-25T13:00:05"));
+    s.settled().await;
+    assert_eq!(
+        (s.last().state, s.last().error),
+        (JobState::Succeeded, None)
+    );
+    assert!(s.env.exists("one/in/a.txt"));
+
+    s.env.file("two/in/other.txt", b"x");
+    s.alias("box", "two").await;
+    s.scheduler.look(&at("2026-12-26T13:00:05"));
+    s.settled().await;
+    assert_eq!(s.last().state, JobState::Failed);
+    assert!(
+        s.last()
+            .error
+            .unwrap()
+            .contains("remote of this task was changed")
+    );
+    assert!(s.env.exists("two/in/other.txt") && !s.env.exists("two/in/a.txt"));
+}
+
+#[test]
+fn a_whole_remote_needs_its_name() {
+    let (a, b) = (Location::remote("a"), Location::remote("b"));
+    let spec = JobSpec::new(JobKind::Sync, a.join("x"), vec![], b);
+    let new = |typed| {
+        let approved = agree(&spec, typed);
+        Schedule::new(
+            "0 13 * * *",
+            &spec,
+            String::new(),
+            approved.as_ref(),
+            &at(NOON),
+        )
+        .is_ok()
+    };
+    assert!(!new("") && new("b"));
+    // Approval of another sync does not count.
+    let other = JobSpec::new(JobKind::Sync, a.join("y"), vec![], Location::remote("b"));
+    let approved = agree(&other, "b");
+    let r = Schedule::new(
+        "0 13 * * *",
+        &spec,
+        String::new(),
+        approved.as_ref(),
+        &at(NOON),
+    );
+    assert!(matches!(r, Err(SubmitError::NotApproved)));
+}
+
+fn minutes_later(n: i64) -> ZonedDateTime {
+    ZonedDateTime::now().checked_add(n.minutes()).unwrap()
+}
+fn once() -> (&'static str, ZonedDateTime) {
+    // The last time was long ago, and the next one is far away.
+    let month = ZonedDateTime::now().month();
+    let when = if month < 7 { "0 0 1 9 *" } else { "0 0 1 3 *" };
+    (when, ZonedDateTime::now().checked_sub(1.year()).unwrap())
+}
+
+/// A computer that wakes up has no network for a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_without_network_is_tried_again() {
+    let s = setup().await;
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let mut spec = s.spec(JobKind::Copy);
+    spec.from = Location {
+        fs: format!(":http,url=\"http://127.0.0.1:{port}\":"),
+        path: String::new(),
+    };
+    let (when, then) = once();
+    let schedule = plan(when, &spec, String::new(), &then);
+    s.save(spec, schedule);
+    s.scheduler.look(&minutes_later(0));
+    s.settled().await;
+    let first = s.last();
+    assert_eq!(first.state, JobState::Failed);
+    assert!(first.again, "{:?} {:?}", first.error, first.failures);
+    s.scheduler.look(&minutes_later(1));
+    assert_eq!((s.settled().await, s.last().id), (1, first.id));
+    // Still nothing, so it waits longer.
+    s.scheduler.look(&minutes_later(3));
+    assert_eq!((s.settled().await, s.last().tries), (1, 1));
+    s.scheduler.look(&minutes_later(3));
+    assert_eq!((s.settled().await, s.last().tries), (1, 1));
+
+    let server = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::thread::spawn(move || serve(&server));
+    s.scheduler.look(&minutes_later(6));
+    assert_eq!(s.settled().await, 1);
+    let job = s.last();
+    assert_eq!(
+        (job.state, job.error, job.again),
+        (JobState::Succeeded, None, false)
+    );
+    assert!(s.env.exists("dst/a.txt"));
+    s.scheduler.look(&minutes_later(30));
+    assert_eq!((s.settled().await, s.last().id), (1, job.id));
+}
+
+/// A folder with one file.
+fn serve(server: &std::net::TcpListener) {
+    use std::io::{Read, Write};
+    for c in server.incoming().flatten() {
+        let mut c = c;
+        let mut buf = [0; 4096];
+        let n = c.read(&mut buf).unwrap_or(0);
+        let ask = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let (kind, body) = match ask.split(' ').nth(1) {
+            Some("/a.txt") => ("text/plain", "hello"),
+            _ => ("text/html", "<a href=\"a.txt\">a.txt</a>"),
+        };
+        let sent = if ask.starts_with("HEAD") { "" } else { body };
+        let len = body.len();
+        let _ = write!(
+            c,
+            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{sent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_was_cut_off_is_noted_and_made_up_for() {
+    for catch_up in [true, false] {
+        let s = setup().await;
+        s.env.file("src/a.txt", b"a");
+        let spec = s.spec(JobKind::Copy);
+        let (when, _) = once();
+        let mut schedule = plan(when, &spec, String::new(), &minutes_later(0));
+        schedule.catch_up = catch_up;
+        let id = s.save(spec, schedule);
+        // The computer lost power while it waited.
+        s.jobs.set_paused(true);
+        s.scheduler.look(&minutes_later(60 * 24 * 366));
+        assert_eq!(s.jobs.jobs().len(), usize::from(catch_up));
+        let mut job = s.jobs.jobs().first().cloned().unwrap_or_else(|| {
+            let id = s.store.new_job_id().unwrap();
+            let text = json!({ "id": id, "spec": s.spec(JobKind::Copy), "state": "Queued",
+                "stats": {}, "failures": [], "error": null, "finished_at": null });
+            serde_json::from_value(text).unwrap()
+        });
+        job.state = JobState::Running;
+        (job.spec.task, job.spec.scheduled) = (Some(id), true);
+        s.store.save_job(&job).unwrap();
+
+        let jobs = JobManager::new(
+            s.d.client(),
+            s.env.rclone.clone(),
+            s.d.state(),
+            s.store.clone(),
+        );
+        let jobs = jobs.unwrap();
+        assert_eq!(jobs.cut_off(), [job.id]);
+        let run = s.store.tasks().unwrap()[0].last_run.clone().unwrap();
+        assert_eq!(run.state, JobState::Interrupted);
+        s.edit(|t| {
+            let schedule = t.schedule.as_mut().unwrap();
+            schedule.when = "0 0 31 12 *".into();
+        });
+        assert_eq!(jobs.jobs()[0].again, catch_up);
+        let s = Setup {
+            scheduler: Scheduler::new(s.store.clone(), jobs.clone()),
+            jobs,
+            ..s
+        };
+        s.scheduler.look(&minutes_later(3));
+        assert_eq!(s.settled().await, 1);
+        assert_eq!(s.last().state == JobState::Succeeded, catch_up);
+    }
+}
+
+/// With one or two files, all of them change often.
+#[tokio::test]
+async fn small_two_way_folders_can_change_as_a_whole() {
+    let s = setup().await;
+    s.env.file("src/a.txt", b"first");
+    s.env.file("src/b.txt", b"first");
+    s.env.file("src/c.txt", b"first");
+    std::fs::create_dir(s.env.dir.path().join("dst")).unwrap();
+    let spec = s.spec(JobKind::TwoWay);
+    let shown = preview::dry_run(&s.env.rclone, &s.d.client(), &spec)
+        .await
+        .unwrap();
+    let approved = spec.sync_action(shown).approve("").unwrap();
+    s.jobs
+        .submit(spec.clone(), Consent::Sync(approved))
+        .unwrap();
+    s.settled().await;
+    assert_eq!(s.last().error, None);
+    s.daily(spec);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for f in ["a", "b", "c"] {
+        s.env.file(&format!("src/{f}.txt"), b"second");
+    }
+    s.scheduler.look(&at("2026-12-25T13:00:05"));
+    s.settled().await;
+    assert_eq!(
+        (s.last().state, s.last().error),
+        (JobState::Succeeded, None)
+    );
+    let there = std::fs::read(s.env.dir.path().join("dst/a.txt")).unwrap();
+    assert_eq!(there, b"second");
+
+    for f in ["a", "b"] {
+        std::fs::remove_file(s.env.dir.path().join(format!("src/{f}.txt"))).unwrap();
+    }
+    s.scheduler.look(&at("2026-12-26T13:00:05"));
+    s.settled().await;
+    let e = s.last().error.unwrap();
+    assert!(e.contains("more than half"), "{e}");
+    assert!(s.env.exists("dst/a.txt"));
+}
+
+#[tokio::test]
+async fn the_history_stays_short() {
+    let s = setup().await;
+    // Agreed to for other files, so each run is only noted.
+    let spec = s.spec(JobKind::Copy);
+    s.daily(spec);
+    let other = Location::local(&s.env.dir.path().join("other"));
+    s.edit(|t| t.spec.to = other);
+    s.edit(|t| t.schedule.as_mut().unwrap().when = "0 * * * *".into());
+    let mut now = at("2026-12-25T13:00:05");
+    for _ in 0..205 {
+        s.scheduler.look(&now);
+        now = now.checked_add(1.hours()).unwrap();
+    }
+    assert_eq!(s.jobs.jobs().len(), 200);
+    assert_eq!(s.store.recent_jobs(1000).unwrap().len(), 200);
 }

@@ -7,7 +7,7 @@ use crate::{
     options::{Catalog, OptionError, Options, Request},
     preview::{self, Conflict},
     safety::{Action, Approved, Item},
-    schedule::Standing,
+    schedule::{self, Standing},
     store::{Store, StoreError},
     tasks::{LastRun, TaskId},
     two_way::{self, Prefer},
@@ -82,6 +82,9 @@ pub struct JobSpec {
     /// Only for a two-way sync.
     #[serde(default)]
     pub prefer: Prefer,
+    /// What its remotes stand for. Found out anew each time, by [`preview::narrowed`].
+    #[serde(skip)]
+    pub places: String,
 }
 
 /// With these, rclone treats some different files as the same. A move then deletes the
@@ -112,6 +115,7 @@ impl JobSpec {
             task: None,
             scheduled: false,
             prefer: Prefer::default(),
+            places: String::new(),
         }
     }
 
@@ -124,6 +128,22 @@ impl JobSpec {
             both_ways: (self.kind == JobKind::TwoWay).then_some(self.prefer),
             preview: Box::new(preview),
         }
+    }
+
+    /// Whether a person agreed to exactly this sync.
+    pub(crate) fn is_approved(&self, approved: &Approved) -> bool {
+        let Action::Sync {
+            from,
+            to,
+            options,
+            both_ways,
+            ..
+        } = approved.action()
+        else {
+            return false;
+        };
+        let both = (self.kind == JobKind::TwoWay).then_some(self.prefer);
+        *from == self.from && *to == self.to && *options == self.options && *both_ways == both
     }
 
     /// Everything in `from` rather than chosen items.
@@ -217,6 +237,12 @@ pub struct Job {
     pub left: Vec<String>,
     /// Seconds since 1970.
     pub finished_at: Option<u64>,
+    /// How often a scheduled run was already tried again.
+    #[serde(default)]
+    pub tries: u8,
+    /// Ended early for a reason that may pass, and is soon tried again.
+    #[serde(default)]
+    pub again: bool,
 }
 
 impl Job {
@@ -230,6 +256,8 @@ impl Job {
             error: None,
             left: vec![],
             finished_at: None,
+            tries: 0,
+            again: false,
         }
     }
 }
@@ -276,6 +304,8 @@ struct Inner {
     store: Arc<Store>,
     state: Mutex<State>,
     changed: watch::Sender<u64>,
+    /// Scheduled runs that ended because the app did.
+    cut_off: Vec<JobId>,
 }
 
 #[derive(Clone)]
@@ -290,11 +320,19 @@ impl JobManager {
         store: Arc<Store>,
     ) -> Result<Self, StoreError> {
         two_way::unlock_all(&rclone);
+        store.forget_old_jobs(HISTORY)?;
         let mut jobs = store.recent_jobs(HISTORY)?;
+        let mut cut_off = vec![];
         for job in jobs.iter_mut().filter(|j| !j.state.is_finished()) {
             job.state = JobState::Interrupted;
             job.error = Some("Remotarium closed before this finished.".into());
+            job.finished_at = Some(now());
+            job.again = is_worth_another_try(&store, job);
             store.save_job(job)?;
+            note_run(&store, job);
+            if job.spec.scheduled {
+                cut_off.push(job.id);
+            }
         }
         let inner = Inner {
             runtime: tokio::runtime::Handle::current(),
@@ -310,6 +348,7 @@ impl JobManager {
                 paused: false,
             }),
             changed: watch::Sender::new(0),
+            cut_off,
         };
         let this = Self(Arc::new(inner));
         tokio::spawn(keep_limit(Arc::downgrade(&this.0)));
@@ -324,6 +363,10 @@ impl JobManager {
     }
     pub fn job(&self, id: JobId) -> Option<Job> {
         self.state().jobs.iter().find(|j| j.id == id).cloned()
+    }
+    /// Scheduled runs that did not finish before the app closed. Nobody was told yet.
+    pub fn cut_off(&self) -> &[JobId] {
+        &self.0.cut_off
     }
     /// Changes whenever any job does.
     pub fn changes(&self) -> watch::Receiver<u64> {
@@ -359,21 +402,27 @@ impl JobManager {
         self.add(Some(old), spec, consent)
     }
 
-    fn add(
+    pub(crate) fn add(
         &self,
         old: Option<JobId>,
-        spec: JobSpec,
+        mut spec: JobSpec,
         consent: Consent,
     ) -> Result<JobId, SubmitError> {
+        // A person who starts it again is watching.
+        spec.scheduled = matches!(consent, Consent::Standing(_));
         check(&spec, &consent)?;
         let mut s = self.state();
+        let mut tries = 0;
         if let Some(old) = old {
-            let is_old = |j: &Job| j.id == old && j.state.is_finished();
-            if !s.jobs.iter().any(is_old) {
-                return Err(SubmitError::NotRetryable);
+            let is_old = |j: &&Job| j.id == old && j.state.is_finished();
+            let old = s.jobs.iter().find(is_old);
+            let old = old.ok_or(SubmitError::NotRetryable)?;
+            if spec.scheduled {
+                tries = old.tries + 1;
             }
         }
-        let job = Job::new(self.0.store.new_job_id()?, spec);
+        let mut job = Job::new(self.0.store.new_job_id()?, spec);
+        job.tries = tries;
         let id = job.id;
         self.0.store.save_job(&job)?;
         if let Some(old) = old {
@@ -382,6 +431,7 @@ impl JobManager {
         }
         s.jobs.insert(0, job);
         s.consents.insert(id, consent);
+        self.forget_old(&mut s);
         drop(s);
         self.pump();
         Ok(id)
@@ -396,8 +446,20 @@ impl JobManager {
         job.state = JobState::Failed;
         job.error = Some(why.to_owned());
         job.finished_at = Some(now());
-        self.state().jobs.insert(0, job.clone());
+        let mut s = self.state();
+        s.jobs.insert(0, job.clone());
+        self.forget_old(&mut s);
+        drop(s);
         self.saved(&job);
+    }
+
+    /// A schedule adds a job every few minutes, for months.
+    fn forget_old(&self, s: &mut State) {
+        let ended = s.jobs.iter().filter(|j| j.state.is_finished());
+        let old: Vec<_> = ended.skip(HISTORY as usize).map(|j| j.id).collect();
+        // What can't be deleted now goes at the next start.
+        s.jobs
+            .retain(|j| !old.contains(&j.id) || self.0.store.delete_job(j.id).is_err());
     }
 
     /// The unfinished part of a job. The destination may have changed since, so check it
@@ -479,10 +541,7 @@ impl JobManager {
     fn saved(&self, job: &Job) {
         // The job itself is unaffected if history cannot be written.
         let _ = self.0.store.save_job(job);
-        if let (Some(task), Some(at)) = (job.spec.task, job.finished_at) {
-            let (state, error) = (job.state, job.error.clone());
-            let _ = self.0.store.task_ran(task, &LastRun { at, state, error });
-        }
+        note_run(&self.0.store, job);
         self.touch();
     }
 
@@ -525,6 +584,7 @@ impl JobManager {
                     j.left = end.left;
                     j.stats.transferring.clear();
                     j.finished_at = Some(now());
+                    j.again = is_worth_another_try(&this.0.store, j);
                 });
                 this.pump();
             });
@@ -648,35 +708,30 @@ impl JobManager {
         match consent {
             // Copies again rather than trust that two files are the same.
             Consent::Unchecked => guard.copy_all = spec.kind == JobKind::Move,
+            Consent::Standing(s) if s.places != spec.places => {
+                return Err(failed(
+                    "A remote of this task was changed after its schedule was made, or another \
+                     rclone configuration is in use. Open the schedule and save it again."
+                        .into(),
+                ));
+            }
             Consent::Standing(_) if !spec.kind.is_sync() => {
                 guard.copy_all = spec.kind == JobKind::Move;
             }
             Consent::Standing(standing) => {
                 let now = preview::dry_run(rclone, client, &spec).await;
                 let now = now.map_err(check)?;
-                let deletes = now.deletes.len() + now.back_deletes.len();
-                let limit = standing.max_delete;
-                let why = if now.first {
-                    "A two-way sync needs a first run that you start yourself.".into()
-                } else if deletes > limit || now.drastic {
-                    format!(
-                        "It would delete {deletes} files, and its schedule allows {limit}. \
-                         Nothing was changed."
-                    )
-                } else if deletes > 0
-                    && preview::is_empty(client, &spec.from).await.map_err(lost)?
-                {
-                    format!(
-                        "{} has no files, so nothing was deleted at the destination.",
-                        spec.from.display()
-                    )
-                } else {
-                    String::new()
+                let filter = match spec.options.get("delete-excluded") {
+                    // Then it also deletes what the filters leave out.
+                    Some(_) => Map::new(),
+                    None => guard.request.1.clone(),
                 };
-                if !why.is_empty() {
-                    return Err(failed(why));
+                let why = too_much(client, &spec, &filter, &now, standing.max_delete);
+                if let Some(why) = why.await.map_err(lost)? {
+                    return Err(failed(format!("{why} Nothing was changed.")));
                 }
                 guard.max_delete = Some(now.deletes.len());
+                guard.drastic = now.drastic;
             }
             Consent::Replace(_) if spec.existing != Existing::Overwrite => {}
             Consent::Replace(shown) => {
@@ -836,28 +891,95 @@ async fn keep_limit(inner: std::sync::Weak<Inner>) {
     }
 }
 
+/// Why a sync should not run while nobody watches, if there is a reason.
+async fn too_much(
+    client: &Client,
+    spec: &JobSpec,
+    filter: &Map<String, Value>,
+    now: &preview::Preview,
+    limit: usize,
+) -> Result<Option<String>, RcError> {
+    if now.first {
+        let why = "A two-way sync needs a first run that you start yourself.";
+        return Ok(Some(why.into()));
+    }
+    let deletes = now.deletes.len() + now.back_deletes.len();
+    if deletes > limit {
+        return Ok(Some(format!(
+            "It would delete {deletes} files, and its schedule allows {limit}."
+        )));
+    }
+    if deletes == 0 {
+        // Usual in a small folder. In a large one something is wrong, such as a virus.
+        let changed = now.copies.len() + now.back.len();
+        let why = "Every file on one side changed, which is unusual. Run the task yourself if \
+                   that is right.";
+        return Ok((now.drastic && changed > limit).then(|| why.into()));
+    }
+    if spec.kind == JobKind::Sync && preview::count(client, &spec.from, filter).await?.0 == 0 {
+        let from = spec.from.display();
+        return Ok(Some(format!("{from} has no files for this task.")));
+    }
+    let mut most = now.drastic;
+    for (at, gone) in [(&spec.to, &now.deletes), (&spec.from, &now.back_deletes)] {
+        // A source that is only half there looks like this.
+        most |= !gone.is_empty() && gone.len() * 2 > preview::count(client, at, filter).await?.1;
+    }
+    let why = "It would delete more than half of the files in a folder. Run the task yourself \
+               if that is right.";
+    Ok(most.then(|| why.into()))
+}
+
+/// Whether a scheduled run ended for a reason that may be gone in a few minutes.
+fn is_worth_another_try(store: &Store, job: &Job) -> bool {
+    if !job.spec.scheduled || !schedule::may_try(job.tries) {
+        return false;
+    }
+    match job.state {
+        JobState::Failed => {
+            let failed = job.failures.iter().map(|f| &f.error);
+            job.error.iter().chain(failed).any(|e| is_offline(e))
+        }
+        JobState::Interrupted => {
+            let tasks = store.tasks().unwrap_or_default();
+            let mine = tasks.into_iter().find(|t| job.spec.task == Some(t.id));
+            let schedule = mine.and_then(|t| t.schedule);
+            schedule.is_some_and(|s| s.catch_up)
+        }
+        _ => false,
+    }
+}
+
+/// Whether rclone could not reach a server. A computer that wakes up has no network yet.
+fn is_offline(error: &str) -> bool {
+    let signs = [
+        "dial tcp",
+        "no such host",
+        "network is unreachable",
+        "i/o timeout",
+        "TLS handshake timeout",
+        "connection reset",
+        "forcibly closed",
+        "Client.Timeout",
+    ];
+    signs.iter().any(|s| error.contains(s))
+}
+
+/// Shows how a job ended at its task.
+fn note_run(store: &Store, job: &Job) {
+    if let (Some(task), Some(at)) = (job.spec.task, job.finished_at) {
+        let (state, error) = (job.state, job.error.clone());
+        let _ = store.task_ran(task, &LastRun { at, state, error });
+    }
+}
+
 fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
     spec.check()?;
     if !spec.kind.is_sync() {
         return Ok(());
     }
     let approved = match consent {
-        Consent::Sync(a) => match a.action() {
-            Action::Sync {
-                from,
-                to,
-                options,
-                both_ways,
-                ..
-            } => {
-                let both = (spec.kind == JobKind::TwoWay).then_some(spec.prefer);
-                *from == spec.from
-                    && *to == spec.to
-                    && *options == spec.options
-                    && *both_ways == both
-            }
-            Action::Delete { .. } => false,
-        },
+        Consent::Sync(a) => spec.is_approved(a),
         Consent::Standing(s) => s.covers(spec),
         _ => spec.dry_run,
     };

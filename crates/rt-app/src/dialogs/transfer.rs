@@ -285,7 +285,7 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
         let ok = risk(ui, &action, &mut d.typed, false);
         let mut ready = false;
         if both {
-            prefer(ui, &mut d.spec);
+            prefer(ui, &mut d.spec, first);
         }
         match &d.preview {
             None => waiting(ui, "Checking what would change…"),
@@ -382,7 +382,7 @@ fn extras(ui: &mut Ui, valid: bool, preview: bool) -> Option<Done> {
 }
 
 /// Which version keeps its name if both sides changed.
-fn prefer(ui: &mut Ui, spec: &mut JobSpec) {
+fn prefer(ui: &mut Ui, spec: &mut JobSpec, first: bool) {
     ui.add_space(4.0);
     ui.label("If a file changed on both sides, this version wins:");
     for (choice, text) in [
@@ -393,7 +393,11 @@ fn prefer(ui: &mut Ui, spec: &mut JobSpec) {
         ui.radio_value(&mut spec.prefer, choice, text);
     }
     let t = Tokens::of(ui);
-    let text = "The other version is kept next to it, with “conflict” in its name.";
+    let text = if first {
+        "This time the other version is replaced. In later runs it is kept next to it."
+    } else {
+        "The other version is kept next to it, with “conflict” in its name."
+    };
     ui.label(RichText::new(text).color(t.muted));
     ui.add_space(6.0);
 }
@@ -611,7 +615,7 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
     };
     ui.label(RichText::new(what).color(t.muted));
     if spec.kind == JobKind::TwoWay {
-        prefer(ui, spec);
+        prefer(ui, spec, false);
     }
     if !spec.kind.is_sync() {
         ui.add_space(4.0);

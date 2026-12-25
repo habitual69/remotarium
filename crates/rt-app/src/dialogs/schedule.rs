@@ -1,5 +1,5 @@
 //! When a task runs by itself.
-use super::{Done, buttons, choose, problem, title, transfer, waiting};
+use super::{Done, buttons, choose, problem, risk, row, title, transfer, waiting};
 use crate::{
     format,
     screens::shell::primary_button,
@@ -52,6 +52,10 @@ pub struct Plan {
     limit: Option<String>,
     /// What the task would do now. Only syncs have one.
     pub preview: Option<Result<Preview, String>>,
+    /// What its remotes stand for now.
+    pub places: Option<Result<String, String>>,
+    /// The name of a whole remote that would be changed.
+    pub typed: String,
     pub job: Option<AbortHandle>,
     pub error: Option<String>,
 }
@@ -73,6 +77,8 @@ impl Plan {
             limit: old.map(|s| s.max_delete.to_string()),
             task,
             preview: None,
+            places: None,
+            typed: String::new(),
             job,
             error: None,
         };
@@ -132,6 +138,22 @@ impl Plan {
         })
     }
 
+    /// Whether nothing is missing to agree. Without the preview, which may be long.
+    fn is_ready(&self, now: &ZonedDateTime) -> bool {
+        let known = match &self.preview {
+            Some(Ok(p)) => !p.first,
+            _ => !self.is_sync(),
+        };
+        let typed = || {
+            let action = self.task.spec.sync_action(Preview::default());
+            !self.is_sync() || action.approve(&self.typed).is_ok()
+        };
+        let agrees = known && matches!(self.places, Some(Ok(_))) && typed();
+        // Nothing runs while it is off, so there is nothing to agree to.
+        let ok = agrees || (!self.on && self.task.schedule.is_some());
+        ok && self.when().is_ok_and(|w| next(&w.cron(), now).is_some())
+    }
+
     pub fn finish(&self, now: &ZonedDateTime) -> Result<Schedule, String> {
         let when = self.when()?.cron();
         if next(&when, now).is_none() {
@@ -139,16 +161,18 @@ impl Plan {
                 "There is no such time. A cron pattern has five parts, such as 0 20 * * *.".into(),
             );
         }
-        let old = self.task.schedule.clone();
-        let agreed = match &self.preview {
-            _ if !self.is_sync() => Some(0),
-            Some(Ok(p)) if !p.first => Some(p.deletes.len() + p.back_deletes.len()),
-            _ => None,
-        };
-        let mut new = match (agreed, old) {
-            (Some(shown), _) => Schedule::new(&when, &self.task.spec, shown, now),
-            // Nothing runs, so there is nothing to agree to.
-            (None, Some(old)) if !self.on => old,
+        let spec = &self.task.spec;
+        let mut new = match (&self.places, &self.preview, self.task.schedule.clone()) {
+            (Some(Ok(places)), Some(Ok(p)), _) if self.is_sync() && !p.first => {
+                let action = spec.sync_action(p.clone());
+                let approved = action.approve(&self.typed).map_err(|e| e.to_string())?;
+                Schedule::new(&when, spec, places.clone(), Some(&approved), now)
+                    .map_err(|e| e.to_string())?
+            }
+            (Some(Ok(places)), _, _) if !self.is_sync() => {
+                Schedule::new(&when, spec, places.clone(), None, now).map_err(|e| e.to_string())?
+            }
+            (_, _, Some(old)) if !self.on => old,
             _ => return Err("Wait until you can see what this task would do.".into()),
         };
         if let Some(limit) = self.limit.as_ref().filter(|_| self.is_sync()) {
@@ -163,14 +187,14 @@ impl Plan {
 pub(super) fn show(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) -> Done {
     title(ui, &format!("Schedule {}", d.task.name));
     transfer::scrolled(ui, 60.0, |ui| fields(ui, d, now));
-    let plan = d.finish(now);
+    let ready = d.is_ready(now);
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
     let old = d.task.schedule.is_some();
     let mut remove = false;
     let done = buttons(ui, |ui| {
-        let save = ui.add_enabled_ui(plan.is_ok(), |ui| primary_button(ui, "Save"));
+        let save = ui.add_enabled_ui(ready, |ui| primary_button(ui, "Save"));
         remove = old && ui.button("Remove schedule").clicked();
         save.inner.clicked()
     });
@@ -279,7 +303,17 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
 /// What the person agrees to by saving.
 fn agreement(ui: &mut Ui, d: &mut Plan) {
     let spec = &d.task.spec;
+    if let Some(Err(e)) = &d.places {
+        problem(
+            ui,
+            "This could not be checked, so it can't be scheduled.",
+            e,
+        );
+        return;
+    }
     if !spec.kind.is_sync() {
+        row(ui, "From", &spec.from.display());
+        row(ui, "To", &spec.to.display());
         let text = match (spec.kind, spec.existing) {
             (JobKind::Move, Existing::Overwrite) => {
                 "It moves files without asking, and replaces files at the destination that differ."
@@ -310,6 +344,11 @@ fn agreement(ui: &mut Ui, d: &mut Plan) {
         Some(Ok(p)) => {
             ui.label(RichText::new("If it ran now, it would do this").font(semibold(14.0)));
             transfer::changes(ui, p, spec);
+            ui.add_space(6.0);
+            let none = Preview::default();
+            risk(ui, &spec.sync_action(none), &mut d.typed, false);
+            let text = "Each run also replaces files that differ, however many there are.";
+            ui.label(text);
             let shown = p.deletes.len() + p.back_deletes.len();
             let limit = d.limit.get_or_insert_with(|| shown.max(50).to_string());
             ui.add_space(6.0);

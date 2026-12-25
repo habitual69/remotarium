@@ -165,7 +165,7 @@ fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
     }
     ui.checkbox(&mut d.spec.at_start, "Share when Remotarium starts");
     if d.on {
-        let text = "It is shared now. Changes apply the next time you start it.";
+        let text = "It is shared now. Saving changes ends it for a moment, and whoever uses it is cut off.";
         ui.label(RichText::new(text).color(t.muted));
     }
 }

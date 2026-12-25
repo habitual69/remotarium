@@ -24,6 +24,7 @@ impl State {
             user: String::new(),
             read_only: true,
             at_start: false,
+            places: None,
         };
         self.show(Dialog::Share(Box::new(Form::new(spec, false))));
     }

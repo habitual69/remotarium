@@ -66,6 +66,22 @@ impl Pair {
         let shown = self.look().await.unwrap();
         self.end(self.submit(shown)).await
     }
+    /// Makes the remote `box` lead to this folder.
+    async fn lead(&self, to: &str) {
+        let to = self.env.dir.path().join(to);
+        let to = to.to_string_lossy().replace('\\', "/");
+        let body = serde_json::json!({ "name": "box", "type": "alias",
+            "parameters": { "remote": to } });
+        self.d.client().raw("config/create", body).await.unwrap();
+    }
+    async fn ok_typed(&self, name: &str) {
+        let shown = self.look().await.unwrap();
+        let consent = Consent::Sync(self.spec.sync_action(shown).approve(name).unwrap());
+        let job = self
+            .end(self.m.submit(self.spec.clone(), consent).unwrap())
+            .await;
+        assert_eq!((job.state, job.error), (JobState::Succeeded, None));
+    }
     async fn ok(&self) {
         let job = self.run().await;
         assert_eq!((job.state, job.error), (JobState::Succeeded, None));
@@ -279,4 +295,57 @@ async fn rules_from_files_are_refused() {
     p.spec.options = Options::default();
     let r = p.m.submit(p.spec.clone(), Consent::NOTHING_REPLACED);
     assert!(matches!(r, Err(SubmitError::NotApproved)));
+}
+
+#[tokio::test]
+async fn filters_that_would_turn_into_deletes_are_refused() {
+    let mut p = Pair::new().await;
+    for flag in [
+        "--exclude-if-present .no",
+        "--metadata-exclude a=b",
+        "--metadata-include a=b",
+        "--metadata-filter=-a=b",
+        "--max-age 1d",
+    ] {
+        p.spec.options = Options::parse(flag).unwrap();
+        assert!(p.spec.check().is_err(), "{flag}");
+    }
+}
+
+/// Otherwise nobody could ever sync these folders again.
+#[tokio::test]
+async fn damaged_memory_leads_to_a_new_first_run() {
+    let p = Pair::new().await;
+    p.write("a/1", "x");
+    p.ok().await;
+    assert!(!p.look().await.unwrap().first);
+    for dir in std::fs::read_dir(&p.env.rclone.memory).unwrap().flatten() {
+        for f in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            std::fs::rename(f.path(), dir.path().join(format!("x{name}"))).unwrap();
+        }
+    }
+    assert!(p.look().await.unwrap().first);
+    p.ok().await;
+    assert!(!p.look().await.unwrap().first);
+}
+
+/// Files that only the old place had would look deleted.
+#[tokio::test]
+async fn a_remote_that_leads_elsewhere_needs_a_new_first_run() {
+    let mut p = Pair::new().await;
+    p.lead("b").await;
+    std::fs::create_dir(p.env.dir.path().join("c")).unwrap();
+    p.write("a/1", "x");
+    p.write("a/2", "x");
+    p.write("c/2", "x");
+    p.spec.to = Location::remote("box");
+    p.ok_typed("box").await;
+    assert!(!p.look().await.unwrap().first);
+    p.lead("c").await;
+    let shown = p.look().await.unwrap();
+    assert!(shown.first && shown.back_deletes.is_empty());
+    // For an alias rclone notices it too. What it knew of the old place stays for later.
+    let known = std::fs::read_dir(&p.env.rclone.memory).unwrap().count();
+    assert_eq!(known, 2);
 }
