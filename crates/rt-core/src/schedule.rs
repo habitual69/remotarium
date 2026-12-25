@@ -1,0 +1,300 @@
+//! Starts saved tasks at chosen times, within what a person agreed to.
+use crate::{
+    jobs::{Consent, JobManager, JobSpec},
+    store::Store,
+    tasks::Task,
+};
+use croner::parser::{CronParser, Seconds, Year};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{fmt, sync::Arc, time::Duration};
+
+/// How often to look at the clock.
+const LOOK: Duration = Duration::from_secs(20);
+/// Later than this, a run counts as missed. The computer slept or the app was closed.
+const LATE: i64 = 5 * 60;
+const USUAL_LIMIT: u32 = 50;
+
+/// When a task runs by itself, and what it may do then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// Five fields as in cron, in this computer's time.
+    pub when: String,
+    pub on: bool,
+    /// Run once as soon as possible if the time passed while the computer was off.
+    pub catch_up: bool,
+    /// A sync that would delete more than this does nothing at all.
+    pub max_delete: u32,
+    /// What the job looked like when a person agreed to it.
+    agreed: String,
+    /// Everything up to this time is dealt with. Seconds since 1970.
+    pub(crate) seen: i64,
+}
+
+impl Schedule {
+    /// Call only after the person saw what this job does. `shown` is how many files the
+    /// preview would delete.
+    pub fn new(when: &str, spec: &JobSpec, shown: usize, now: &ZonedDateTime) -> Self {
+        Self {
+            when: when.trim().to_owned(),
+            on: true,
+            catch_up: true,
+            max_delete: USUAL_LIMIT.max(shown.try_into().unwrap_or(u32::MAX)),
+            agreed: fingerprint(spec),
+            seen: now.timestamp().as_second(),
+        }
+    }
+
+    /// Whether a person agreed to this very job. Editing it takes that back.
+    pub fn covers(&self, spec: &JobSpec) -> bool {
+        self.agreed == fingerprint(spec)
+    }
+
+    pub fn next(&self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+        self.on.then(|| next(&self.when, now)).flatten()
+    }
+
+    /// Whether a run is due, after which this counts as dealt with.
+    fn due(&self, now: &ZonedDateTime) -> Due {
+        // The clock was wrong for a while. Waiting until it gets there could take years.
+        if self.seen > now.timestamp().as_second() + 86_400 {
+            return Due::Missed;
+        }
+        let seen = Timestamp::from_second(self.seen).unwrap_or(now.timestamp());
+        let Some(at) = self.next(&seen.to_zoned_datetime(now.time_zone().clone())) else {
+            return Due::No;
+        };
+        if at > *now {
+            return Due::No;
+        }
+        let late = now.timestamp().as_second() - at.timestamp().as_second() > LATE;
+        if late && !self.catch_up {
+            return Due::Missed;
+        }
+        Due::Now
+    }
+}
+
+#[derive(PartialEq)]
+enum Due {
+    No,
+    Now,
+    Missed,
+}
+
+/// A person's lasting agreement to one job, within a limit. Only a [`Schedule`] makes one.
+#[derive(Debug)]
+pub struct Standing {
+    job: String,
+    pub(crate) max_delete: usize,
+}
+
+impl Standing {
+    fn of(schedule: &Schedule, spec: &JobSpec) -> Option<Self> {
+        schedule.covers(spec).then(|| Self {
+            job: schedule.agreed.clone(),
+            max_delete: schedule.max_delete as usize,
+        })
+    }
+    pub(crate) fn covers(&self, spec: &JobSpec) -> bool {
+        self.job == fingerprint(spec)
+    }
+}
+
+/// Changes with everything that decides what a job does.
+fn fingerprint(spec: &JobSpec) -> String {
+    let spec = JobSpec {
+        task: None,
+        scheduled: false,
+        per_file_limit: None,
+        ..spec.clone()
+    };
+    let text = serde_json::to_vec(&spec).unwrap_or_default();
+    let hash = Sha256::digest(text);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The first time after `after`, or `None` if there is none or the text makes no sense.
+pub fn next(when: &str, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let parser = CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .year(Year::Disallowed)
+        .build();
+    let cron = parser.parse(when).ok()?;
+    cron.find_next_occurrence(after, false).ok()
+}
+
+/// The usual kinds of schedule, for people who don't know cron.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    Minutes(u8),
+    Hours(u8),
+    Daily(Clock),
+    /// Sunday is 0.
+    Weekly([bool; 7], Clock),
+    /// `None` is the last day.
+    Monthly(Option<u8>, Clock),
+    Custom(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl fmt::Display for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}:{:02}", self.hour, self.minute)
+    }
+}
+
+impl When {
+    pub fn read(cron: &str) -> Self {
+        let when = Self::preset(cron).filter(|w| w.cron() == cron);
+        when.unwrap_or_else(|| Self::Custom(cron.to_owned()))
+    }
+
+    fn preset(cron: &str) -> Option<Self> {
+        let fields: Vec<_> = cron.split(' ').collect();
+        let [minute, hour, day, "*", weekday] = fields[..] else {
+            return None;
+        };
+        let every = |f: &str| match f.strip_prefix("*/") {
+            Some(n) => n.parse().ok(),
+            None => (f == "*").then_some(1),
+        };
+        let any_day = (day, weekday) == ("*", "*");
+        if any_day && hour == "*" && minute.starts_with('*') {
+            return Some(Self::Minutes(every(minute)?));
+        }
+        if any_day && minute == "0" && hour.starts_with('*') {
+            return Some(Self::Hours(every(hour)?));
+        }
+        let clock = Clock {
+            hour: hour.parse().ok().filter(|h| *h < 24)?,
+            minute: minute.parse().ok().filter(|m| *m < 60)?,
+        };
+        match (day, weekday) {
+            ("*", "*") => Some(Self::Daily(clock)),
+            ("*", days) => {
+                let mut chosen = [false; 7];
+                for d in days.split(',') {
+                    *chosen.get_mut(d.parse::<usize>().ok()?)? = true;
+                }
+                Some(Self::Weekly(chosen, clock))
+            }
+            ("L", "*") => Some(Self::Monthly(None, clock)),
+            (d, "*") => Some(Self::Monthly(Some(d.parse().ok()?), clock)),
+            _ => None,
+        }
+    }
+
+    pub fn cron(&self) -> String {
+        let every = |n: u8| match n {
+            1 => "*".to_owned(),
+            n => format!("*/{n}"),
+        };
+        let at = |c: &Clock| format!("{} {}", c.minute, c.hour);
+        match self {
+            Self::Minutes(n) => format!("{} * * * *", every(*n)),
+            Self::Hours(n) => format!("0 {} * * *", every(*n)),
+            Self::Daily(c) => format!("{} * * *", at(c)),
+            Self::Weekly(days, c) => {
+                let chosen = (0..7).filter(|d| days[*d]).map(|d| d.to_string());
+                format!("{} * * {}", at(c), chosen.collect::<Vec<_>>().join(","))
+            }
+            Self::Monthly(None, c) => format!("{} L * *", at(c)),
+            Self::Monthly(Some(d), c) => format!("{} {d} * *", at(c)),
+            Self::Custom(text) => text.clone(),
+        }
+    }
+}
+
+pub const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+impl fmt::Display for When {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Minutes(1) => write!(f, "Every minute"),
+            Self::Minutes(n) => write!(f, "Every {n} minutes"),
+            Self::Hours(1) => write!(f, "Every hour"),
+            Self::Hours(n) => write!(f, "Every {n} hours"),
+            Self::Daily(c) => write!(f, "Every day at {c}"),
+            Self::Weekly(days, c) => {
+                // The week starts on Monday, as in most of the world.
+                let names = [1, 2, 3, 4, 5, 6, 0].into_iter().filter(|d| days[*d]);
+                let names: Vec<_> = names.map(|d| WEEKDAYS[d]).collect();
+                match names.split_last() {
+                    Some((last, rest)) if !rest.is_empty() => {
+                        write!(f, "{} and {last} at {c}", rest.join(", "))
+                    }
+                    _ => write!(f, "{} at {c}", names.concat()),
+                }
+            }
+            Self::Monthly(None, c) => write!(f, "On the last day of each month at {c}"),
+            Self::Monthly(Some(d), c) => write!(f, "On day {d} of each month at {c}"),
+            Self::Custom(text) => write!(f, "At the times “{text}”"),
+        }
+    }
+}
+
+pub struct Scheduler {
+    store: Arc<Store>,
+    jobs: JobManager,
+}
+
+impl Scheduler {
+    pub fn new(store: Arc<Store>, jobs: JobManager) -> Self {
+        Self { store, jobs }
+    }
+
+    /// Looks at the clock until it is dropped.
+    pub async fn run(self) {
+        loop {
+            // Asked each time, because people travel.
+            let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+            self.look(&Timestamp::now().to_zoned_datetime(zone));
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// Starts what is due.
+    pub fn look(&self, now: &ZonedDateTime) {
+        // Tried again soon if the data can't be read.
+        for task in self.store.tasks().unwrap_or_default() {
+            let Some(schedule) = &task.schedule else {
+                continue;
+            };
+            let due = schedule.due(now);
+            // Without this note it would start again and again, so it does not start.
+            let noted = || {
+                let seen = now.timestamp().as_second();
+                self.store.task_seen(task.id, seen).is_ok()
+            };
+            if due != Due::No && noted() && due == Due::Now {
+                self.start(&task, schedule);
+            }
+        }
+    }
+
+    fn start(&self, task: &Task, schedule: &Schedule) {
+        let mine = |j: &crate::jobs::Job| j.spec.task == Some(task.id) && !j.state.is_finished();
+        if self.jobs.jobs().iter().any(mine) {
+            return;
+        }
+        let mut spec = task.spec.clone();
+        (spec.task, spec.scheduled) = (Some(task.id), true);
+        let why = match Standing::of(schedule, &spec) {
+            Some(s) => match self.jobs.submit(spec.clone(), Consent::Standing(s)) {
+                Ok(_) => return,
+                Err(e) => e.to_string(),
+            },
+            None => "This task was changed after its schedule was made. Open the schedule and \
+                     save it again to agree to the change."
+                .into(),
+        };
+        self.jobs.refused(spec, &why);
+    }
+}

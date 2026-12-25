@@ -1,5 +1,8 @@
 //! Transfers saved to run again.
-use crate::jobs::{JobSpec, JobState};
+use crate::{
+    jobs::{JobSpec, JobState},
+    schedule::Schedule,
+};
 use serde::{Deserialize, Serialize};
 
 pub type TaskId = i64;
@@ -13,6 +16,8 @@ pub struct Task {
     pub spec: JobSpec,
     #[serde(default)]
     pub last_run: Option<LastRun>,
+    #[serde(default)]
+    pub schedule: Option<Schedule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

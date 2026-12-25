@@ -120,7 +120,19 @@ impl Store {
     }
     /// Adds the task if its `id` is 0. Returns the id.
     pub fn save_task(&self, task: &Task) -> Result<TaskId, StoreError> {
-        self.put("tasks", task.id, task)
+        if task.id == 0 {
+            return self.put("tasks", 0, task);
+        }
+        // It may have run while it was edited.
+        let mut task = task.clone();
+        let old = self.tasks()?.into_iter().find(|t| t.id == task.id);
+        if let Some(old) = old {
+            task.last_run = old.last_run;
+            if let (Some(new), Some(old)) = (&mut task.schedule, old.schedule) {
+                new.seen = new.seen.max(old.seen);
+            }
+        }
+        self.put("tasks", task.id, &task)
     }
     pub fn delete_task(&self, id: TaskId) -> Result<(), StoreError> {
         self.remove("tasks", id)
@@ -130,6 +142,13 @@ impl Store {
         let sql = "UPDATE tasks SET data = json_set(data, '$.last_run', json(?2)) WHERE id = ?1";
         let run = serde_json::to_string(run)?;
         self.db().execute(sql, params![id, run])?;
+        Ok(())
+    }
+
+    /// Notes that a schedule has dealt with everything up to this time.
+    pub(crate) fn task_seen(&self, id: TaskId, at: i64) -> Result<(), StoreError> {
+        let sql = "UPDATE tasks SET data = json_set(data, '$.schedule.seen', ?2) WHERE id = ?1";
+        self.db().execute(sql, params![id, at])?;
         Ok(())
     }
 

@@ -7,6 +7,7 @@ use crate::{
     options::{Catalog, OptionError, Options, Request},
     preview::{self, Conflict},
     safety::{Action, Approved, Item},
+    schedule::Standing,
     store::{Store, StoreError},
     tasks::{LastRun, TaskId},
     two_way::{self, Prefer},
@@ -75,6 +76,9 @@ pub struct JobSpec {
     /// The saved task that this runs.
     #[serde(default)]
     pub task: Option<TaskId>,
+    /// Started by the clock, with nobody watching.
+    #[serde(default)]
+    pub scheduled: bool,
     /// Only for a two-way sync.
     #[serde(default)]
     pub prefer: Prefer,
@@ -106,6 +110,7 @@ impl JobSpec {
             dry_run: false,
             options: Options::default(),
             task: None,
+            scheduled: false,
             prefer: Prefer::default(),
         }
     }
@@ -173,6 +178,8 @@ pub enum Consent {
     /// The destination could not be checked, and the person chose what to do anyway.
     Unchecked,
     Sync(Approved),
+    /// Whatever this job does, up to a limit.
+    Standing(Standing),
 }
 
 impl Consent {
@@ -210,6 +217,21 @@ pub struct Job {
     pub left: Vec<String>,
     /// Seconds since 1970.
     pub finished_at: Option<u64>,
+}
+
+impl Job {
+    fn new(id: JobId, spec: JobSpec) -> Self {
+        Self {
+            id,
+            spec,
+            state: JobState::Queued,
+            stats: Stats::default(),
+            failures: vec![],
+            error: None,
+            left: vec![],
+            finished_at: None,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -351,16 +373,7 @@ impl JobManager {
                 return Err(SubmitError::NotRetryable);
             }
         }
-        let job = Job {
-            id: self.0.store.new_job_id()?,
-            spec,
-            state: JobState::Queued,
-            stats: Stats::default(),
-            failures: vec![],
-            error: None,
-            left: vec![],
-            finished_at: None,
-        };
+        let job = Job::new(self.0.store.new_job_id()?, spec);
         let id = job.id;
         self.0.store.save_job(&job)?;
         if let Some(old) = old {
@@ -372,6 +385,19 @@ impl JobManager {
         drop(s);
         self.pump();
         Ok(id)
+    }
+
+    /// Notes in the history that a job could not even start.
+    pub(crate) fn refused(&self, spec: JobSpec, why: &str) {
+        let Ok(id) = self.0.store.new_job_id() else {
+            return;
+        };
+        let mut job = Job::new(id, spec);
+        job.state = JobState::Failed;
+        job.error = Some(why.to_owned());
+        job.finished_at = Some(now());
+        self.state().jobs.insert(0, job.clone());
+        self.saved(&job);
     }
 
     /// The unfinished part of a job. The destination may have changed since, so check it
@@ -622,6 +648,36 @@ impl JobManager {
         match consent {
             // Copies again rather than trust that two files are the same.
             Consent::Unchecked => guard.copy_all = spec.kind == JobKind::Move,
+            Consent::Standing(_) if !spec.kind.is_sync() => {
+                guard.copy_all = spec.kind == JobKind::Move;
+            }
+            Consent::Standing(standing) => {
+                let now = preview::dry_run(rclone, client, &spec).await;
+                let now = now.map_err(check)?;
+                let deletes = now.deletes.len() + now.back_deletes.len();
+                let limit = standing.max_delete;
+                let why = if now.first {
+                    "A two-way sync needs a first run that you start yourself.".into()
+                } else if deletes > limit || now.drastic {
+                    format!(
+                        "It would delete {deletes} files, and its schedule allows {limit}. \
+                         Nothing was changed."
+                    )
+                } else if deletes > 0
+                    && preview::is_empty(client, &spec.from).await.map_err(lost)?
+                {
+                    format!(
+                        "{} has no files, so nothing was deleted at the destination.",
+                        spec.from.display()
+                    )
+                } else {
+                    String::new()
+                };
+                if !why.is_empty() {
+                    return Err(failed(why));
+                }
+                guard.max_delete = Some(now.deletes.len());
+            }
             Consent::Replace(_) if spec.existing != Existing::Overwrite => {}
             Consent::Replace(shown) => {
                 let now = preview::existing(client, &spec).await.map_err(lost)?;
@@ -802,6 +858,7 @@ fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
             }
             Action::Delete { .. } => false,
         },
+        Consent::Standing(s) => s.covers(spec),
         _ => spec.dry_run,
     };
     approved.then_some(()).ok_or(SubmitError::NotApproved)

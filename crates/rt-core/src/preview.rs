@@ -391,3 +391,9 @@ pub(crate) fn is_harmless(step: &str) -> bool {
     let starts = ["make ", "set ", "update "];
     step.is_empty() || starts.iter().any(|s| step.starts_with(s))
 }
+
+/// Whether there is no file at all in this folder.
+pub(crate) async fn is_empty(client: &Client, at: &Location) -> Result<bool, RcError> {
+    let all = list(client, at, true, &Map::new()).await?;
+    Ok(all.iter().all(|(_, e)| e.is_dir))
+}

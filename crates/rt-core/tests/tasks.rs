@@ -235,6 +235,7 @@ fn task(name: &str) -> Task {
         name: name.into(),
         spec,
         last_run: None,
+        schedule: None,
     }
 }
 
@@ -260,6 +261,7 @@ fn tasks_survive_reopening() {
     let mut expected = Task {
         id: a,
         last_run: Some(run),
+        schedule: None,
         ..task("a")
     };
     assert_eq!(store.tasks().unwrap(), [expected.clone()]);

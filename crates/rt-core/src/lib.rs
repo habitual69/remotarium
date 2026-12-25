@@ -16,6 +16,7 @@ pub mod proxy;
 pub mod remotes;
 pub mod runner;
 pub mod safety;
+pub mod schedule;
 pub mod secrets;
 pub mod shares;
 pub mod store;

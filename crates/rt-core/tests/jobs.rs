@@ -631,6 +631,7 @@ async fn a_task_remembers_how_it_ended() {
         name: "t".into(),
         spec,
         last_run: None,
+        schedule: None,
     };
     task.id = store.save_task(&task).unwrap();
     task.spec.task = Some(task.id);

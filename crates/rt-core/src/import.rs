@@ -240,6 +240,7 @@ impl Record {
             name,
             spec,
             last_run: None,
+            schedule: None,
         };
         Ok(ImportedTask { task, notes })
     }
