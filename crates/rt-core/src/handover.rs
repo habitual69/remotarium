@@ -8,14 +8,14 @@ use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::Aead};
 use rt_rc::RcError;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    task::JoinSet,
+    task::{AbortHandle, JoinSet},
     time::timeout,
 };
 
@@ -144,18 +144,26 @@ impl Receiver {
         let mut wrong = 0;
         // Others may knock here by accident, or never finish what they say. Nobody waits for them.
         let mut guests = JoinSet::new();
+        let mut oldest = VecDeque::new();
         loop {
             tokio::select! {
-                guest = self.listener.accept(), if guests.len() < GUESTS => {
-                    let (mut stream, _) = guest?;
-                    let code = self.code.clone();
-                    guests.spawn(timeout(PATIENCE, async move { take(&code, &mut stream).await }));
+                guest = self.listener.accept() => {
+                    let (stream, _) = guest?;
+                    oldest.retain(|g: &AbortHandle| !g.is_finished());
+                    if oldest.len() >= GUESTS && let Some(silent) = oldest.pop_front() {
+                        silent.abort();
+                    }
+                    oldest.push_back(guests.spawn(timeout(PATIENCE, listen(stream))));
                 }
-                Some(end) = guests.join_next() => match end {
-                    Ok(Ok(Ok(remotes))) => return Ok(remotes),
-                    Ok(Ok(Err(HandoverError::WrongCode))) => wrong += 1,
-                    _ => {}
-                },
+                // One after the other: each try costs memory, and every one has to count.
+                Some(end) = guests.join_next() => {
+                    let Ok(Ok(Ok(said))) = end else { continue };
+                    match timeout(PATIENCE, open(&self.code, said)).await {
+                        Ok(Ok(remotes)) => return Ok(remotes),
+                        Ok(Err(HandoverError::WrongCode)) => wrong += 1,
+                        _ => {}
+                    }
+                }
             }
             if wrong == TRIES {
                 return Err(HandoverError::TooManyTries);
@@ -164,7 +172,14 @@ impl Receiver {
     }
 }
 
-async fn take(code: &str, stream: &mut TcpStream) -> Result<Remotes, HandoverError> {
+/// What a guest said, still sealed.
+struct Said {
+    stream: TcpStream,
+    salt: [u8; 16],
+    sealed: Vec<u8>,
+}
+
+async fn listen(mut stream: TcpStream) -> Result<Said, HandoverError> {
     let mut head = [0u8; 8 + 16 + 4];
     stream.read_exact(&mut head).await?;
     let length = u32::from_be_bytes([head[24], head[25], head[26], head[27]]);
@@ -173,7 +188,22 @@ async fn take(code: &str, stream: &mut TcpStream) -> Result<Remotes, HandoverErr
     }
     let mut sealed = vec![0; length as usize];
     stream.read_exact(&mut sealed).await?;
-    let cipher = cipher(code, &head[8..24]).await?;
+    let mut salt = [0; 16];
+    salt.copy_from_slice(&head[8..24]);
+    Ok(Said {
+        stream,
+        salt,
+        sealed,
+    })
+}
+
+async fn open(code: &str, said: Said) -> Result<Remotes, HandoverError> {
+    let Said {
+        mut stream,
+        salt,
+        sealed,
+    } = said;
+    let cipher = cipher(code, &salt).await?;
     let Ok(open) = cipher.decrypt(&TO.into(), sealed.as_slice()) else {
         // Counts as a try even if the sender is gone already.
         let _ = stream.write_all(&[0; 17]).await;
@@ -185,7 +215,8 @@ async fn take(code: &str, stream: &mut TcpStream) -> Result<Remotes, HandoverErr
         .encrypt(&BACK.into(), &b"1"[..])
         .map_err(|_| HandoverError::Unknown)?;
     stream.write_all(&done).await?;
-    stream.shutdown().await?;
+    // The sender may know already that it arrived.
+    let _ = stream.shutdown().await;
     Ok(parcel.remotes)
 }
 
@@ -350,6 +381,21 @@ mod tests {
         let (got, done) = timeout(Duration::from_secs(8), both).await.unwrap();
         done.unwrap();
         assert_eq!(got.unwrap(), config());
+    }
+
+    #[tokio::test]
+    async fn many_silent_guests_do_not_block_the_owner() {
+        let (r, at) = pair().await;
+        let code = r.code();
+        let receiving = tokio::spawn(async move { r.receive().await });
+        let mut guests = vec![];
+        for _ in 0..GUESTS + 5 {
+            guests.push(TcpStream::connect(&at).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let done = timeout(Duration::from_secs(8), send(&at, &code, config())).await;
+        done.expect("the owner waits in vain").unwrap();
+        assert_eq!(receiving.await.unwrap().unwrap(), config());
     }
 
     #[tokio::test]

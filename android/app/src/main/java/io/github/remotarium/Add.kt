@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,20 +63,25 @@ fun AddScreen(
     val focus = remember { FocusRequester() }
 
     // The door is open only while this screen is.
+    val life = LocalLifecycleOwner.current
     LaunchedEffect(round) {
-        trouble = null
-        try {
-            engine.receiver().use { box ->
-                code = box.code()
-                address = box.address()
-                parcel = box.receive()
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // There is a question to answer first.
+            if (parcel != null) return@repeatOnLifecycle
+            trouble = null
+            try {
+                engine.receiver().use { box ->
+                    code = box.code()
+                    address = box.address()
+                    parcel = box.receive()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trouble = e.words()
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            trouble = e.words()
+            code = null
         }
-        code = null
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 

@@ -35,8 +35,13 @@ import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-fun mime(name: String): String =
-    MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+fun mime(name: String, kind: Kind = Kind.OTHER): String =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: when (kind) {
+        // Android doesn't know every ending, but other players ask for any film.
+        Kind.VIDEO -> "video/*"
+        Kind.AUDIO -> "audio/*"
+        else -> "application/octet-stream"
+    }
 
 /** Reads a stream of rclone like a file. Reading on where the last read ended needs no new request. */
 private class RemoteFile(private val url: String, private val size: Long, private val thread: HandlerThread) : ProxyFileDescriptorCallback() {
@@ -115,7 +120,7 @@ fun Context.handles(what: Intent) =
 /** Lets a person choose another app for this file. Returns what went wrong. */
 fun Context.openWith(e: Entry): String? {
     val uri = FileProvider.offer(this, e)
-    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(e.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(e.name, e.kind)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     if (!handles(view)) return "No app on this device opens this kind of file."
     return try {
         startActivity(Intent.createChooser(view, e.name))
@@ -140,7 +145,7 @@ class FileProvider : ContentProvider() {
     private fun entry(uri: Uri) = uri.pathSegments.firstOrNull()?.let { offered[it] } ?: throw FileNotFoundException("no longer offered")
 
     override fun onCreate() = true
-    override fun getType(uri: Uri): String? = runCatching { mime(entry(uri).name) }.getOrNull()
+    override fun getType(uri: Uri): String? = runCatching { entry(uri).let { mime(it.name, it.kind) } }.getOrNull()
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val e = entry(uri)
         return context!!.openRemote(e.place, e.size, mode)

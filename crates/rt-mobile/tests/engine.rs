@@ -200,6 +200,29 @@ async fn rename_and_delete_change_only_that_item() {
 }
 
 #[tokio::test]
+async fn a_name_that_ends_in_a_space_is_another_one() {
+    let env = Env::new();
+    // rclone's way to write it on Windows, which has no such names.
+    let spaced = if cfg!(windows) {
+        "Trip\u{2420}"
+    } else {
+        "Trip "
+    };
+    env.file("Trip/keep.txt", b"keep");
+    env.file(&format!("{spaced}/other.txt"), b"other");
+    let e = env.engine().await;
+    let all = e.list("mine:".into()).await.unwrap();
+    assert_eq!(names(&all), ["Trip", "Trip "]);
+    let place = all[1].place.clone();
+    let inside = e.list(place.clone()).await.unwrap();
+    assert_eq!(names(&inside), ["other.txt"]);
+    e.delete(place, true).await.unwrap();
+    assert_eq!(names(&e.list("mine:".into()).await.unwrap()), ["Trip"]);
+    assert!(env.path("cloud/Trip/keep.txt").exists());
+    e.stop().await;
+}
+
+#[tokio::test]
 async fn downloads_into_the_app_folder() {
     let env = Env::new();
     env.file("one/a.txt", b"first");

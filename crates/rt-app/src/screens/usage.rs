@@ -46,7 +46,7 @@ impl State {
             return;
         };
         let u = &mut self.tools.usage;
-        let place = u.place.trim().to_owned();
+        let place = u.place.trim_start().to_owned();
         if place.is_empty() {
             return;
         }

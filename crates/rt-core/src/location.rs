@@ -73,8 +73,9 @@ impl Location {
     }
 
     /// Reads what [`display`](Self::display) or [`full`](Self::full) wrote, or a person typed.
+    /// Keeps spaces at the end: `Trip ` is another folder than `Trip`.
     pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
+        let text = text.trim_start();
         let drive = |t: &str| {
             let b = t.as_bytes();
             cfg!(windows) && b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -186,6 +187,8 @@ mod tests {
             ("gd:a/b", "gd:", "a/b"),
             ("gd:/a b/", "gd:", "a b"),
             ("gd:", "gd:", ""),
+            // Another folder than `Trip`.
+            (" gd:a/Trip ", "gd:", "a/Trip "),
             ("g,shared_with_me=true:x", "g,shared_with_me=true:", "x"),
             ("w,url=\"http://h:1/\":d/e", "w,url=\"http://h:1/\":", "d/e"),
         ] {

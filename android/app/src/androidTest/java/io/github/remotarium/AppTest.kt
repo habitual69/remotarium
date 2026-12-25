@@ -3,6 +3,7 @@ package io.github.remotarium
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.system.Os
 import android.system.OsConstants
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -21,6 +23,13 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.rt_mobile.Engine
 import uniffi.rt_mobile.Entry
+import uniffi.rt_mobile.Kind
 import uniffi.rt_mobile.Progress
 import java.io.File
 import java.io.FileNotFoundException
@@ -43,6 +53,7 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /** The whole app on a device, with a cloud that runs on the device itself. Uses only what a remote control has. */
+@androidx.annotation.OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class AppTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -224,6 +235,64 @@ class AppTest {
             serve()
             press(ok)
             wait("the folder", 60) { shows("This folder is empty.") }
+        }
+    }
+
+    /** Home during "Loading…". */
+    @Test
+    fun a_film_never_starts_behind_the_screen() {
+        val place = "box:Films/$film"
+        val cloudId = Regex("pid=(\\d+)").find(server.toString())!!.groupValues[1].toInt()
+        // The cloud answers, but only later.
+        Os.kill(cloudId, OsConstants.SIGSTOP)
+        val open = Intent(context, PlayerActivity::class.java).putExtra(PlayerActivity.PLACE, place)
+        ActivityScenario.launch<PlayerActivity>(open).use {
+            it.moveToState(Lifecycle.State.CREATED)
+            Os.kill(cloudId, OsConstants.SIGCONT)
+            Thread.sleep(6_000)
+            it.onActivity { a ->
+                val all = a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+                assertNull("it plays where nobody sees it", (all.getChildAt(0) as PlayerView).player)
+            }
+            it.moveToState(Lifecycle.State.RESUMED)
+            wait("the film", 40) { entry(place).seen > 3000 }
+        }
+    }
+
+    @Test
+    fun only_what_can_not_play_is_refused() {
+        fun tracks(vararg all: Pair<String, Int>) = Tracks(all.map { (type, support) ->
+            Tracks.Group(TrackGroup(Format.Builder().setSampleMimeType(type).build()), false, intArrayOf(support), booleanArrayOf(true))
+        })
+        // A little more than the device promises, which usually plays.
+        assertTrue(tracks("video/avc" to C.FORMAT_EXCEEDS_CAPABILITIES).plays(C.TRACK_TYPE_VIDEO))
+        assertTrue(tracks("video/avc" to C.FORMAT_HANDLED).plays(C.TRACK_TYPE_VIDEO))
+        assertEquals(false, tracks("video/avc" to C.FORMAT_UNSUPPORTED_SUBTYPE).plays(C.TRACK_TYPE_VIDEO))
+        assertEquals(false, tracks("audio/mpeg" to C.FORMAT_HANDLED).plays(C.TRACK_TYPE_VIDEO))
+    }
+
+    @Test
+    fun other_players_are_found_for_rare_files() {
+        for (name in listOf("a.m2ts", "a.MTS", "a.vob", "a.ts", "a.flv")) assertTrue(name, mime(name, Kind.VIDEO).startsWith("video/"))
+        for (name in listOf("a.ape", "a.opus", "a.m4b")) assertTrue(name, mime(name, Kind.AUDIO).startsWith("audio/"))
+        assertEquals("text/plain", mime("a.txt", Kind.OTHER))
+    }
+
+    /** The door for remotes. */
+    @Test
+    fun nobody_can_knock_after_home() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { a -> a.setContent { AppTheme { AddScreen(engine) {} } } }
+            val address = Regex("\\d+\\.\\d+\\.\\d+\\.\\d+:(\\d+)")
+            fun port() = nodes().firstNotNullOfOrNull { n -> n.text?.let { address.find(it) } }?.groupValues?.get(1)?.toInt()
+            fun open(port: Int) = runCatching { Socket("127.0.0.1", port).close() }.isSuccess
+            wait("the address") { port() != null }
+            val door = port()!!
+            assertTrue(open(door))
+            scenario.moveToState(Lifecycle.State.CREATED)
+            wait("the door to close", 5) { !open(door) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            wait("the door to open again") { port()?.let(::open) == true }
         }
     }
 

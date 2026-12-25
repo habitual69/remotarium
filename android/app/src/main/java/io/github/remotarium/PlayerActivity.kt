@@ -29,12 +29,17 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.rt_mobile.Engine
 import uniffi.rt_mobile.Kind
 import uniffi.rt_mobile.Track
+
+/** Whether the player shows or plays something of this type. */
+@OptIn(UnstableApi::class)
+fun Tracks.plays(type: Int) = isTypeSupported(type, /* allowExceedsCapabilities = */ true)
 
 /** Plays a film or song, and what comes after it in its folder. */
 @OptIn(UnstableApi::class)
@@ -91,7 +96,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Also when one comes back to it, because the stream may be another one by then. */
     private fun begin() {
-        lifecycleScope.launch {
+        loading?.cancel()
+        loading = lifecycleScope.launch {
             try {
                 val engine = app.engine().also { engine = it }
                 val list = engine.playlist(place)
@@ -106,6 +112,10 @@ class PlayerActivity : ComponentActivity() {
             }
         }
     }
+
+    /** Ends with the screen, or a film would start where nobody sees it. */
+    private var loading: Job? = null
+    private var question: AlertDialog? = null
 
     private fun show(first: Int, at: Long) {
         // If the best decoder can't do it, another one may.
@@ -210,18 +220,25 @@ class PlayerActivity : ComponentActivity() {
     /** The player leaves out what it can't decode, without an error: one would see black, or hear nothing. */
     private fun usable(now: Tracks): Boolean {
         val film = tracks.firstOrNull { it.file.place == place }?.file?.kind == Kind.VIDEO
-        if (film && !now.isTypeSupported(C.TRACK_TYPE_VIDEO)) {
+        val (picture, sound) = now.plays(C.TRACK_TYPE_VIDEO) to now.plays(C.TRACK_TYPE_AUDIO)
+        if (film && !picture && (now.containsType(C.TRACK_TYPE_VIDEO) || !sound)) {
             explain(network = false)
             return false
         }
-        if (now.containsType(C.TRACK_TYPE_AUDIO) && !now.isTypeSupported(C.TRACK_TYPE_AUDIO) && silent != place) {
-            silent = place
-            Toast.makeText(this, "This device can't play the sound of this film.", Toast.LENGTH_LONG).show()
+        val lacks = when {
+            // Such as a concert in an .mp4. Some kinds of picture are not even told of.
+            film && !picture -> "There is only sound in this file, or this device can't show its picture."
+            now.containsType(C.TRACK_TYPE_AUDIO) && !sound -> "This device can't play the sound of this film."
+            else -> null
+        }
+        if (lacks != null && told != place) {
+            told = place
+            Toast.makeText(this, lacks, Toast.LENGTH_LONG).show()
         }
         return true
     }
 
-    private var silent = ""
+    private var told = ""
 
     private fun explain(network: Boolean) {
         player?.pause()
@@ -236,7 +253,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun trouble(text: String, other: Track?, again: () -> Unit) {
         if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        question?.dismiss()
+        question = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setMessage(text)
             .setPositiveButton("Try again") { _, _ -> again() }
             .setNegativeButton("Close") { _, _ -> finish() }
@@ -264,6 +282,9 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        loading?.cancel()
+        // One who comes back starts anew.
+        question?.dismiss()
         if (::view.isInitialized) release()
     }
 

@@ -63,7 +63,14 @@ impl Real {
         std::fs::write(p, text).unwrap();
     }
     pub fn config(&self) -> String {
-        std::fs::read_to_string(self.path("rclone.conf")).unwrap()
+        // While rclone puts a new file in its place, there is none for a moment.
+        let read = || std::fs::read_to_string(self.path("rclone.conf")).ok();
+        let again = || {
+            std::thread::sleep(Duration::from_millis(20));
+            read()
+        };
+        let text = read().or_else(|| (0..100).find_map(|_| again()));
+        text.expect("the config is there")
     }
     pub fn app(&self) -> Ui {
         let rclone = Rclone {

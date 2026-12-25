@@ -60,7 +60,7 @@ impl Form {
     }
 
     fn filled(&self) -> Result<Compare, &'static str> {
-        let (one, two) = (self.one.trim(), self.two.trim());
+        let (one, two) = (self.one.trim_start(), self.two.trim_start());
         if one.is_empty() || two.is_empty() {
             return Err("Fill in both places.");
         }

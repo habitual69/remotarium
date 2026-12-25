@@ -4,7 +4,7 @@ use rt_core::{
     cli::{Password, Rclone},
     handover::{Receiver, Remotes, is_local, merge},
 };
-use std::{path::Path, sync::Arc};
+use std::{io::Write, path::Path, sync::Arc};
 
 /// Remotes that are not added yet.
 #[derive(uniffi::Object)]
@@ -88,8 +88,14 @@ impl Engine {
             let file = file.ok_or_else(|| Fault::new("there is no place for remotes"))?;
             // Never half a file, not even if the power goes.
             let half = file.with_extension("new");
-            std::fs::write(&half, merge(old, new)).map_err(Fault::new)?;
-            std::fs::rename(&half, &file).map_err(Fault::new)?;
+            let write = || {
+                let mut f = std::fs::File::create(&half)?;
+                f.write_all(merge(old, new).as_bytes())?;
+                f.sync_all()?;
+                drop(f);
+                std::fs::rename(&half, &file)
+            };
+            write().map_err(Fault::new)?;
             let _ = client.raw("fscache/clear", Default::default()).await;
             streams.renew().await;
             Ok(())

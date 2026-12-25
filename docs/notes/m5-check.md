@@ -17,6 +17,6 @@ The debug app for x86 on an emulator with Android TV 14 (1920x1080), operated on
 | A screen the size of a phone, by touch | One column. Long press opens the menu |
 | Packages for arm64-v8a, armeabi-v7a, x86_64 and x86 | They build. Only x86 was started |
 
-`AppTest` repeats most of this on a device with a cloud of its own, and also checks an encrypted `rclone.conf` and Android's file picker (off at first, read only, never the app's own files).
+`AppTest` (10 tests) repeats most of this on a device with a cloud of its own, and also checks an encrypted `rclone.conf` and Android's file picker (off at first, read only, never the app's own files).
 
 **Not checked:** a real TV or phone, any ARM device, Android versions other than 14 (the app is meant for 8 and newer), a real cloud service, sending over a real network, the picker with another app, `Open with…` with a real player, a signed package, and the CI job that builds the app.

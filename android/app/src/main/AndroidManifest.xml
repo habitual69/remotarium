@@ -53,6 +53,7 @@
             android:name=".PlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
+            android:launchMode="singleTop"
             android:theme="@style/Player" />
 
         <service

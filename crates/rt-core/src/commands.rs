@@ -508,7 +508,7 @@ impl Call {
             return None;
         }
         self.places().find_map(|text| {
-            let Some(at) = Location::parse(text) else {
+            let Some(at) = Location::parse(text.trim()) else {
                 // A remote made up on the spot, such as `:s3:`. Better to ask once too often.
                 return text.trim().starts_with(':').then(|| text.trim().to_owned());
             };

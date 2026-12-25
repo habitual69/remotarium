@@ -236,7 +236,10 @@ fn usage_opens_folders() {
     h.get_all_by_label("More actions").next().unwrap().click();
     h.run_steps(6);
     press(&mut h, "What takes up space");
-    until(&mut h, "the sizes", |h| sees(h, "in 3 files"));
+    // The line about adding up goes at the end, and moves what is below.
+    until(&mut h, "the sizes", |h| {
+        sees(h, "in 3 files") && !sees(h, "Adding up")
+    });
     h.get_by_label_contains("films, 3.4 KB").click_accesskit();
     h.run_steps(4);
     assert!(sees(&h, "in 2 files") && sees(&h, "long.mkv"));
@@ -244,6 +247,33 @@ fn usage_opens_folders() {
     assert_eq!(h.state().state.screen, Screen::Files);
     let at = h.state().state.pane(Side::Left).tab().at.clone().unwrap();
     assert_eq!(at, Location::local(&env.path("left/films")));
+}
+
+#[test]
+fn tools_keep_a_space_at_the_end_of_a_name() {
+    let env = Real::new("");
+    // rclone's way to write it on Windows, which has no such names.
+    let spaced = if cfg!(windows) {
+        "Trip\u{2420}"
+    } else {
+        "Trip "
+    };
+    env.file("left/Trip/one.txt", "1");
+    env.file(&format!("left/{spaced}/two.txt"), "1");
+    env.file(&format!("left/{spaced}/three.txt"), "1");
+    let mut h = open(&env);
+    let at = Location::local(&env.path("left")).join("Trip ");
+    h.state_mut().state.show_usage(&at);
+    until(&mut h, "the sizes", |h| {
+        sees(h, "in 2 files") || sees(h, "in 1 file")
+    });
+    assert!(sees(&h, "in 2 files"));
+    let other = Location::local(&env.path("left/Trip"));
+    h.state_mut().state.open(Side::Left, Some(at));
+    h.state_mut().state.open(Side::Right, Some(other));
+    h.state_mut().state.compare_panes();
+    until(&mut h, "the result", |h| sees(h, "Only in the first: "));
+    assert!(sees(&h, "Only in the first: 2 files"));
 }
 
 /// Settings that start rclone again, which has to find the same files as before.
