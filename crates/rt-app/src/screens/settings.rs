@@ -48,7 +48,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             } else {
                 format!("Using {path}")
             });
-            let busy = s.active_jobs() > 0;
+            let busy = s.is_busy();
             let custom = s.rclone_setting().is_some();
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!busy, |ui| {
@@ -62,8 +62,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             });
             if busy {
                 ui.label(
-                    RichText::new("Wait for transfers to finish before changing this.")
-                        .color(t.muted),
+                    RichText::new(
+                        "Wait for transfers and other changes to finish before changing this.",
+                    )
+                    .color(t.muted),
                 );
             }
             ui.add_space(16.0);

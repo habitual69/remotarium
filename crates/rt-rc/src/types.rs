@@ -95,6 +95,8 @@ pub struct Size {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct FsInfo {
+    /// Smallest difference in file times it can store, in nanoseconds.
+    pub precision: i64,
     pub features: BTreeMap<String, bool>,
 }
 

@@ -138,7 +138,7 @@ impl Supervisor {
                 tokio::select! {
                     () = &mut wait => break,
                     r = self.requests.recv() => match r {
-                        Some(Request::Unlock(p)) => self.rclone.config_password = Some(p),
+                        Some(Request::Unlock(p)) => self.rclone.config_password.set(Some(p)),
                         Some(Request::Shutdown(done)) => {
                             self.state.send_replace(DaemonState::Stopped);
                             let _ = done.send(());
@@ -208,7 +208,7 @@ impl Supervisor {
             Ok(v) => v.version,
             Err(e) => return End::Died(e.to_string()),
         };
-        let wrong = self.rclone.config_password.is_some();
+        let wrong = self.rclone.config_password.get().is_some();
         if let Err(end) = self.check_config(&version, wrong).await {
             return end;
         }
@@ -222,7 +222,7 @@ impl Supervisor {
                     Some(Request::Unlock(p)) => {
                         // rclone answers "ok" even to a wrong password, so check by reading.
                         let _ = self.client.unlock_config(&p).await;
-                        self.rclone.config_password = Some(p);
+                        self.rclone.config_password.set(Some(p));
                         if let Err(end) = self.check_config(&version, true).await {
                             return end;
                         }
@@ -246,7 +246,7 @@ impl Supervisor {
                 version: version.to_owned(),
             },
             Err(RcError::Api { message, .. }) if is_locked(&message) => {
-                self.rclone.config_password = None;
+                self.rclone.config_password.set(None);
                 DaemonState::NeedsConfigPassword { wrong: tried }
             }
             Err(RcError::Connection(e)) => return Err(End::Died(e)),

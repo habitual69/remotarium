@@ -1,6 +1,26 @@
 //! Starting rclone processes with a predictable environment.
-use std::{path::PathBuf, process::Stdio};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, PoisonError, RwLock},
+};
 use tokio::process::{Child, Command};
+
+/// Unlocks an encrypted config. Clones share it, so every rclone we start knows it.
+#[derive(Clone, Default)]
+pub struct Password(Arc<RwLock<Option<String>>>);
+
+impl Password {
+    pub fn get(&self) -> Option<String> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub fn set(&self, password: Option<String>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = password;
+    }
+}
 
 /// Which rclone to run, and with which config.
 #[derive(Clone, Default)]
@@ -8,7 +28,7 @@ pub struct Rclone {
     pub binary: PathBuf,
     /// `None` uses rclone's own default location.
     pub config: Option<PathBuf>,
-    pub config_password: Option<String>,
+    pub config_password: Password,
 }
 
 impl Rclone {
@@ -33,7 +53,7 @@ impl Rclone {
         if let Some(path) = &self.config {
             c.env("RCLONE_CONFIG", path);
         }
-        if let Some(p) = &self.config_password {
+        if let Some(p) = self.config_password.get() {
             c.env("RCLONE_CONFIG_PASS", p);
         }
         c.stdin(Stdio::null())

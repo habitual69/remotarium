@@ -5,14 +5,16 @@ use eframe::egui::{Key, Modifiers, Theme};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     App,
+    dialogs::Dialog,
     pane::{Listing, Side},
-    state::{Phase, Screen},
+    state::{Phase, Screen, State},
 };
 use rt_core::{
     daemon::DaemonState,
     files::Failure,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
     location::Location,
+    preview::{Conflict, SyncPreview},
     rc::types::Stats,
     safety::Item,
 };
@@ -57,6 +59,7 @@ fn job(
             })
             .collect(),
         error: error.map(Into::into),
+        left: vec![],
         finished_at: None,
     }
 }
@@ -124,6 +127,37 @@ fn pick(h: &mut Ui) {
     h.run_steps(3);
 }
 
+fn sync_dialog(h: &mut Ui) {
+    let c = |path: &str, old: &str| Conflict {
+        path: path.into(),
+        new_size: 48_211,
+        old_size: 51_900,
+        new_time: "2026-12-01T09:00:00Z".into(),
+        old_time: old.into(),
+    };
+    let preview = SyncPreview {
+        copies: (0..14).map(|i| format!("{i}")).collect(),
+        copy_bytes: 31_000_000,
+        replaces: vec![
+            c("notes.txt", "2026-11-02T09:00:00Z"),
+            c("Budget 2026.xlsx", "2026-12-20T09:00:00Z"),
+        ],
+        deletes: vec!["Old/plan.docx".into(), "Old".into()],
+    };
+    let s = &mut h.state_mut().state;
+    let task = s.tasks.run(async { |_: &mut State| {} });
+    s.show(Dialog::Sync {
+        from: Location::remote("gdrive").join("Work"),
+        to: Location {
+            fs: "D:/".into(),
+            path: "Backup".into(),
+        },
+        preview: Some(Ok(preview)),
+        typed: String::new(),
+        task,
+    });
+}
+
 #[test]
 fn screens_match_their_pictures() {
     let mut results = SnapshotResults::new();
@@ -150,6 +184,16 @@ fn screens_match_their_pictures() {
             h.query_by_label("Replace them").is_some()
         });
         shot(&mut h, "conflicts");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        sync_dialog(&mut h);
+        shot(&mut h, "sync");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        h.key_press(Key::F6);
+        until(&mut h, "conflicts", |h| {
+            h.query_by_label("Replace them").is_some()
+        });
         h.get_all_by_label("Move").last().unwrap().click();
         until(&mut h, "progress", |h| h.query_by_label("68%").is_some());
         shot(&mut h, "files_copying");

@@ -94,7 +94,7 @@ impl FileOps {
 
     /// Returns what could not be deleted. Stops early only if rclone itself is gone.
     pub async fn delete(&self, approved: Approved) -> Result<Vec<Failure>, FileError> {
-        let Action::Delete { from, items } = approved.action() else {
+        let Action::Delete { from, items, .. } = approved.action() else {
             return Err(FileError::WrongApproval);
         };
         let mut failures = vec![];

@@ -71,7 +71,7 @@ impl Real {
                 .unwrap_or("rclone".into())
                 .into(),
             config: Some(self.path("rclone.conf")),
-            config_password: None,
+            config_password: Default::default(),
         };
         let data = self.path("data");
         harness(Theme::Dark, move |ctx| {

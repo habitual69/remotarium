@@ -43,6 +43,7 @@ async fn odd_names_round_trip() {
         let gone = Action::Delete {
             from: at.clone(),
             items: vec![item(&format!("2{n}"), false)],
+            everything: false,
         };
         assert!(
             ops.delete(gone.approve("").unwrap())
@@ -90,6 +91,7 @@ async fn delete_continues_past_failures_and_reports_them() {
             item("dir", true),
             item("b.txt", false),
         ],
+        everything: false,
     };
     let failed = FileOps(d.client())
         .delete(a.approve("").unwrap())

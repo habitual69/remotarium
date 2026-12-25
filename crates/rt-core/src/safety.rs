@@ -1,5 +1,5 @@
 //! The one gate every destructive action passes through.
-use crate::location::Location;
+use crate::{location::Location, preview::SyncPreview};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,11 +14,15 @@ pub enum Action {
     Delete {
         from: Location,
         items: Vec<Item>,
+        /// `items` is all there is in `from`.
+        everything: bool,
     },
     /// Makes `to` identical to `from`, deleting everything else in `to`.
     Sync {
         from: Location,
         to: Location,
+        /// What the person was shown. The sync may do less than this, never more.
+        preview: SyncPreview,
     },
 }
 
@@ -47,14 +51,19 @@ pub struct NameMismatch(pub String);
 impl Action {
     pub fn risk(&self) -> Risk {
         match self {
-            Self::Delete { from, items } => {
+            Self::Delete {
+                from,
+                items,
+                everything,
+            } => {
                 let note = if from.is_local() {
                     "These are deleted permanently. They do not go to the Recycle Bin."
                 } else {
                     "Some services keep deleted files in a trash folder. Others delete them permanently."
                 };
                 // An unnamed item means the whole place, not something in it.
-                if from.is_root() && items.iter().any(|i| i.name.is_empty()) {
+                let whole = *everything || items.iter().any(|i| i.name.is_empty());
+                if from.is_root() && whole {
                     return Risk::TypeName {
                         name: from.root_name().into(),
                         note: format!("Everything in {} will be deleted. {note}", from.display()),
@@ -65,7 +74,7 @@ impl Action {
                     note: note.into(),
                 }
             }
-            Self::Sync { from, to } => {
+            Self::Sync { from, to, .. } => {
                 let note = format!(
                     "{} will be made identical to {}. Anything that is only in {} will be deleted.",
                     to.display(),
@@ -113,6 +122,7 @@ mod tests {
         let a = Action::Delete {
             from: Location::remote("g").join("Photos"),
             items: vec![item("2026")],
+            everything: true,
         };
         assert!(matches!(a.risk(), Risk::Confirm { paths, .. } if paths == ["g:Photos/2026"]));
         assert!(a.approve("").is_ok());
@@ -122,7 +132,8 @@ mod tests {
     fn purge_root_requires_typed_name() {
         let a = Action::Delete {
             from: Location::remote("work"),
-            items: vec![item("")],
+            items: vec![item("a"), item("b")],
+            everything: true,
         };
         assert_eq!(
             a.clone().approve("wrk").unwrap_err(),
@@ -136,6 +147,7 @@ mod tests {
         let a = Action::Sync {
             from: Location::remote("a"),
             to: Location::remote("b"),
+            preview: SyncPreview::default(),
         };
         assert!(a.clone().approve("").is_err());
         assert!(a.approve("b").is_ok());

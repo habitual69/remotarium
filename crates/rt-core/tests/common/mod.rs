@@ -22,7 +22,7 @@ impl Env {
             rclone: Rclone {
                 binary,
                 config: Some(config),
-                config_password: None,
+                config_password: Default::default(),
             },
             dir,
         }

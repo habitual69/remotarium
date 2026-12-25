@@ -7,7 +7,14 @@ use remotarium_app::{
     pane::{Listing, Side},
     state::Screen,
 };
-use rt_core::location::Location;
+use rt_core::{
+    jobs::{Consent, Existing, JobKind, JobSpec, JobState},
+    location::Location,
+    safety::{Action, Item},
+};
+
+/// rclone always signs in through the same port, so only one test can at a time.
+static SIGN_IN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The app with `left` and `right` of the test folder open.
 fn open(env: &Real) -> Ui {
@@ -91,7 +98,8 @@ fn replacing_a_file_asks_first() {
         std::fs::read_to_string(env.path("right/f.txt")).unwrap(),
         "old"
     );
-    h.get_by_label("Keep them and skip these files").click();
+    h.get_by_label("Keep them and leave these files where they are")
+        .click();
     h.step();
     press(&mut h, "Copy");
     until(&mut h, "the job", |h| {
@@ -228,20 +236,129 @@ fn a_remote_is_added_and_opened() {
     assert!(env.config().contains("[alias]"));
 }
 
-#[test]
-fn abandoning_sign_in_leaves_no_remote() {
-    let env = Real::new("");
-    let mut h = open(&env);
+fn start_sign_in(h: &mut Ui) {
     h.state_mut().state.screen = Screen::Remotes;
     h.run_steps(3);
-    press(&mut h, "Add a remote");
-    until(&mut h, "providers", |h| {
-        h.query_by_label("Dropbox").is_some()
-    });
+    press(h, "Add a remote");
+    until(h, "providers", |h| h.query_by_label("Dropbox").is_some());
     h.get_by_label("Dropbox").click();
     h.run_steps(3);
-    press(&mut h, "Continue to sign in");
-    until(&mut h, "the page", |h| sees(h, "Open the page again"));
+    press(h, "Continue to sign in");
+    until(h, "the page", |h| sees(h, "Open the page again"));
+}
+
+#[test]
+fn a_second_add_returns_to_the_first() {
+    let _turn = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+    let env = Real::new("");
+    let mut h = open(&env);
+    start_sign_in(&mut h);
+    h.state_mut().state.screen = Screen::Files;
+    h.state_mut().state.open(Side::Left, None);
+    h.run_steps(3);
+    press(&mut h, "Add a remote");
+    assert!(sees(&h, "Open the page again"));
+    press(&mut h, "Cancel");
+    until(&mut h, "the clean-up", |_| {
+        !env.config().contains("[dropbox]")
+    });
+}
+
+#[test]
+fn files_dropped_from_two_folders_are_both_copied() {
+    let env = Real::new("");
+    env.file("one/a.pdf", "a");
+    env.file("two/b.pdf", "b");
+    let mut h = open(&env);
+    let paths = ["one/a.pdf", "gone.pdf", "two/b.pdf"].map(|p| env.path(p));
+    h.state_mut().state.dropped(Side::Right, paths.into());
+    until(&mut h, "the warning", |h| {
+        sees(h, "1 dropped item can't be read")
+    });
+    press(&mut h, "Close");
+    for name in ["a.pdf", "b.pdf"] {
+        until(&mut h, "the question", |h| {
+            sees(h, &format!("Copy {name}?")) && sees(h, "Nothing at the destination")
+        });
+        press(&mut h, "Copy");
+    }
+    until(&mut h, "both", |h| {
+        names(h, Side::Right) == ["a.pdf", "b.pdf"]
+    });
+}
+
+#[test]
+fn retrying_asks_about_files_that_appeared() {
+    let env = Real::new("");
+    env.file("left/f.txt", "from here");
+    env.file("right/f.txt", "made since");
+    let mut h = open(&env);
+    let spec = JobSpec {
+        kind: JobKind::Copy,
+        from: Location::local(&env.path("left")),
+        items: vec![Item {
+            name: "f.txt".into(),
+            is_dir: false,
+            size: 9,
+        }],
+        to: Location::local(&env.path("right")),
+        existing: Existing::Overwrite,
+        per_file_limit: None,
+        dry_run: false,
+    };
+    // As if the file appeared while the job was waiting.
+    h.state_mut()
+        .state
+        .submit(spec, Consent::NOTHING_REPLACED, None);
+    let jobs = h.state().state.core().unwrap().jobs.clone();
+    until(&mut h, "it to stop", |_| {
+        jobs.jobs()
+            .first()
+            .is_some_and(|j| j.state == JobState::Failed)
+    });
+    let read = || std::fs::read_to_string(env.path("right/f.txt")).unwrap();
+    assert_eq!(read(), "made since");
+    h.state_mut().state.screen = Screen::Transfers;
+    h.run_steps(3);
+    press(&mut h, "Retry");
+    until(&mut h, "the question", |h| sees(h, "1 file already there"));
+    press(&mut h, "Copy");
+    until(&mut h, "the copy", |_| {
+        jobs.jobs()[0].state == JobState::Succeeded
+    });
+    assert_eq!((read().as_str(), jobs.jobs().len()), ("from here", 1));
+}
+
+#[test]
+fn a_running_delete_counts_as_work() {
+    let env = Real::new("");
+    env.file("left/f.txt", "x");
+    let mut h = open(&env);
+    h.get_by_label("f.txt").click();
+    h.step();
+    h.key_press(Key::Delete);
+    until(&mut h, "the count", |h| sees(h, "1 file, 1 B"));
+    assert!(!h.state().state.is_busy());
+    let action = Action::Delete {
+        from: Location::local(&env.path("left")),
+        items: vec![Item {
+            name: "f.txt".into(),
+            is_dir: false,
+            size: 1,
+        }],
+        everything: false,
+    };
+    h.state_mut().state.delete(action.approve("").unwrap());
+    assert!(h.state().state.is_busy());
+    until(&mut h, "the end", |h| !h.state().state.is_busy());
+}
+
+#[test]
+fn abandoning_sign_in_leaves_no_remote() {
+    let _turn = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+    let env = Real::new("");
+    let mut h = open(&env);
+    start_sign_in(&mut h);
     assert!(env.config().contains("[dropbox]"));
     press(&mut h, "Cancel");
     until(&mut h, "the clean-up", |_| {
@@ -251,6 +368,7 @@ fn abandoning_sign_in_leaves_no_remote() {
 
 #[test]
 fn an_encrypted_config_is_unlocked() {
+    let _turn = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
     let env = Real::new("[al]\ntype = alias\nremote = /\n");
     let rclone = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
     let echo = if cfg!(windows) {
@@ -288,6 +406,20 @@ fn an_encrypted_config_is_unlocked() {
             .iter()
             .any(|r| r.name == "al")
     });
+
+    // Whatever starts its own rclone must know the password too.
+    env.file("left/new.txt", "x");
+    std::fs::create_dir_all(env.path("right")).unwrap();
+    for (side, name) in [(Side::Left, "left"), (Side::Right, "right")] {
+        let at = Location::local(&env.path(name));
+        h.state_mut().state.open(side, Some(at));
+    }
+    settle(&mut h);
+    h.state_mut().state.sync(Side::Left);
+    until(&mut h, "the preview", |h| sees(h, "Copy 1 file in all"));
+    press(&mut h, "Cancel");
+    start_sign_in(&mut h);
+    press(&mut h, "Cancel");
 }
 
 #[test]

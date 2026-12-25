@@ -135,7 +135,11 @@ impl Editor {
 }
 
 impl State {
+    /// Returns to a setup that is already under way, instead of abandoning it.
     pub fn add_remote(&mut self) {
+        if self.editor.is_some() {
+            return;
+        }
         self.editor = Some(Editor::new(self.next_id()));
         self.load_providers();
     }
@@ -154,6 +158,9 @@ impl State {
                         s.show(Dialog::message("This remote can't be edited", &text));
                         return;
                     };
+                    if s.editor.is_some() {
+                        return;
+                    }
                     let mut e = Editor::new(s.next_id());
                     e.choose(p, &[]);
                     e.name = name;
@@ -223,7 +230,7 @@ impl State {
             e.changes(),
             e.stored.is_none(),
         );
-        self.tasks.run(async move {
+        self.tasks.clone().run_change(self, async move {
             let r = if new {
                 remotes.create(&name, &provider, &values).await
             } else {
@@ -231,8 +238,10 @@ impl State {
             };
             move |s: &mut Self| {
                 let r = r.map(|(wizard, step)| {
-                    if let Some(e) = s.editor.as_mut().filter(|e| e.id == id) {
-                        e.wizard = Some(wizard);
+                    match s.editor.as_mut().filter(|e| e.id == id) {
+                        Some(e) => e.wizard = Some(wizard),
+                        // Cancelled while rclone was still answering.
+                        None => s.discard(wizard),
                     }
                     step
                 });
