@@ -1,8 +1,10 @@
 //! Remotarium's egui interface.
 mod app;
 pub mod backend;
+pub mod desktop;
 pub mod dialogs;
 pub mod format;
+pub mod leaving;
 pub mod pane;
 pub mod screens;
 pub mod state;

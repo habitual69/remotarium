@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui::{
     self, Align, ComboBox, Context, Frame, Id, Key, Layout, Margin, Modal, RichText, ScrollArea,
-    TextEdit, Ui, ViewportCommand,
+    TextEdit, Ui,
 };
 use rt_core::{
     jobs::{Consent, Existing, JobId, JobKind, JobSpec},
@@ -71,7 +71,13 @@ pub enum Dialog {
     RemoveRemote {
         name: String,
     },
-    Quit,
+    /// Closing the window for the first time.
+    Stay,
+    Quit {
+        transfers: bool,
+        /// Files that mounted drives still have to upload. `None` if rclone can't tell.
+        uploads: Option<u64>,
+    },
 }
 
 impl Dialog {
@@ -107,7 +113,9 @@ enum Done {
     Transfer,
     Sync,
     Remove,
+    Stay,
     Quit,
+    QuitLater,
 }
 
 pub fn show(ctx: &Context, s: &mut State) {
@@ -146,17 +154,19 @@ pub fn show(ctx: &Context, s: &mut State) {
     if matches!(done, Done::No) && ctx.input(|i| i.key_pressed(Key::Escape)) {
         done = Done::Close;
     }
-    apply(ctx, s, done);
+    apply(s, done);
 }
 
-fn apply(ctx: &Context, s: &mut State, done: Done) {
+fn apply(s: &mut State, done: Done) {
     match done {
         Done::No => {}
         Done::Close => s.close_dialog(),
         Done::SaveName => s.save_name(),
-        Done::Quit => {
-            s.quitting = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        Done::Stay => s.stay_in_tray(),
+        Done::Quit => s.leave(),
+        Done::QuitLater => {
+            s.dialog = None;
+            s.quit_when_done = true;
         }
         Done::Delete | Done::Transfer | Done::Sync | Done::Remove => {
             let Some(dialog) = s.dialog.take() else {
@@ -375,10 +385,44 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             let done = buttons(ui, |ui| danger_button(ui, "Remove").clicked());
             choose(done, Done::Remove)
         }
-        Dialog::Quit => {
+        Dialog::Stay => {
+            title(ui, "Remotarium keeps running");
+            ui.label("Without its window, it goes on with transfers and keeps drives mounted. You find it near the clock. To end it, choose Quit there.");
+            let mut quit = false;
+            let done = buttons(ui, |ui| {
+                let stay = primary_button(ui, "Close the window").clicked();
+                quit = ui.button("Quit").clicked();
+                stay
+            });
+            if quit {
+                return Done::Quit;
+            }
+            choose(done, Done::Stay)
+        }
+        Dialog::Quit { transfers, uploads } => {
             title(ui, "Quit before this is finished?");
-            ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
-            let done = buttons(ui, |ui| danger_button(ui, "Quit").clicked());
+            if *transfers {
+                ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
+            }
+            match uploads {
+                Some(0) => {}
+                Some(n) => {
+                    let n = format::count(*n as usize, "file");
+                    ui.label(format!("{n} that you saved on a mounted drive still have to be uploaded. If you quit now, they are uploaded the next time you mount it."));
+                }
+                None => {
+                    ui.label("Remotarium can't tell whether everything you saved on a mounted drive is uploaded. Anything left is uploaded the next time you mount it.");
+                }
+            }
+            let mut wait = false;
+            let done = buttons(ui, |ui| {
+                let now = danger_button(ui, "Quit now").clicked();
+                wait = ui.button("Quit when finished").clicked();
+                now
+            });
+            if wait {
+                return Done::QuitLater;
+            }
             choose(done, Done::Quit)
         }
     }

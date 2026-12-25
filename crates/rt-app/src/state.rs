@@ -1,6 +1,7 @@
 //! What the app knows, and what each action does to it. No drawing here.
 use crate::{
     backend::{Core, Tasks, ready},
+    desktop::Desktop,
     dialogs::Dialog,
     format,
     pane::{Load, Pane, Side},
@@ -10,8 +11,9 @@ use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
     installer::{self, Located},
-    jobs::{Consent, JobId, JobKind, JobSpec, JobState},
+    jobs::{Consent, Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
+    mounts::{MountId, MountState},
     preview,
     rc::types::Provider,
     remotes::RemoteInfo,
@@ -74,8 +76,17 @@ pub struct State {
     pub password: String,
     /// Set while a password is being tried; changes once the answer is known.
     unlocking: Option<watch::Receiver<DaemonState>>,
-    /// The person already agreed to quit with transfers running.
+    /// Everything is tidied up, so the window may really close.
     pub quitting: bool,
+    pub leaving: bool,
+    /// Quit as soon as no transfer or upload is left.
+    pub quit_when_done: bool,
+    pub hidden: bool,
+    /// Started with the computer, so nobody has seen the window yet.
+    pub started_hidden: bool,
+    /// The person is looking at this window.
+    pub in_front: bool,
+    pub desktop: Desktop,
     /// Deletes, renames and remote setups under way. Quitting would leave them half done.
     pub changing: usize,
     /// Dropped files from further folders, asked about one after another.
@@ -85,11 +96,13 @@ pub struct State {
     /// Job whose failures are shown in full.
     pub expanded_job: Option<JobId>,
     seen_jobs: HashMap<JobId, JobState>,
+    seen_mounts: HashMap<MountId, MountState>,
     next_tab: u64,
     was_ready: bool,
 }
 
 const RCLONE_KEY: &str = "rclone_path";
+pub const NOTIFY_KEY: &str = "notifications";
 
 impl State {
     pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
@@ -110,11 +123,18 @@ impl State {
             password: String::new(),
             unlocking: None,
             quitting: false,
+            leaving: false,
+            quit_when_done: false,
+            hidden: false,
+            started_hidden: false,
+            in_front: true,
+            desktop: Desktop::default(),
             changing: 0,
             waiting: VecDeque::new(),
             retrying: None,
             expanded_job: None,
             seen_jobs: HashMap::new(),
+            seen_mounts: HashMap::new(),
             next_tab: 2,
             was_ready: false,
         }
@@ -257,15 +277,39 @@ impl State {
         {
             self.check(spec, true, None);
         }
+        self.quit_if_done();
+        let stuck = match &self.phase {
+            Phase::NeedRclone(_) => true,
+            Phase::Running(c) => matches!(
+                *c.daemon_state.borrow(),
+                DaemonState::NeedsConfigPassword { .. }
+            ),
+            _ => false,
+        };
+        if stuck && std::mem::take(&mut self.started_hidden) {
+            self.show_window();
+        }
         let Some(core) = self.core() else { return };
+        let mounts = core.mounts.list();
         let state = core.daemon_state.borrow().clone();
         let ready = matches!(state, DaemonState::Ready { .. });
         let jobs = core.jobs.jobs();
-        let mut refresh = vec![];
+        let (mut refresh, mut ended) = (vec![], vec![]);
         for job in &jobs {
             let before = self.seen_jobs.insert(job.id, job.state);
             if before != Some(job.state) && job.state.is_finished() {
                 refresh.extend([job.spec.to.clone(), job.spec.from.clone()]);
+                ended.push(job);
+            }
+        }
+        self.tell_about(&ended);
+        for m in mounts {
+            let before = self.seen_mounts.insert(m.spec.id, m.state.clone());
+            if let MountState::Failed(why) = &m.state
+                && before.as_ref() != Some(&m.state)
+            {
+                let title = format!("{} is not mounted", m.spec.from.name());
+                self.tell(&title, &sentence(why));
             }
         }
         for place in refresh {
@@ -283,6 +327,77 @@ impl State {
             self.load_places();
         }
         self.was_ready = ready;
+    }
+
+    /// Reports finished transfers to someone who is not looking.
+    fn tell_about(&self, ended: &[&Job]) {
+        let failed = ended.iter().filter(|j| j.state != JobState::Succeeded);
+        let (title, body) = match ended {
+            [] => return,
+            [j] if j.state == JobState::Cancelled => return,
+            [j] => {
+                let done = j.state == JobState::Succeeded;
+                let title = if done { "Finished" } else { "Not finished" };
+                let why = j.error.as_deref().filter(|_| !done).unwrap_or_default();
+                let body = format!("{}\n{}", job_title(&j.spec), sentence(why));
+                (title.to_owned(), body)
+            }
+            all => {
+                let title = format!("{} finished", format::count(all.len(), "transfer"));
+                let body = match failed.count() {
+                    0 => String::new(),
+                    n => format!("{n} of them with problems"),
+                };
+                (title, body)
+            }
+        };
+        self.tell(&title, body.trim());
+    }
+
+    fn tell(&self, title: &str, body: &str) {
+        let wanted = || self.flag(NOTIFY_KEY, true);
+        if let Some(notify) = &self.desktop.notify
+            && (self.hidden || !self.in_front)
+            && wanted()
+        {
+            notify(title, body);
+        }
+    }
+
+    /// A saved yes or no.
+    pub fn flag(&self, key: &str, default: bool) -> bool {
+        let saved = self.store.setting(key).ok().flatten();
+        saved.map_or(default, |v| v == "yes")
+    }
+    pub fn set_flag(&mut self, key: &str, on: bool) {
+        let value = if on { "yes" } else { "no" };
+        if let Err(e) = self.store.set_setting(key, Some(value)) {
+            self.notify(e.to_string());
+        }
+    }
+
+    /// What goes on, in one line.
+    pub fn summary(&self) -> String {
+        let mut parts = vec![];
+        match self.active_jobs() {
+            0 => {}
+            n => parts.push(format::count(n, "transfer")),
+        }
+        let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
+        match mounts.iter().filter(|m| m.state.is_on()).count() {
+            0 => {}
+            n => parts.push(format!("{} mounted", format::count(n, "drive"))),
+        }
+        if parts.is_empty() {
+            return "Remotarium".into();
+        }
+        format!("Remotarium: {}", parts.join(", "))
+    }
+
+    pub fn toggle_queue(&mut self) {
+        if let Some(jobs) = self.core().map(|c| c.jobs.clone()) {
+            jobs.set_paused(!jobs.is_paused());
+        }
     }
 
     // Browsing
@@ -960,7 +1075,7 @@ pub fn job_title(spec: &JobSpec) -> String {
         [one] => format!("{verb} {}", one.name),
         [first, second] => format!("{verb} {} and {}", first.name, second.name),
         [first, rest @ ..] => format!("{verb} {} and {} more", first.name, rest.len()),
-        [] => verb.into(),
+        [] => format!("{verb} everything in {}", spec.from.name()),
     }
 }
 

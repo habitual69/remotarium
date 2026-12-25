@@ -1,15 +1,15 @@
 //! The window: startup, the frame around every screen, and shutdown.
 use crate::{
     backend::{Core, Tasks, Update},
+    desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
+    leaving,
     screens::{files, remotes, settings, setup, shell, transfers},
     state::{Screen, State},
     theme::{self, Tokens},
 };
-use eframe::egui::{
-    self, Align2, Area, CentralPanel, Context, Frame, Id, Margin, Order, ViewportCommand,
-};
-use rt_core::{paths, store::Store};
+use eframe::egui::{self, Align2, Area, CentralPanel, Context, Frame, Id, Margin, Order};
+use rt_core::store::Store;
 use std::{
     error::Error,
     path::PathBuf,
@@ -21,14 +21,19 @@ use tokio::runtime::Runtime;
 pub struct App {
     pub state: State,
     updates: Receiver<Update>,
+    tray: Option<Tray>,
     runtime: Option<Runtime>,
 }
 
 type Failure = Box<dyn Error + Send + Sync>;
 
 impl App {
-    pub fn new(ctx: &Context) -> Result<Self, Failure> {
-        let data = paths::data_dir()?;
+    pub fn new(
+        ctx: &Context,
+        data: PathBuf,
+        instance: Option<Instance>,
+        hidden: bool,
+    ) -> Result<Self, Failure> {
         let (store, problem) = match Store::open(&data.join("remotarium.db")) {
             Ok(s) => (s, None),
             // Still usable without history. The file is left as it is.
@@ -43,6 +48,20 @@ impl App {
                 text: "Remotarium works, but will not remember changes this time.".into(),
                 details: p,
             });
+        }
+        let tasks = app.state.tasks.clone();
+        app.tray = Tray::new(&tasks);
+        app.state.desktop = Desktop {
+            tray: app.tray.is_some(),
+            notify: Some(Box::new(notify::system)),
+            login: login::system(),
+        };
+        if hidden && app.state.desktop.tray {
+            app.state.started_hidden = true;
+            app.state.hide_window();
+        }
+        if let Some(i) = instance {
+            i.serve(move || tasks.send(State::show_window));
         }
         app.state.locate();
         Ok(app)
@@ -70,6 +89,7 @@ impl App {
         Ok(Self {
             state: State::new(tasks, Arc::new(store), data),
             updates,
+            tray: None,
             runtime: Some(runtime),
         })
     }
@@ -81,10 +101,16 @@ impl eframe::App for App {
             update(&mut self.state);
         }
         self.state.tick();
-        let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing && !self.state.quitting && self.state.is_busy() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.state.show(Dialog::Quit);
+        let (closing, focused) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.close_requested(), v.focused)
+        });
+        self.state.in_front = focused.unwrap_or(true);
+        if closing && !self.state.quitting {
+            self.state.window_closed();
+        }
+        if let Some(tray) = &mut self.tray {
+            tray.update(&self.state);
         }
     }
 
@@ -145,7 +171,7 @@ fn notice(ctx: &Context, s: &mut State) {
 }
 
 impl Drop for App {
-    /// Leaves neither an rclone process nor a half-made remote behind.
+    /// For when the system closes us without asking. Usually there is nothing left to do.
     fn drop(&mut self) {
         let Some(runtime) = self.runtime.take() else {
             return;
@@ -155,17 +181,10 @@ impl Drop for App {
             .editor
             .take()
             .and_then(remotes::Editor::into_wizard);
-        let daemon = self.state.core().and_then(|c| c.daemon.clone());
+        let core = self.state.core().cloned();
         runtime.block_on(async {
-            let tidy = async {
-                if let Some(w) = wizard {
-                    let _ = w.cancel().await;
-                }
-                if let Some(d) = daemon {
-                    d.shutdown().await;
-                }
-            };
-            let _ = tokio::time::timeout(Duration::from_secs(6), tidy).await;
+            let tidy = leaving::tidy(core, wizard);
+            let _ = tokio::time::timeout(Duration::from_secs(8), tidy).await;
         });
         runtime.shutdown_timeout(Duration::from_secs(1));
     }

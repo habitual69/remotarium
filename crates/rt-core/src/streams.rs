@@ -88,6 +88,9 @@ impl Streams {
             .collect())
     }
 
+    pub async fn is_empty(&self) -> bool {
+        self.0.servers.lock().await.is_empty()
+    }
     pub async fn stop_all(&self) {
         for (_, s) in self.0.servers.lock().await.drain() {
             let body = json!({ "id": s.id });

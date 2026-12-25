@@ -274,7 +274,8 @@ fn served_url(line: &str) -> Option<String> {
     Some(rest.split_whitespace().next()?.to_owned())
 }
 
-pub(crate) fn secret() -> Result<String, getrandom::Error> {
+/// 48 characters that nobody can guess.
+pub fn secret() -> Result<String, getrandom::Error> {
     let mut b = [0u8; 24];
     getrandom::fill(&mut b)?;
     Ok(b.iter().map(|b| format!("{b:02x}")).collect())

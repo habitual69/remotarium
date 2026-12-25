@@ -6,8 +6,8 @@ use crate::{
     widgets::job_row,
 };
 use eframe::egui::{
-    self, Align2, Button, Color32, CornerRadius, Frame, Label, Margin, Panel, ProgressBar, Rect,
-    RichText, Sense, Stroke, Ui, pos2, vec2,
+    self, Align2, Button, Color32, CornerRadius, Frame, Id, Label, Margin, Panel, ProgressBar,
+    Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::daemon::DaemonState;
@@ -180,8 +180,31 @@ pub fn transfer_bar(ui: &mut Ui, s: &mut State) {
 }
 
 /// Says that rclone is down, with a way out.
+/// Something that is not over yet, above every screen.
+fn banner(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    let t = Tokens::of(ui);
+    Panel::top(Id::unique(id))
+        .resizable(false)
+        .frame(
+            Frame::new()
+                .fill(t.panel)
+                .inner_margin(Margin::symmetric(16, 8)),
+        )
+        .show(ui, add);
+}
+
 pub fn trouble(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
+    if s.quit_when_done {
+        banner(ui, "quit_when_done", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Remotarium quits when everything is finished.");
+                if ui.button("Keep it open").clicked() {
+                    s.quit_when_done = false;
+                }
+            });
+        });
+    }
     let (text, details) = match s.daemon_state() {
         Some(DaemonState::Restarting { .. }) => ("rclone stopped. Restarting it…", None),
         Some(DaemonState::Failed(e)) => (
@@ -190,25 +213,18 @@ pub fn trouble(ui: &mut Ui, s: &mut State) {
         ),
         _ => return,
     };
-    Panel::top("trouble")
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(t.panel)
-                .inner_margin(Margin::symmetric(16, 8)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::WARNING).size(18.0).color(t.warn));
-                ui.label(text);
-                if details.is_some() && ui.button("Start again").clicked() {
-                    s.locate();
-                }
-            });
-            if let Some(d) = details {
-                fold(ui, &d);
+    banner(ui, "trouble", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::WARNING).size(18.0).color(t.warn));
+            ui.label(text);
+            if details.is_some() && ui.button("Start again").clicked() {
+                s.locate();
             }
         });
+        if let Some(d) = details {
+            fold(ui, &d);
+        }
+    });
 }
 
 pub fn progress(ui: &mut Ui, value: f32, width: f32) {

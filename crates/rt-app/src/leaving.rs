@@ -1,0 +1,137 @@
+//! Hiding the window, and quitting without leaving anything behind or half done.
+use crate::{
+    backend::Core,
+    dialogs::Dialog,
+    screens::remotes::Editor,
+    state::{Phase, State},
+};
+use eframe::egui::ViewportCommand::{CancelClose, Close, Focus, Minimized, Visible};
+use rt_core::{mounts::MountState, remotes::RemoteWizard};
+use std::time::Duration;
+use tokio::time::timeout;
+
+/// Set once the person knows that closing the window does not quit.
+const TOLD_KEY: &str = "told_about_tray";
+
+impl State {
+    pub fn show_window(&mut self) {
+        self.hidden = false;
+        self.tasks.window([Visible(true), Minimized(false), Focus]);
+    }
+    pub fn hide_window(&mut self) {
+        self.hidden = true;
+        self.tasks.window([Visible(false)]);
+    }
+
+    /// The person closed the window.
+    pub fn window_closed(&mut self) {
+        self.tasks.window([CancelClose]);
+        if !self.desktop.tray {
+            self.ask_quit();
+        } else if self.store.setting(TOLD_KEY).ok().flatten().is_some() {
+            self.hide_window();
+        } else {
+            self.show(Dialog::Stay);
+        }
+    }
+    pub fn stay_in_tray(&mut self) {
+        self.dialog = None;
+        if let Err(e) = self.store.set_setting(TOLD_KEY, Some("yes")) {
+            self.notify(e.to_string());
+        }
+        self.hide_window();
+    }
+
+    /// Quits, or asks first if something would be cut off.
+    pub fn ask_quit(&mut self) {
+        self.quit_when_done = false;
+        if self.leaving {
+            return;
+        }
+        let core = self.core().cloned();
+        let transfers = self.is_busy();
+        self.tasks.run(async move {
+            let uploads = match &core {
+                Some(c) => uploads(c).await,
+                None => Some(0),
+            };
+            move |s: &mut Self| {
+                if transfers || uploads != Some(0) {
+                    s.show_window();
+                    s.show(Dialog::Quit { transfers, uploads });
+                } else {
+                    s.leave();
+                }
+            }
+        });
+    }
+
+    /// Called on every frame.
+    pub fn quit_if_done(&mut self) {
+        let waits = |s: &MountState| match s {
+            MountState::On { pending, .. } => pending.is_some_and(|n| n > 0),
+            MountState::Unmounting { .. } | MountState::Mounting => true,
+            _ => false,
+        };
+        let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
+        if self.quit_when_done && !self.is_busy() && !mounts.iter().any(|m| waits(&m.state)) {
+            // Looks again, more closely.
+            self.ask_quit();
+        }
+    }
+
+    /// Quits. The window goes at once, the rest is tidied up behind it.
+    pub fn leave(&mut self) {
+        if std::mem::replace(&mut self.leaving, true) {
+            return;
+        }
+        self.dialog = None;
+        self.hide_window();
+        let wizard = self.editor.take().and_then(Editor::into_wizard);
+        let core = match std::mem::replace(&mut self.phase, Phase::Locating) {
+            Phase::Running(core) => Some(*core),
+            _ => None,
+        };
+        self.tasks.run(async move {
+            let _ = timeout(Duration::from_secs(40), tidy(core, wizard)).await;
+            |s: &mut Self| {
+                s.quitting = true;
+                s.tasks.window([Close]);
+            }
+        });
+    }
+}
+
+/// How many files wait to be uploaded from mounted drives. `None` if rclone can't tell.
+async fn uploads(core: &Core) -> Option<u64> {
+    let count = async || {
+        let mut sum = Some(0);
+        for m in core.mounts.list().iter().filter(|m| m.state.is_on()) {
+            let n = timeout(Duration::from_secs(5), core.mounts.pending(m.spec.id));
+            sum = sum.zip(n.await.unwrap_or(None)).map(|(a, b)| a + b);
+        }
+        sum
+    };
+    match count().await {
+        // rclone can't tell while a player has the same folder open.
+        None if !core.streams.is_empty().await => {
+            core.streams.stop_all().await;
+            count().await
+        }
+        n => n,
+    }
+}
+
+/// Leaves neither a half-made remote, nor a drive, nor an rclone process behind.
+pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
+    if let Some(w) = wizard {
+        let _ = w.cancel().await;
+    }
+    let Some(core) = core else { return };
+    core.streams.stop_all().await;
+    // A drive that does not go by itself goes with rclone.
+    core.mounts.unmount_all().await;
+    if let Some(d) = core.daemon {
+        d.shutdown().await;
+    }
+}

@@ -75,7 +75,7 @@ impl Real {
             // Mounts and streams must not touch the user's own cache.
             env: vec![(
                 "RCLONE_CACHE_DIR".into(),
-                dir.path().join("cache").to_string_lossy().into(),
+                self.path("cache").to_string_lossy().into(),
             )],
         };
         let data = self.path("data");

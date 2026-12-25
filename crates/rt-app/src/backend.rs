@@ -1,14 +1,16 @@
 //! Connects the interface to the engine without ever blocking it.
 use crate::state::State;
-use eframe::egui::{Context, OpenUrl};
+use eframe::egui::{Context, OpenUrl, ViewportCommand, ViewportId};
 use rt_core::{
     cli::Rclone,
     daemon::{Daemon, DaemonState},
     files::FileOps,
     jobs::JobManager,
+    mounts::Mounts,
     rc::Client,
     remotes::Remotes,
     store::{Store, StoreError},
+    streams::Streams,
 };
 use std::{
     future::Future,
@@ -59,6 +61,14 @@ impl Tasks {
         self.ctx.request_repaint();
     }
 
+    /// Asks something of the window. Works while it is hidden, too.
+    pub fn window(&self, commands: impl IntoIterator<Item = ViewportCommand>) {
+        for c in commands {
+            self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
+        }
+        self.ctx.request_repaint();
+    }
+
     /// Like [`run`](Self::run), for changes that quitting would cut in half.
     pub fn run_change<F, U>(&self, state: &mut State, work: F)
     where
@@ -102,6 +112,8 @@ pub struct Core {
     pub files: FileOps,
     pub jobs: JobManager,
     pub remotes: Remotes,
+    pub mounts: Mounts,
+    pub streams: Streams,
     /// Missing in tests that fake rclone's replies.
     pub daemon: Option<Arc<Daemon>>,
 }
@@ -129,12 +141,17 @@ impl Core {
         daemon: Option<Arc<Daemon>>,
     ) -> Result<Self, StoreError> {
         let _inside = tasks.handle.enter();
+        let (d, saved) = (daemon_state.clone(), store.clone());
+        let mounts = Mounts::new(client.clone(), d, saved, data.join("mounts"))?;
         let jobs = JobManager::new(client.clone(), rclone.clone(), daemon_state.clone(), store)?;
         tasks.repaint_on(daemon_state.clone());
         tasks.repaint_on(jobs.changes());
+        tasks.repaint_on(mounts.changes());
         Ok(Self {
             files: FileOps(client.clone()),
             remotes: Remotes::new(client.clone(), rclone.clone(), data.join("backups")),
+            streams: Streams::new(client.clone()),
+            mounts,
             rclone,
             client,
             daemon_state,
