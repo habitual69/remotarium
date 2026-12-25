@@ -7,6 +7,7 @@ use crate::{
     },
     pane::Side,
     state::{State, job_title, sentence},
+    widgets::transfer_options::Matching,
 };
 use rt_core::{
     command_line::{self, Shell},
@@ -145,7 +146,7 @@ impl State {
             Some(Dialog::Sync(d)) => {
                 d.task.abort();
                 d.preview = None;
-                d.checked = (d.spec.options.clone(), d.spec.existing);
+                d.checked = d.now();
                 let (id, spec) = (self.dialog_id, d.spec.clone());
                 let task = self.preview_sync(id, spec);
                 if let (Some(Dialog::Sync(d)), Some(task)) = (&mut self.dialog, task) {
@@ -183,7 +184,7 @@ impl State {
             return;
         };
         let Some(job) = core.jobs.job(id) else { return };
-        if job.spec.kind == JobKind::Sync {
+        if job.spec.kind.is_sync() {
             return self.ask_sync(job.spec);
         }
         if self.retrying.replace(id) == Some(id) {
@@ -206,8 +207,9 @@ impl State {
         });
     }
 
-    /// Shows what making the other pane's folder identical to this one would do.
-    pub fn sync(&mut self, from: Side) {
+    /// Shows what making the other pane's folder identical to this one would do, or both
+    /// folders to each other.
+    pub fn sync(&mut self, from: Side, kind: JobKind) {
         let places = (
             self.pane(from).tab().at.clone(),
             self.pane(from.other()).tab().at.clone(),
@@ -215,7 +217,7 @@ impl State {
         let (Some(from), Some(to)) = places else {
             return self.notify("Open a folder in both panes first.");
         };
-        self.ask_sync(JobSpec::new(JobKind::Sync, from, vec![], to));
+        self.ask_sync(JobSpec::new(kind, from, vec![], to));
     }
 
     pub fn ask_sync(&mut self, spec: JobSpec) {
@@ -241,6 +243,43 @@ impl State {
                 }
             }
         }))
+    }
+
+    /// Lists what the filters in the open dialog take and skip.
+    pub fn show_matches(&mut self) {
+        let (id, core) = (self.dialog_id, self.core().cloned());
+        let (Some(core), Some(dialog)) = (core, &mut self.dialog) else {
+            return;
+        };
+        let spec = match dialog.spec() {
+            Some(Ok(s)) => s,
+            Some(Err(e)) => return self.notify(e),
+            None => return,
+        };
+        let options = spec.options.clone();
+        let task = self.tasks.run(async move {
+            ready(&core.daemon_state).await;
+            let r = preview::matches(&core.client, &spec).await;
+            move |s: &mut Self| {
+                let draft = s.dialog_for(id).and_then(Dialog::draft);
+                // Only if nobody asked for something else meanwhile.
+                if let Some(m) = draft.and_then(|d| d.matching.as_mut())
+                    && m.options == spec.options
+                {
+                    m.found = Some(r.map_err(|e| e.to_string()));
+                }
+            }
+        });
+        if let Some(d) = self.dialog.as_mut().and_then(Dialog::draft) {
+            if let Some(old) = d.matching.take() {
+                old.task.abort();
+            }
+            d.matching = Some(Matching {
+                options,
+                task,
+                found: None,
+            });
+        }
     }
 
     /// Puts the rclone command that does the same on the clipboard.

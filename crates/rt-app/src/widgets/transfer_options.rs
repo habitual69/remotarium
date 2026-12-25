@@ -1,10 +1,16 @@
 //! rclone's options for one transfer: fields for the common ones, text for all others.
 use super::option_form::input;
+use crate::{
+    dialogs::{list, problem, waiting},
+    format,
+};
 use eframe::egui::{ComboBox, Grid, Margin, Response, TextEdit, Ui};
 use rt_core::{
     jobs::JobKind,
     options::{OptionError, Options},
+    preview::Matches,
 };
+use tokio::task::AbortHandle;
 
 /// Options with one value, and what an example looks like.
 const SINGLE: [(&str, &str, &str); 5] = [
@@ -44,6 +50,15 @@ impl Compare {
     }
 }
 
+/// Which files the filters take, once somebody asked.
+#[derive(Debug, Clone)]
+pub struct Matching {
+    /// What this is about.
+    pub options: Options,
+    pub task: AbortHandle,
+    pub found: Option<Result<Matches, String>>,
+}
+
 /// Options while they are being edited.
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
@@ -55,6 +70,9 @@ pub struct Draft {
     delete_excluded: bool,
     /// Everything the fields can't express, as flags.
     other: String,
+    pub matching: Option<Matching>,
+    /// The button for that was pressed.
+    pub asked: bool,
 }
 
 impl Draft {
@@ -139,6 +157,32 @@ impl Draft {
             .num_columns(2)
             .spacing([14.0, 8.0])
             .show(ui, |ui| self.fields(ui, kind));
+        self.matches(ui);
+    }
+
+    fn matches(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        self.asked = ui.button("Show which files match").clicked();
+        let options = self.options().ok();
+        let about = |m: &&Matching| options.as_ref() == Some(&m.options);
+        let Some(m) = self.matching.as_ref().filter(about) else {
+            return;
+        };
+        match &m.found {
+            None => waiting(ui, "Looking at the files…"),
+            Some(Err(e)) => problem(ui, "The files could not be listed.", e),
+            Some(Ok(m)) => {
+                for (id, files, text) in [
+                    ("taken", &m.taken, "taken"),
+                    ("skipped", &m.skipped, "skipped"),
+                ] {
+                    ui.label(format!("{} {text}", format::count(files.len(), "file")));
+                    if !files.is_empty() {
+                        list(ui, id, files.len(), |i| files[i].clone());
+                    }
+                }
+            }
+        }
     }
 
     fn fields(&mut self, ui: &mut Ui, kind: JobKind) {

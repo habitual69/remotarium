@@ -19,6 +19,7 @@ use rt_core::{
     options::Options,
     preview::{Conflict, Preview},
     tasks::Task,
+    two_way::Prefer,
 };
 use std::time::Instant;
 use tokio::task::AbortHandle;
@@ -49,7 +50,7 @@ pub struct Transfer {
     pub ask: bool,
     pub opened: Instant,
     pub task: AbortHandle,
-    draft: Draft,
+    pub draft: Draft,
 }
 
 impl Transfer {
@@ -78,14 +79,17 @@ impl Transfer {
     }
 }
 
+/// Everything about a sync that changes its preview.
+type Checked = (Options, Existing, Prefer);
+
 pub struct Sync {
     pub spec: JobSpec,
     pub preview: Option<Result<Preview, String>>,
     /// What `preview` is about.
-    pub checked: (Options, Existing),
+    pub checked: Checked,
     pub typed: String,
     pub task: AbortHandle,
-    draft: Draft,
+    pub draft: Draft,
 }
 
 impl Sync {
@@ -95,7 +99,7 @@ impl Sync {
             spec.options = o;
         }
         Self {
-            checked: (spec.options.clone(), spec.existing),
+            checked: (spec.options.clone(), spec.existing, spec.prefer),
             spec,
             preview: None,
             typed: String::new(),
@@ -104,7 +108,11 @@ impl Sync {
         }
     }
     pub fn changed(&self) -> bool {
-        self.checked != (self.spec.options.clone(), self.spec.existing)
+        self.checked != self.now()
+    }
+    pub fn now(&self) -> Checked {
+        let s = &self.spec;
+        (s.options.clone(), s.existing, s.prefer)
     }
 }
 
@@ -113,7 +121,7 @@ pub struct Edit {
     pub task: Task,
     from: String,
     to: String,
-    draft: Draft,
+    pub draft: Draft,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -138,6 +146,7 @@ impl Edit {
             name: String::new(),
             spec,
             last_run: None,
+            schedule: None,
         });
         (e.from, e.to) = Default::default();
         e
@@ -150,23 +159,28 @@ impl Edit {
         if task.name.is_empty() {
             return Err("Give the task a name.".into());
         }
+        task.spec = self.filled()?;
+        Ok(task)
+    }
+
+    pub fn filled(&self) -> Result<JobSpec, String> {
+        let mut spec = self.task.spec.clone();
         let place = |field: &str, text: &str| {
             Location::parse(text).ok_or(format!(
                 "{field} must be a remote with a folder, such as gdrive:Photos, or a full path on this computer."
             ))
         };
-        let spec = &mut task.spec;
         spec.from = place("From", &self.from)?;
         spec.to = place("To", &self.to)?;
-        spec.whole = spec.items.is_empty() && spec.kind != JobKind::Sync;
+        spec.whole = spec.items.is_empty() && !spec.kind.is_sync();
         spec.options = self.draft.options().map_err(|e| sentence(&e.to_string()))?;
         spec.check().map_err(|e| sentence(&e.to_string()))?;
-        Ok(task)
+        Ok(spec)
     }
 }
 
 /// Everything between the title and the buttons, which must stay on the screen.
-fn scrolled<R>(ui: &mut Ui, below: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn scrolled<R>(ui: &mut Ui, below: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let most = (ui.ctx().content_rect().height() - 130.0 - below).max(140.0);
     let area = ScrollArea::vertical().id_salt("scrolled").max_height(most);
     area.auto_shrink([false, true]).show(ui, add).inner
@@ -231,7 +245,7 @@ fn found(ui: &mut Ui, d: &mut Transfer) -> bool {
         Check::Found(c) => {
             let shown = d.preview.as_ref().filter(|_| !changed);
             match shown {
-                Some(Ok(p)) => changes(ui, p, false),
+                Some(Ok(p)) => changes(ui, p, &d.spec),
                 Some(Err(e)) => problem(ui, "There is no preview.", e),
                 None if c.is_empty() => {
                     let text = "Nothing at the destination will be replaced.";
@@ -253,13 +267,26 @@ fn found(ui: &mut Ui, d: &mut Transfer) -> bool {
 }
 
 pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
-    title(ui, &format!("Sync {}?", d.spec.from.name()));
+    let both = d.spec.kind == JobKind::TwoWay;
+    if both {
+        title(ui, "Keep both folders the same?");
+    } else {
+        title(ui, &format!("Sync {}?", d.spec.from.name()));
+    }
     let changed = d.changed();
     let (ok, ready, valid) = scrolled(ui, 90.0, |ui| {
         // Without a preview nothing can be approved yet, but the risk is the same.
-        let action = d.spec.sync_action(Preview::default());
+        let known = d.preview.as_ref().and_then(|p| p.as_ref().ok());
+        let first = known.is_some_and(|p| p.first);
+        let action = d.spec.sync_action(Preview {
+            first,
+            ..Default::default()
+        });
         let ok = risk(ui, &action, &mut d.typed, false);
         let mut ready = false;
+        if both {
+            prefer(ui, &mut d.spec);
+        }
         match &d.preview {
             None => waiting(ui, "Checking what would change…"),
             Some(_) if changed => {
@@ -268,7 +295,7 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
             Some(Err(e)) => problem(ui, "This could not be checked, so it can't start.", e),
             Some(Ok(p)) => {
                 ready = true;
-                changes(ui, p, true);
+                changes(ui, p, &d.spec);
             }
         }
         ui.add_space(6.0);
@@ -354,7 +381,94 @@ fn extras(ui: &mut Ui, valid: bool, preview: bool) -> Option<Done> {
     done
 }
 
-fn changes(ui: &mut Ui, p: &Preview, sync: bool) {
+/// Which version keeps its name if both sides changed.
+fn prefer(ui: &mut Ui, spec: &mut JobSpec) {
+    ui.add_space(4.0);
+    ui.label("If a file changed on both sides, this version wins:");
+    for (choice, text) in [
+        (Prefer::Newer, "The newer one".to_owned()),
+        (Prefer::From, format!("The one in {}", spec.from.display())),
+        (Prefer::To, format!("The one in {}", spec.to.display())),
+    ] {
+        ui.radio_value(&mut spec.prefer, choice, text);
+    }
+    let t = Tokens::of(ui);
+    let text = "The other version is kept next to it, with “conflict” in its name.";
+    ui.label(RichText::new(text).color(t.muted));
+    ui.add_space(6.0);
+}
+
+/// What a two-way sync does on each side.
+fn both_changes(ui: &mut Ui, p: &Preview, spec: &JobSpec) {
+    let t = Tokens::of(ui);
+    let head = |ui: &mut Ui, text: String, color| {
+        ui.label(RichText::new(text).font(semibold(14.0)).color(color));
+    };
+    let nothing = [&p.copies, &p.deletes, &p.back, &p.back_deletes, &p.both];
+    if nothing.iter().all(|l| l.is_empty()) {
+        ui.label("Both folders are the same already.");
+        return;
+    }
+    if p.drastic {
+        let text = "Every file changed, or more than half are deleted. Look at the lists before you go on.";
+        head(ui, text.into(), t.danger);
+    }
+    for (id, place, copies, deletes) in [
+        ("to", &spec.to, &p.copies, &p.deletes),
+        ("from", &spec.from, &p.back, &p.back_deletes),
+    ] {
+        if copies.is_empty() && deletes.is_empty() {
+            continue;
+        }
+        head(ui, format!("In {}", place.display()), t.text);
+        if !copies.is_empty() {
+            let n = format::count(copies.len(), "file");
+            ui.label(format!("Add or replace {n}:"));
+            list(ui, &format!("{id}_copies"), copies.len(), |i| {
+                copies[i].clone()
+            });
+        }
+        if !deletes.is_empty() {
+            let n = format::count(deletes.len(), "item");
+            ui.label(RichText::new(format!("Delete {n}:")).color(t.danger));
+            list(ui, &format!("{id}_deletes"), deletes.len(), |i| {
+                deletes[i].clone()
+            });
+        }
+    }
+    if !p.both.is_empty() {
+        let n = format::count(p.both.len(), "file");
+        head(ui, format!("Changed on both sides: {n}"), t.warn);
+        list(ui, "both", p.both.len(), |i| p.both[i].clone());
+    }
+    replaces(ui, p);
+}
+
+/// Losing newer work matters most, so it comes first.
+fn replaces(ui: &mut Ui, p: &Preview) {
+    if p.replaces.is_empty() {
+        return;
+    }
+    let t = Tokens::of(ui);
+    let n = format::count(p.replaces.len(), "file");
+    let text = RichText::new(format!("Replace {n}:"));
+    ui.label(text.font(semibold(14.0)).color(t.warn));
+    let (newer, older): (Vec<_>, Vec<_>) = p.replaces.iter().partition(|c| c.loses_newer());
+    if !newer.is_empty() {
+        let n = format::count(newer.len(), "file");
+        ui.label(format!(
+            "{n} at the destination would be replaced by an older one."
+        ));
+    }
+    let all: Vec<_> = newer.into_iter().chain(older).collect();
+    list(ui, "replaces", all.len(), |i| replaced(all[i]));
+}
+
+pub(super) fn changes(ui: &mut Ui, p: &Preview, spec: &JobSpec) {
+    if spec.kind == JobKind::TwoWay {
+        return both_changes(ui, p, spec);
+    }
+    let sync = spec.kind == JobKind::Sync;
     let t = Tokens::of(ui);
     let new = p.copies.len().saturating_sub(p.replaces.len());
     let head = |ui: &mut Ui, text: String, color| {
@@ -371,20 +485,7 @@ fn changes(ui: &mut Ui, p: &Preview, sync: bool) {
             list(ui, "copies", p.copies.len(), |i| p.copies[i].clone());
         });
     }
-    if !p.replaces.is_empty() {
-        let n = format::count(p.replaces.len(), "file");
-        head(ui, format!("Replace {n}:"), t.warn);
-        // Losing newer work matters most, so it comes first.
-        let (newer, older): (Vec<_>, Vec<_>) = p.replaces.iter().partition(|c| c.loses_newer());
-        if !newer.is_empty() {
-            let n = format::count(newer.len(), "file");
-            ui.label(format!(
-                "{n} at the destination would be replaced by an older one."
-            ));
-        }
-        let all: Vec<_> = newer.into_iter().chain(older).collect();
-        list(ui, "replaces", all.len(), |i| replaced(all[i]));
-    }
+    replaces(ui, p);
     if !sync {
     } else if p.deletes.is_empty() {
         ui.label("Nothing will be deleted.");
@@ -483,9 +584,10 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
             (JobKind::Copy, "Copy"),
             (JobKind::Move, "Move"),
             (JobKind::Sync, "Sync"),
+            (JobKind::TwoWay, "Two-way sync"),
         ] {
             // A sync always covers a whole folder.
-            if kind != JobKind::Sync || spec.items.is_empty() {
+            if !kind.is_sync() || spec.items.is_empty() {
                 ui.radio_value(&mut spec.kind, kind, text);
             }
         }
@@ -501,11 +603,17 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
         ([], JobKind::Sync) => {
             "Makes “To” identical to “From”, and shows what it would change first.".into()
         }
+        ([], JobKind::TwoWay) => {
+            "Makes changes on either side on the other one, and shows them first.".into()
+        }
         ([], _) => "Everything inside “From” goes into “To”.".into(),
         (names, _) => format!("Only: {}", names.join(", ")),
     };
     ui.label(RichText::new(what).color(t.muted));
-    if spec.kind != JobKind::Sync {
+    if spec.kind == JobKind::TwoWay {
+        prefer(ui, spec);
+    }
+    if !spec.kind.is_sync() {
         ui.add_space(4.0);
         ui.label("If files are already there with different contents:");
         existing(ui, spec);

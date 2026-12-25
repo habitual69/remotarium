@@ -59,9 +59,17 @@ impl State {
                 None => Some(0),
             };
             move |s: &mut Self| {
-                if transfers || uploads != Some(0) {
+                let shares = s.shared();
+                let on = |t: &&rt_core::tasks::Task| t.schedule.as_ref().is_some_and(|s| s.on);
+                let schedules = s.saved.iter().filter(on).count();
+                if transfers || uploads != Some(0) || shares + schedules > 0 {
                     s.show_window();
-                    s.show(Dialog::Quit { transfers, uploads });
+                    s.show(Dialog::Quit {
+                        transfers,
+                        uploads,
+                        shares,
+                        schedules,
+                    });
                 } else {
                     s.leave();
                 }
@@ -158,7 +166,9 @@ pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
         let _ = w.cancel().await;
     }
     let Some(core) = core else { return };
+    core.clock.stop();
     core.streams.stop_all().await;
+    core.shares.stop_all().await;
     // A drive that does not go by itself goes with rclone.
     core.mounts.unmount_all().await;
     if let Some(d) = core.daemon {

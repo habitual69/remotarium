@@ -202,7 +202,7 @@ fn sync_shows_deletions_before_doing_them() {
     env.file("left/new.txt", "x");
     env.file("right/only here.txt", "x");
     let mut h = open(&env);
-    h.state_mut().state.sync(Side::Left);
+    h.state_mut().state.sync(Side::Left, JobKind::Sync);
     until(&mut h, "the preview", |h| sees(h, "Delete 1 item:"));
     assert!(env.path("right/only here.txt").exists());
     press(&mut h, "Sync");
@@ -416,7 +416,7 @@ fn an_encrypted_config_is_unlocked() {
         h.state_mut().state.open(side, Some(at));
     }
     settle(&mut h);
-    h.state_mut().state.sync(Side::Left);
+    h.state_mut().state.sync(Side::Left, JobKind::Sync);
     until(&mut h, "the preview", |h| sees(h, "Copy 1 file in all"));
     press(&mut h, "Cancel");
     start_sign_in(&mut h);
@@ -557,7 +557,7 @@ fn changing_sync_options_needs_a_new_preview() {
     env.file("right/keep.log", "x");
     env.file("right/old.txt", "x");
     let mut h = open(&env);
-    h.state_mut().state.sync(Side::Left);
+    h.state_mut().state.sync(Side::Left, JobKind::Sync);
     until(&mut h, "the preview", |h| sees(h, "Delete 2 items:"));
     press(&mut h, "More options");
     enter(&mut h, "Skip files like", "*.log");

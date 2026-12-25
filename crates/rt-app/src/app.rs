@@ -4,7 +4,7 @@ use crate::{
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
     leaving,
-    screens::{files, mounts, remotes, settings, setup, shell, tasks, transfers},
+    screens::{files, mounts, remotes, settings, setup, shares, shell, tasks, transfers},
     state::{Screen, State},
     theme::{self, Tokens},
 };
@@ -77,10 +77,10 @@ impl App {
     pub fn with_core(
         ctx: &Context,
         data: PathBuf,
-        connect: impl FnOnce(&Tasks, Arc<Store>) -> Core,
+        connect: impl FnOnce(&State) -> Core,
     ) -> Result<Self, Failure> {
         let mut app = Self::prepare(ctx, Store::in_memory()?, data)?;
-        let core = connect(&app.state.tasks, app.state.store.clone());
+        let core = connect(&app.state);
         app.state.run(core);
         Ok(app)
     }
@@ -141,6 +141,7 @@ impl eframe::App for App {
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
                 Screen::Mounts => mounts::show(ui, s),
+                Screen::Shares => shares::show(ui, s),
                 Screen::Tasks => tasks::show(ui, s),
                 Screen::Settings => settings::show(ui, s),
             });

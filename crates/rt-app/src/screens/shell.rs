@@ -12,11 +12,12 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use rt_core::daemon::DaemonState;
 
-const NAV: [(Screen, &str, &str); 5] = [
+const NAV: [(Screen, &str, &str); 6] = [
     (Screen::Files, icon::FOLDERS, "Files"),
     (Screen::Remotes, icon::CLOUD, "Remotes"),
     (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
     (Screen::Mounts, icon::HARD_DRIVES, "Mounts"),
+    (Screen::Shares, icon::SHARE_NETWORK, "Shares"),
     (Screen::Tasks, icon::LIST_CHECKS, "Tasks"),
 ];
 
@@ -33,6 +34,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
     let active = s.active_jobs();
     let mounts = s.core().map(|c| c.mounts.list()).unwrap_or_default();
     let mounted = mounts.iter().filter(|m| m.state.is_on()).count();
+    let shared = s.shared();
     Panel::left("sidebar")
         .exact_size(184.0)
         .resizable(false)
@@ -53,6 +55,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                     Screen::Remotes => s.places.remotes.len(),
                     Screen::Transfers => active,
                     Screen::Mounts => mounted,
+                    Screen::Shares => shared,
                     _ => 0,
                 };
                 let count = if count == 0 {

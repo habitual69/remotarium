@@ -270,6 +270,54 @@ pub async fn narrowed(client: &Client, spec: &JobSpec) -> Result<JobSpec, Previe
     Ok(spec)
 }
 
+/// The files of a transfer's source, by what its filters do with them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Matches {
+    pub taken: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// What the filters of a transfer take and skip, whatever the destination has.
+pub async fn matches(client: &Client, spec: &JobSpec) -> Result<Matches, PreviewError> {
+    let fail = |e: OptionError| match e {
+        OptionError::Rclone(e) => PreviewError::Rclone(e),
+        e => PreviewError::Failed(e.to_string()),
+    };
+    let catalog = Catalog::load(client).await?;
+    let request = catalog.confirmed(client, &spec.options).await;
+    let (_, filter) = request.map_err(fail)?;
+    let mut found = Matches::default();
+    let mut add = |inside: &str, all: Vec<(String, Entry)>, taken: Vec<(String, Entry)>| {
+        let taken: HashSet<_> = taken.into_iter().map(|(p, _)| p).collect();
+        for (path, _) in all.into_iter().filter(|(_, e)| !e.is_dir) {
+            let into = match taken.contains(&path) {
+                true => &mut found.taken,
+                false => &mut found.skipped,
+            };
+            into.push(format!("{inside}{path}"));
+        }
+    };
+    let none = Map::new();
+    if spec.is_whole() {
+        let all = list(client, &spec.from, true, &none).await?;
+        add("", all, list(client, &spec.from, true, &filter).await?);
+    }
+    // rclone looks at each chosen folder on its own.
+    for dir in spec.items.iter().filter(|i| i.is_dir) {
+        let at = spec.from.join(&dir.name);
+        let all = list(client, &at, true, &none).await?;
+        let taken = list(client, &at, true, &filter).await?;
+        add(&format!("{}/", dir.name), all, taken);
+    }
+    if spec.items.iter().any(|i| !i.is_dir) {
+        let chosen = |p: &str| spec.items.iter().any(|i| !i.is_dir && i.name == p);
+        let mut all = list(client, &spec.from, false, &none).await?;
+        all.retain(|(p, _)| chosen(p));
+        add("", all, list(client, &spec.from, false, &filter).await?);
+    }
+    Ok(found)
+}
+
 /// Asks rclone itself what a transfer would copy, replace and delete. Changes nothing.
 /// Uses separate processes, because the API reports only the last 100 files.
 pub async fn dry_run(

@@ -21,6 +21,7 @@ use rt_core::{
     remotes::RemoteInfo,
     safety::{Action, Approved, Item},
     secrets::{Secrets, Session},
+    shares::{ShareId, ShareState},
     store::Store,
     streams,
     tasks::Task,
@@ -39,6 +40,7 @@ pub enum Screen {
     Remotes,
     Transfers,
     Mounts,
+    Shares,
     Tasks,
     Settings,
 }
@@ -96,6 +98,8 @@ pub struct State {
     /// The person is looking at this window.
     pub in_front: bool,
     pub desktop: Desktop,
+    /// The time that pictures of the app show.
+    pub pretend_now: Option<jiff::ZonedDateTime>,
     pub secrets: Arc<dyn Secrets>,
     pub portable: bool,
     /// Off in tests, which must not use the internet.
@@ -118,6 +122,7 @@ pub struct State {
     pub expanded_job: Option<JobId>,
     seen_jobs: HashMap<JobId, JobState>,
     seen_mounts: HashMap<MountId, MountState>,
+    seen_shares: HashMap<ShareId, ShareState>,
     next_tab: u64,
     was_ready: bool,
 }
@@ -165,6 +170,7 @@ impl State {
             started_hidden: false,
             in_front: true,
             desktop: Desktop::default(),
+            pretend_now: None,
             secrets: Arc::new(Session::default()),
             portable: false,
             check_for_updates: false,
@@ -178,6 +184,7 @@ impl State {
             expanded_job: None,
             seen_jobs: HashMap::new(),
             seen_mounts: HashMap::new(),
+            seen_shares: HashMap::new(),
             next_tab: 2,
             was_ready: false,
         }
@@ -320,6 +327,7 @@ impl State {
             env.push(("RCLONE_CACHE_DIR".to_owned(), cache));
         }
         let secrets = self.secrets.clone();
+        let memory = self.data.join("two-way");
         self.tasks.run(async move {
             // The store may ask the person first.
             let read = tokio::task::spawn_blocking(move || {
@@ -335,12 +343,19 @@ impl State {
                 s.proxy = proxy;
                 let rclone = Rclone {
                     binary,
+                    memory,
                     config,
                     config_password: Default::default(),
                     env,
                 };
                 rclone.config_password.set(password);
-                match Core::start(&s.tasks, rclone, s.store.clone(), &s.data) {
+                match Core::start(
+                    &s.tasks,
+                    rclone,
+                    s.store.clone(),
+                    s.secrets.clone(),
+                    &s.data,
+                ) {
                     Ok(core) => s.run(core),
                     Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
                 }
@@ -401,7 +416,14 @@ impl State {
     /// Whether another rclone can take over now without cutting something off.
     pub fn engine_in_use(&self) -> bool {
         let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
-        self.is_busy() || mounts.iter().any(|m| m.state.is_on())
+        let mounted = mounts.iter().any(|m| m.state.is_on());
+        self.is_busy() || mounted || self.shared() > 0
+    }
+
+    /// How many shares others can use now.
+    pub fn shared(&self) -> usize {
+        let all = self.core().map(|c| c.shares.list()).unwrap_or_default();
+        all.iter().filter(|s| s.state.is_on()).count()
     }
 
     /// Asks once a day for a newer rclone.
@@ -481,7 +503,7 @@ impl State {
             self.show_window();
         }
         let Some(core) = self.core() else { return };
-        let mounts = core.mounts.list();
+        let (mounts, shares) = (core.mounts.list(), core.shares.list());
         let state = core.daemon_state.borrow().clone();
         let ready = matches!(state, DaemonState::Ready { .. });
         let jobs = core.jobs.jobs();
@@ -494,8 +516,17 @@ impl State {
             }
         }
         self.tell_about(&ended);
+        let missed = ended
+            .iter()
+            .find(|j| j.spec.scheduled && j.state != JobState::Succeeded);
+        let missed = missed.filter(|j| j.state != JobState::Cancelled);
+        let missed = missed.map(|j| format!("Not finished: {}", job_title(&j.spec)));
         if ended.iter().any(|j| j.spec.task.is_some()) {
             self.load_tasks();
+        }
+        // Whoever has the window open sees it there.
+        if let Some(text) = missed {
+            self.notify(text);
         }
         for m in mounts {
             let before = self.seen_mounts.insert(m.spec.id, m.state.clone());
@@ -503,6 +534,15 @@ impl State {
                 && before.as_ref() != Some(&m.state)
             {
                 let title = format!("{} is not mounted", m.spec.from.name());
+                self.tell(&title, &sentence(why));
+            }
+        }
+        for m in shares {
+            let before = self.seen_shares.insert(m.spec.id, m.state.clone());
+            if let ShareState::Failed(why) = &m.state
+                && before.as_ref() != Some(&m.state)
+            {
+                let title = format!("{} is not shared", m.spec.from.name());
                 self.tell(&title, &sentence(why));
             }
         }
@@ -586,6 +626,10 @@ impl State {
         match mounts.iter().filter(|m| m.state.is_on()).count() {
             0 => {}
             n => parts.push(format!("{} mounted", format::count(n, "drive"))),
+        }
+        match self.shared() {
+            0 => {}
+            n => parts.push(format!("{} shared", format::count(n, "folder"))),
         }
         if parts.is_empty() {
             return "Remotarium".into();
@@ -1198,6 +1242,9 @@ pub fn job_title(spec: &JobSpec) -> String {
         JobKind::Copy => "Copy",
         JobKind::Move => "Move",
         JobKind::Sync => return format!("Sync {}", spec.from.name()),
+        JobKind::TwoWay => {
+            return format!("Sync {} both ways", spec.from.name());
+        }
     };
     match &spec.items[..] {
         [one] => format!("{verb} {}", one.name),

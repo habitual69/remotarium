@@ -67,6 +67,7 @@ impl Real {
     }
     pub fn app(&self) -> Ui {
         let rclone = Rclone {
+            memory: self.path("two-way"),
             binary: std::env::var_os("RCLONE_BIN")
                 .unwrap_or("rclone".into())
                 .into(),
@@ -81,8 +82,8 @@ impl Real {
         let data = self.path("data");
         harness(Theme::Dark, move |ctx| {
             let at = data.clone();
-            App::with_core(ctx, data, move |tasks, store| {
-                Core::start(tasks, rclone, store, &at).unwrap()
+            App::with_core(ctx, data, move |s| {
+                Core::start(&s.tasks, rclone, s.store.clone(), s.secrets.clone(), &at).unwrap()
             })
             .unwrap()
         })
@@ -140,6 +141,7 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
         "mount/listmounts" => {
             json!({ "mountPoints": [{ "Fs": "gdrive:Films", "MountPoint": "C:" }] })
         }
+        "serve/start" => json!({ "id": "web-1", "addr": "127.0.0.1:47611" }),
         "job/batch" => json!({ "jobid": 1, "executeId": "x" }),
         "job/status" => json!({ "finished": false, "executeId": "x" }),
         "core/stats" => json!({
@@ -160,17 +162,18 @@ pub fn fake(theme: Theme, fake: Fake, state: DaemonState, history: Vec<Job>) -> 
         let (tx, rx) = watch::channel(state);
         // The engine ends its background work when this is dropped.
         std::mem::forget(tx);
-        App::with_core(ctx, PathBuf::from("data"), move |tasks, store| {
+        App::with_core(ctx, PathBuf::from("data"), move |s| {
             for job in &history {
-                store.save_job(job).unwrap();
+                s.store.save_job(job).unwrap();
             }
             let client = Client::new(Arc::new(fake));
             Core::connect(
-                tasks,
+                &s.tasks,
                 Rclone::default(),
                 client,
                 rx,
-                store,
+                s.store.clone(),
+                s.secrets.clone(),
                 dir.path(),
                 None,
             )

@@ -4,27 +4,32 @@ use crate::{
     screens::shell::{danger_button, primary_button},
     state::{State, advice, sentence},
     theme::{RADIUS, Tokens, regular, semibold},
-    widgets::option_form::error_text,
+    widgets::{option_form::error_text, transfer_options::Draft},
 };
 use eframe::egui::{
     self, Align, ComboBox, Context, Frame, Id, Key, Layout, Margin, Modal, RichText, ScrollArea,
     TextEdit, Ui,
 };
+use jiff::ZonedDateTime;
 use mounts::Form;
 use rt_core::{
     export::Format,
     import::Imported,
-    jobs::Consent,
+    jobs::{Consent, JobSpec},
     location::Location,
     mounts::MountId,
     safety::{Action, Item, Risk},
+    shares::ShareId,
     tasks::TaskId,
 };
+use schedule::Plan;
 use std::time::Duration;
 use tokio::task::AbortHandle;
 use transfer::{Edit, Sync, Transfer};
 
 pub mod mounts;
+pub mod schedule;
+pub mod shares;
 pub mod transfer;
 
 /// `None` while counting, `Some(None)` if it could not be counted.
@@ -53,7 +58,13 @@ pub enum Dialog {
         id: TaskId,
         name: String,
     },
+    Schedule(Box<Plan>),
     Import(Imported),
+    Share(Box<shares::Form>),
+    RemoveShare {
+        id: ShareId,
+        name: String,
+    },
     Mount(Box<Form>),
     Unmount {
         id: MountId,
@@ -93,10 +104,33 @@ pub enum Dialog {
         transfers: bool,
         /// Files that mounted drives still have to upload. `None` if rclone can't tell.
         uploads: Option<u64>,
+        /// Folders that others can use now.
+        shares: usize,
+        /// Tasks that run by themselves.
+        schedules: usize,
     },
 }
 
 impl Dialog {
+    /// The options in this dialog, if it has any.
+    pub fn draft(&mut self) -> Option<&mut Draft> {
+        match self {
+            Self::Transfer(d) => Some(&mut d.draft),
+            Self::Sync(d) => Some(&mut d.draft),
+            Self::Task(d) => Some(&mut d.draft),
+            _ => None,
+        }
+    }
+    /// The transfer as it is filled in, or what is wrong with it.
+    pub fn spec(&self) -> Option<Result<JobSpec, String>> {
+        match self {
+            Self::Transfer(d) => Some(Ok(d.spec.clone())),
+            Self::Sync(d) => Some(Ok(d.spec.clone())),
+            Self::Task(d) => Some(d.filled()),
+            _ => None,
+        }
+    }
+
     /// An error: what happened, what to do, and rclone's own words underneath.
     pub fn message(title: &str, raw: &str) -> Self {
         let (text, details) = match advice(raw) {
@@ -116,6 +150,11 @@ impl Dialog {
             Self::Delete { task, .. } => task.abort(),
             Self::Transfer(d) => d.task.abort(),
             Self::Sync(d) => d.task.abort(),
+            Self::Schedule(d) => {
+                if let Some(j) = &d.job {
+                    j.abort();
+                }
+            }
             _ => {}
         }
     }
@@ -138,6 +177,10 @@ enum Done {
     },
     Import,
     SaveMount,
+    SaveShare,
+    SaveSchedule {
+        remove: bool,
+    },
     /// Now, or once everything is uploaded.
     Unmount {
         now: bool,
@@ -174,13 +217,19 @@ pub fn show(ctx: &Context, s: &mut State) {
         .stroke((1.0, t.line))
         .corner_radius(RADIUS + 4)
         .inner_margin(Margin::same(22));
+    let now = s.pretend_now.clone().unwrap_or_else(ZonedDateTime::now);
     let modal = Modal::new(Id::unique("modal"))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.push_id(s.dialog_id, |ui| body(ui, dialog, first)).inner
+            ui.push_id(s.dialog_id, |ui| body(ui, dialog, first, &now))
+                .inner
         });
+    let asked = dialog.draft().is_some_and(|d| std::mem::take(&mut d.asked));
     let mut done = modal.inner;
+    if asked && matches!(done, Done::No) {
+        return s.show_matches();
+    }
     if matches!(done, Done::No) && ctx.input(|i| i.key_pressed(Key::Escape)) {
         done = Done::Close;
     }
@@ -207,6 +256,8 @@ fn apply(s: &mut State, done: Done) {
         Done::Preview => s.preview(),
         Done::SaveTask { run } => s.save_task(run),
         Done::SaveMount => s.save_mount(),
+        Done::SaveShare => s.save_share(),
+        Done::SaveSchedule { remove } => s.save_schedule(remove),
         Done::SaveAs | Done::Command => {
             let spec = match &s.dialog {
                 Some(Dialog::Transfer(d)) => d.spec.clone(),
@@ -246,6 +297,7 @@ fn apply(s: &mut State, done: Done) {
                 Dialog::Import(found) => s.save_imported(&found),
                 Dialog::RemoveTask { id, .. } => s.remove_task(id),
                 Dialog::RemoveMount { id, .. } => s.remove_mount(id),
+                Dialog::RemoveShare { id, .. } => s.remove_share(id),
                 Dialog::Unmount { id, .. } => {
                     s.unmount(id, done == Done::Unmount { now: true });
                 }
@@ -261,7 +313,7 @@ fn apply(s: &mut State, done: Done) {
     }
 }
 
-fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
+fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> Done {
     let t = Tokens::of(ui);
     match dialog {
         Dialog::Name {
@@ -345,6 +397,14 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
         Dialog::Task(d) => transfer::edit(ui, d, first),
         Dialog::Import(found) => transfer::import(ui, found),
         Dialog::Mount(d) => mounts::form(ui, d, first),
+        Dialog::Share(d) => shares::form(ui, d, first),
+        Dialog::Schedule(d) => schedule::show(ui, d, now),
+        Dialog::RemoveShare { name, .. } => {
+            title(ui, &format!("Remove the share {name}?"));
+            ui.label("Your files are not touched. Its password is forgotten.");
+            let done = buttons(ui, |ui| danger_button(ui, "Remove").clicked());
+            choose(done, Done::Remove)
+        }
         Dialog::Unmount { name, pending, .. } => {
             title(ui, &format!("Unmount {name}?"));
             ui.label(match pending {
@@ -475,8 +535,31 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             }
             choose(done, Done::Stay)
         }
-        Dialog::Quit { transfers, uploads } => {
-            title(ui, "Quit before this is finished?");
+        Dialog::Quit {
+            transfers,
+            uploads,
+            shares,
+            schedules,
+        } => {
+            let unfinished = *transfers || *uploads != Some(0);
+            title(
+                ui,
+                if unfinished {
+                    "Quit before this is finished?"
+                } else {
+                    "Quit Remotarium?"
+                },
+            );
+            if *shares > 0 {
+                let n = format::count(*shares, "folder");
+                ui.label(format!("{n} that you share can't be reached any more."));
+            }
+            if *schedules > 0 {
+                let n = format::count(*schedules, "task");
+                ui.label(format!(
+                    "{n} with a schedule can't run until you open Remotarium again."
+                ));
+            }
             if *transfers {
                 ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
             }
@@ -492,8 +575,8 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             }
             let mut wait = false;
             let done = buttons(ui, |ui| {
-                let now = danger_button(ui, "Quit now").clicked();
-                wait = ui.button("Quit when finished").clicked();
+                let now = danger_button(ui, if unfinished { "Quit now" } else { "Quit" }).clicked();
+                wait = unfinished && ui.button("Quit when finished").clicked();
                 now
             });
             if wait {
@@ -587,7 +670,7 @@ fn row(ui: &mut Ui, name: &str, value: &str) {
     });
 }
 
-fn list(ui: &mut Ui, id: &str, n: usize, text: impl Fn(usize) -> String) {
+pub(crate) fn list(ui: &mut Ui, id: &str, n: usize, text: impl Fn(usize) -> String) {
     let t = Tokens::of(ui);
     Frame::new()
         .fill(t.bg)
@@ -641,14 +724,14 @@ fn total(ui: &mut Ui, size: &Total) {
     }
 }
 
-fn waiting(ui: &mut Ui, text: &str) {
+pub(crate) fn waiting(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.spinner();
         ui.label(text);
     });
 }
 
-fn problem(ui: &mut Ui, text: &str, raw: &str) {
+pub(crate) fn problem(ui: &mut Ui, text: &str, raw: &str) {
     let t = Tokens::of(ui);
     ui.label(RichText::new(text).color(t.danger));
     if let Some(a) = advice(raw) {

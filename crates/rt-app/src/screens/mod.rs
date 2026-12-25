@@ -3,6 +3,7 @@ pub mod mounts;
 pub mod remotes;
 pub mod settings;
 pub mod setup;
+pub mod shares;
 pub mod shell;
 pub mod tasks;
 pub mod transfers;

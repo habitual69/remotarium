@@ -28,6 +28,7 @@ enum Act {
     CloseTab(usize),
     Transfer(JobKind, bool),
     Sync,
+    TwoWay,
     Delete,
     Rename,
     NewFolder,
@@ -37,6 +38,7 @@ enum Act {
     Play,
     /// `true` for the selected folder, `false` for the open one.
     Mount(bool),
+    Share(bool),
     Hidden(bool),
     Export,
 }
@@ -71,19 +73,23 @@ fn act(s: &mut State, side: Side, act: Act) {
         Act::NewTab => s.new_tab(side),
         Act::CloseTab(i) => s.pane_mut(side).close(i),
         Act::Transfer(kind, ask) => s.transfer(side, kind, ask),
-        Act::Sync => s.sync(side),
+        Act::Sync => s.sync(side, JobKind::Sync),
+        Act::TwoWay => s.sync(side, JobKind::TwoWay),
         Act::Delete => s.ask_delete(side),
         Act::Rename => s.ask_name(side, true),
         Act::NewFolder => s.ask_name(side, false),
         Act::Link => s.public_link(side),
         Act::Details => s.details(side),
         Act::Play => s.play(side),
-        Act::Mount(selected) => {
+        Act::Mount(selected) | Act::Share(selected) => {
             let tab = s.pane(side).tab();
-            let Some(at) = tab.at.clone() else { return };
-            match &tab.selection()[..] {
-                [one] if selected => s.ask_mount(at.join(&one.name)),
-                _ => s.ask_mount(at),
+            let Some(mut at) = tab.at.clone() else { return };
+            if let ([one], true) = (&tab.selection()[..], selected) {
+                at = at.join(&one.name);
+            }
+            match act {
+                Act::Mount(_) => s.ask_mount(at),
+                _ => s.ask_share(at),
             }
         }
         Act::Hidden(on) => {
@@ -271,8 +277,15 @@ fn header(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 if ui.button("Sync this folder to the other pane…").clicked() {
                     *todo = Some(Act::Sync);
                 }
+                if ui.button("Keep both panes the same…").clicked() {
+                    *todo = Some(Act::TwoWay);
+                }
+                ui.separator();
                 if !at.is_local() && ui.button("Mount this folder…").clicked() {
                     *todo = Some(Act::Mount(false));
+                }
+                if ui.button("Share this folder…").clicked() {
+                    *todo = Some(Act::Share(false));
                 }
                 if ui.button("Export the list of files…").clicked() {
                     *todo = Some(Act::Export);
@@ -491,6 +504,7 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
             if !local {
                 item(ui, true, "Mount as a drive…", "", Act::Mount(true));
             }
+            item(ui, true, "Share with other devices…", "", Act::Share(true));
             ui.separator();
         } else if one && streams::is_media(&items[0].name) {
             item(ui, true, "Play", "Enter", Act::Play);

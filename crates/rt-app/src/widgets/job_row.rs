@@ -102,7 +102,7 @@ fn actions(ui: &mut Ui, s: &mut State, job: &Job) {
         JobState::Failed | JobState::Cancelled | JobState::Interrupted => {
             {
                 let text = match job.state {
-                    _ if job.spec.kind == JobKind::Sync => "Check again",
+                    _ if job.spec.kind.is_sync() => "Check again",
                     JobState::Failed if !job.failures.is_empty() => "Retry what failed",
                     JobState::Failed => "Retry",
                     _ => "Resume",

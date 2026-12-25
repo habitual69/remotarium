@@ -1,7 +1,8 @@
 //! Saved tasks: the list, and what can be done with one.
 use super::shell::primary_button;
 use crate::{
-    dialogs::{Dialog, transfer::Edit},
+    backend::ready,
+    dialogs::{Dialog, schedule::Plan, transfer::Edit},
     format,
     state::{State, job_title, sentence},
     theme::{Tokens, regular, semibold},
@@ -12,10 +13,13 @@ use eframe::egui::{
     vec2,
 };
 use egui_phosphor::regular as icon;
+use jiff::ZonedDateTime;
 use rt_core::{
     import,
     jobs::{JobKind, JobSpec, JobState},
     options::OptionError,
+    preview,
+    schedule::When,
     tasks::{Task, TaskId},
 };
 
@@ -46,7 +50,7 @@ impl State {
             return self.notify("This task is already running.");
         }
         spec.task = Some(id);
-        if spec.kind == JobKind::Sync {
+        if spec.kind.is_sync() {
             return self.ask_sync(spec);
         }
         self.check(
@@ -67,6 +71,7 @@ impl State {
             name,
             spec,
             last_run: None,
+            schedule: None,
         }))));
     }
 
@@ -122,6 +127,58 @@ impl State {
                 }
             }
         });
+    }
+
+    /// The time here. Pictures of the app have a fixed one.
+    pub fn now(&self) -> ZonedDateTime {
+        self.pretend_now.clone().unwrap_or_else(ZonedDateTime::now)
+    }
+
+    /// Opens the schedule of a task. For a sync it also looks what the task would do.
+    pub fn ask_schedule(&mut self, id: TaskId) {
+        let (task, core) = (self.saved_task(id), self.core().cloned());
+        let (Some(task), Some(core)) = (task, core) else {
+            return;
+        };
+        let (dialog, spec) = (self.dialog_id + 1, task.spec.clone());
+        let look = spec.kind.is_sync().then(|| {
+            self.tasks.run(async move {
+                ready(&core.daemon_state).await;
+                let r = preview::dry_run(&core.rclone, &core.client, &spec).await;
+                move |s: &mut Self| {
+                    if let Some(Dialog::Schedule(d)) = s.dialog_for(dialog) {
+                        d.preview = Some(r.map_err(|e| e.to_string()));
+                    }
+                }
+            })
+        });
+        self.show(Dialog::Schedule(Box::new(Plan::new(task, look))));
+    }
+
+    pub fn save_schedule(&mut self, remove: bool) {
+        let now = self.now();
+        let Some(Dialog::Schedule(d)) = &mut self.dialog else {
+            return;
+        };
+        let schedule = match d.finish(&now) {
+            _ if remove => None,
+            Ok(s) => Some(s),
+            Err(e) => {
+                d.error = Some(e);
+                return;
+            }
+        };
+        let task = Task {
+            schedule,
+            ..d.task.clone()
+        };
+        match self.store.save_task(&task) {
+            Ok(_) => {
+                self.close_dialog();
+                self.load_tasks();
+            }
+            Err(e) => d.error = Some(sentence(&e.to_string())),
+        }
     }
 
     pub fn remove_task(&mut self, id: TaskId) {
@@ -196,12 +253,14 @@ impl State {
 enum Act {
     Run(bool),
     Edit,
+    Schedule,
     Command,
     Remove,
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
+    let now = s.now();
     let mut todo = None;
     Frame::new()
         .inner_margin(Margin::symmetric(24, 18))
@@ -232,7 +291,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     for task in &s.saved {
                         let running = s.is_running(task.id);
                         ui.push_id(task.id, |ui| {
-                            if let Some(act) = row(ui, task, running) {
+                            if let Some(act) = row(ui, task, running, &now) {
                                 todo = Some((task.clone(), act));
                             }
                         });
@@ -245,6 +304,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         Act::Edit => {
             s.show(Dialog::Task(Box::new(Edit::new(task))));
         }
+        Act::Schedule => s.ask_schedule(task.id),
         Act::Command => s.copy_command(task.spec),
         Act::Remove => {
             s.show(Dialog::RemoveTask {
@@ -255,13 +315,14 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
 }
 
-fn row(ui: &mut Ui, task: &Task, running: bool) -> Option<Act> {
+fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<Act> {
     let t = Tokens::of(ui);
     let mut todo = None;
     let glyph = match task.spec.kind {
         JobKind::Copy => icon::COPY,
         JobKind::Move => icon::ARROW_RIGHT,
         JobKind::Sync => icon::ARROWS_CLOCKWISE,
+        JobKind::TwoWay => icon::ARROWS_LEFT_RIGHT,
     };
     Frame::new()
         .inner_margin(Margin::symmetric(8, 6))
@@ -284,6 +345,7 @@ fn row(ui: &mut Ui, task: &Task, running: bool) -> Option<Act> {
                     };
                     item(ui, "Preview", Act::Run(true));
                     item(ui, "Edit or rename…", Act::Edit);
+                    item(ui, "Schedule…", Act::Schedule);
                     item(ui, "Copy as command", Act::Command);
                     ui.separator();
                     item(ui, "Delete…", Act::Remove);
@@ -306,15 +368,29 @@ fn row(ui: &mut Ui, task: &Task, running: bool) -> Option<Act> {
                     ui.add(Label::new(route).truncate());
                 });
             });
-            let (text, color) = last_run(task, running, t);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 18.0;
-                ui.add_space(27.0);
-                let text = RichText::new(text).font(regular(13.0)).color(color);
-                ui.add(Label::new(text).truncate());
-            });
+            let times = [Some(last_run(task, running, t)), next_run(task, now, t)];
+            for (text, color) in times.into_iter().flatten() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    ui.add_space(27.0);
+                    let text = RichText::new(text).font(regular(13.0)).color(color);
+                    ui.add(Label::new(text).truncate());
+                });
+            }
         });
     todo
+}
+
+fn next_run(task: &Task, now: &ZonedDateTime, t: Tokens) -> Option<(String, Color32)> {
+    let schedule = task.schedule.as_ref().filter(|s| s.on)?;
+    if !schedule.covers(&task.spec) {
+        let text =
+            "Does not run by itself, because it was changed. Open its schedule to allow it again.";
+        return Some((text.into(), t.warn));
+    }
+    let at = format::date_time(schedule.next(now)?.timestamp().as_second());
+    let when = When::read(&schedule.when);
+    Some((format!("Next run {at}. {when}."), t.muted))
 }
 
 fn last_run(task: &Task, running: bool, t: Tokens) -> (String, Color32) {

@@ -7,6 +7,7 @@ use remotarium_app::{
     App,
     dialogs::{
         Dialog,
+        schedule::Plan,
         transfer::{Edit, Sync},
     },
     pane::{Listing, Side},
@@ -22,6 +23,8 @@ use rt_core::{
     preview::{Conflict, Preview},
     rc::types::Stats,
     safety::Item,
+    schedule::Schedule,
+    shares::{Kind, Reach, ShareSpec},
     tasks::{LastRun, Task},
 };
 
@@ -170,6 +173,79 @@ fn sync_dialog(h: &mut Ui) {
     s.show(Dialog::Sync(Box::new(d)));
 }
 
+fn noon() -> jiff::ZonedDateTime {
+    let noon = jiff::civil::date(2026, 12, 25).at(12, 0, 0, 0);
+    noon.to_zoned_datetime(jiff::tz::TimeZone::system())
+        .unwrap()
+}
+
+/// The preview of a two-way sync that did not run before, or did.
+fn two_way(h: &mut Ui) {
+    let s = &mut h.state_mut().state;
+    let task = s.tasks.run(async { |_: &mut State| {} });
+    let work = Location::remote("gdrive").join("Work");
+    let disk = Location {
+        fs: "D:/".into(),
+        path: "Backup".into(),
+    };
+    let mut d = Sync::new(JobSpec::new(JobKind::TwoWay, work, vec![], disk), task);
+    d.preview = Some(Ok(Preview {
+        copies: vec!["plan.docx".into(), "Budget 2026.xlsx".into()],
+        deletes: vec!["Old/plan.docx".into()],
+        back: vec!["notes.txt".into()],
+        both: vec!["Budget 2026.xlsx".into()],
+        ..Preview::default()
+    }));
+    s.show(Dialog::Sync(Box::new(d)));
+}
+
+fn schedule(h: &mut Ui) {
+    let s = &mut h.state_mut().state;
+    // It would run what is due by now.
+    s.core().unwrap().clock.stop();
+    s.pretend_now = Some(noon());
+    for (i, when) in [(0, "0 20 * * 1,3,5"), (1, "30 2 L * *")] {
+        let mut task = s.saved[i].clone();
+        task.schedule = Some(Schedule::new(when, &task.spec, 0, &noon()));
+        if i == 1 {
+            task.spec.per_file_limit = None;
+            task.spec.existing = Existing::Skip;
+        }
+        s.store.save_task(&task).unwrap();
+    }
+    s.load_tasks();
+    let task = s.saved[0].clone();
+    let mut plan = Plan::new(task, None);
+    plan.preview = Some(Ok(Preview {
+        copies: vec!["plan.docx".into()],
+        copy_bytes: 48_211,
+        deletes: vec!["Old/plan.docx".into(), "Old".into()],
+        ..Preview::default()
+    }));
+    s.show(Dialog::Schedule(Box::new(plan)));
+}
+
+fn shares(h: &mut Ui) {
+    let shares = h.state().state.core().unwrap().shares.clone();
+    let add = |name: &str, kind, reach, user: &str, password: &str| {
+        let spec = ShareSpec {
+            id: 0,
+            from: Location::remote("gdrive").join(name),
+            kind,
+            reach,
+            port: Some(47_611),
+            user: user.into(),
+            read_only: true,
+            at_start: false,
+        };
+        shares.save(spec, Some(password), true).unwrap()
+    };
+    let films = add("Films", Kind::Web, Reach::ThisComputer, "me", "secret");
+    add("Music", Kind::Dlna, Reach::Network, "", "");
+    h.state_mut().state.start_share(films);
+    until(h, "the share", |_| shares.list()[0].state.is_on());
+}
+
 fn mounts(h: &mut Ui) {
     let mounts = h.state().state.core().unwrap().mounts.clone();
     for (name, preset) in [("Films", Preset::Stream), ("Work", Preset::Edit)] {
@@ -238,6 +314,7 @@ fn tasks(h: &mut Ui) {
             name,
             spec,
             last_run,
+            schedule: None,
         };
         s.store.save_task(&task).unwrap();
     }
@@ -301,6 +378,23 @@ fn screens_match_their_pictures() {
         shot(&mut h, "edit_task");
         h.key_press(Key::Escape);
         h.run_steps(3);
+        two_way(&mut h);
+        shot(&mut h, "two_way");
+        schedule(&mut h);
+        shot(&mut h, "schedule");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        shot(&mut h, "scheduled");
+
+        h.state_mut().state.screen = Screen::Shares;
+        let photos = Location::remote("gdrive").join("Photos");
+        h.state_mut().state.ask_share(photos);
+        h.run_steps(3);
+        h.get_by_label("Every device in my network").click();
+        shot(&mut h, "share");
+        h.key_press(Key::Escape);
+        shares(&mut h);
+        shot(&mut h, "shares");
 
         h.state_mut().state.screen = Screen::Mounts;
         let photos = Location::remote("gdrive").join("Photos");
@@ -354,18 +448,19 @@ fn screens_match_their_pictures() {
         shot(&mut h, "unlock");
 
         let mut h = harness(theme, |ctx| {
-            let mut app = App::with_core(ctx, "data".into(), |tasks, store| {
+            let mut app = App::with_core(ctx, "data".into(), |s| {
                 let (_, rx) = tokio::sync::watch::channel(ready());
                 let client = rt_core::rc::Client::new(std::sync::Arc::new(Fake {
                     remotes: false,
                     huge: false,
                 }));
                 remotarium_app::backend::Core::connect(
-                    tasks,
+                    &s.tasks,
                     Default::default(),
                     client,
                     rx,
-                    store,
+                    s.store.clone(),
+                    s.secrets.clone(),
                     "data".as_ref(),
                     None,
                 )
