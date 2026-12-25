@@ -396,7 +396,10 @@ async fn a_move_never_deletes_what_it_did_not_copy() {
 async fn two_photos(env: &Env, m: &JobManager) -> [JobId; 2] {
     let root = Location::local(env.dir.path());
     ["one", "two"].map(|from| {
-        env.file(&format!("{from}/IMG_1.jpg"), from.as_bytes());
+        let photo = format!("{from}/IMG_1.jpg");
+        env.file(&photo, from.as_bytes());
+        // Files made in the same moment can get the same time, and are the same to rclone.
+        age(env, &photo, if from == "one" { 2 } else { 1 });
         let mut s = spec(env, JobKind::Move, vec![item("IMG_1.jpg", false)]);
         s.from = root.join(from);
         m.submit(s, Consent::NOTHING_REPLACED).unwrap()

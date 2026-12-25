@@ -11,12 +11,16 @@ A native desktop app for [rclone](https://rclone.org), built in Rust with egui.
 - make one folder identical to another, after listing what would be deleted
 - queue, limit, stop and retry transfers, and keep their history
 - save transfers as tasks with filters and other options, preview them, copy them as an rclone command, and import tasks from RcloneBrowser
+- keep two folders the same in both directions, after listing what changes on each side
+- run tasks on a schedule, with a limit on how many files each run may delete
+- show which files a filter takes before you use it
+- share a folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server
 - mount remotes as drives, which come back if rclone restarts, and wait for their uploads before quitting
 - play videos and music in VLC or another player without downloading them first
 - export lists of files, and show what others shared with you on Google Drive
 - keep running near the clock, start at login, use a proxy, and tell you about new rclone versions
 
-Scheduling, serving, two-way sync and the other rclone commands are planned but not built yet.
+Schedules run while Remotarium is open, also when only its icon near the clock is left. The other rclone commands are planned but not built yet.
 
 Mounting needs [WinFsp](https://winfsp.dev/rel/) on Windows, macFUSE or FUSE-T on macOS, and FUSE on Linux. On Linux there is no icon near the clock yet, so closing the window quits.
 
