@@ -29,6 +29,8 @@ pub struct Rclone {
     /// `None` uses rclone's own default location.
     pub config: Option<PathBuf>,
     pub config_password: Password,
+    /// More settings by environment, such as a proxy.
+    pub env: Vec<(String, String)>,
 }
 
 impl Rclone {
@@ -56,6 +58,7 @@ impl Rclone {
         if let Some(p) = self.config_password.get() {
             c.env("RCLONE_CONFIG_PASS", p);
         }
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
         c.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

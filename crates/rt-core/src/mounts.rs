@@ -1,0 +1,531 @@
+//! Remotes shown as drives or folders of this computer.
+//!
+//! rclone unmounts at once, even if files that were written to the drive still wait to be
+//! uploaded. They stay in its cache until the same place is mounted again. So everything here
+//! that unmounts first looks for waiting uploads, and says so if it can't tell.
+use crate::{
+    daemon::DaemonState,
+    location::Location,
+    store::{Store, StoreError},
+};
+use rt_rc::{Client, RcError};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout},
+};
+
+pub type MountId = i64;
+
+const POLL: Duration = Duration::from_secs(2);
+const SETTLE: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MountSpec {
+    /// 0 until it is saved.
+    #[serde(skip)]
+    pub id: MountId,
+    pub from: Location,
+    pub target: Target,
+    pub preset: Preset,
+    pub read_only: bool,
+    /// Mount when the app starts.
+    pub at_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    /// A free drive letter, or a folder of our own where there are no letters.
+    Auto,
+    /// A drive like `X:` or a folder.
+    Path(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    Browse,
+    Stream,
+    Edit,
+}
+
+impl Preset {
+    fn options(self) -> Value {
+        match self {
+            Self::Browse => json!({ "CacheMode": "writes" }),
+            // Players jump around in files and rarely expect new ones.
+            Self::Stream => {
+                json!({ "CacheMode": "full", "ReadAhead": "128M", "DirCacheTime": "1h" })
+            }
+            // Programs save in several steps. Waiting a little uploads only the result.
+            Self::Edit => json!({ "CacheMode": "full", "WriteBack": "5s" }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MountState {
+    Off,
+    Mounting,
+    /// `pending` counts files that wait to be uploaded. `None` means that rclone can't tell.
+    On {
+        at: String,
+        pending: Option<u64>,
+    },
+    /// Waits for uploads first, unless told not to.
+    Unmounting {
+        at: String,
+        pending: Option<u64>,
+    },
+    Failed(String),
+}
+
+impl MountState {
+    /// Where the files are, while they are there.
+    pub fn at(&self) -> Option<&str> {
+        match self {
+            Self::On { at, .. } | Self::Unmounting { at, .. } => Some(at),
+            _ => None,
+        }
+    }
+    pub fn is_on(&self) -> bool {
+        self.at().is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mount {
+    pub spec: MountSpec,
+    pub state: MountState,
+}
+
+struct Inner {
+    client: Client,
+    store: Arc<Store>,
+    /// Where folders are made if there are no drive letters.
+    folders: PathBuf,
+    mounts: Mutex<Vec<Mount>>,
+    /// Two mounts starting together would choose the same free letter, and one that starts
+    /// while another ends could be struck off with it.
+    busy: tokio::sync::Mutex<()>,
+    changed: watch::Sender<u64>,
+}
+
+#[derive(Clone)]
+pub struct Mounts(Arc<Inner>);
+
+impl Mounts {
+    /// Must run inside tokio. Mounts what is meant to be there at the start, and mounts
+    /// everything again after rclone had to be restarted.
+    pub fn new(
+        client: Client,
+        daemon: watch::Receiver<DaemonState>,
+        store: Arc<Store>,
+        folders: PathBuf,
+    ) -> Result<Self, StoreError> {
+        let saved = store.mounts()?.into_iter().map(|spec| Mount {
+            spec,
+            state: MountState::Off,
+        });
+        let this = Self(Arc::new(Inner {
+            mounts: Mutex::new(saved.collect()),
+            client,
+            store,
+            folders,
+            busy: tokio::sync::Mutex::default(),
+            changed: watch::Sender::new(0),
+        }));
+        tokio::spawn(Self::follow(Arc::downgrade(&this.0), daemon));
+        tokio::spawn(Self::watch(Arc::downgrade(&this.0)));
+        Ok(this)
+    }
+
+    pub fn list(&self) -> Vec<Mount> {
+        self.lock().clone()
+    }
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.0.changed.subscribe()
+    }
+
+    /// Adds or changes a mount. A change applies the next time it is mounted.
+    pub fn save(&self, mut spec: MountSpec) -> Result<MountId, StoreError> {
+        spec.id = self.0.store.save_mount(&spec)?;
+        let id = spec.id;
+        let mut all = self.lock();
+        match all.iter_mut().find(|m| m.spec.id == id) {
+            Some(m) => m.spec = spec,
+            None => all.push(Mount {
+                spec,
+                state: MountState::Off,
+            }),
+        }
+        drop(all);
+        self.touch();
+        Ok(id)
+    }
+
+    /// Forgets a mount that is off.
+    pub fn remove(&self, id: MountId) -> Result<(), StoreError> {
+        let off = |m: &Mount| matches!(m.state, MountState::Off | MountState::Failed(_));
+        if self.lock().iter().any(|m| m.spec.id == id && off(m)) {
+            self.0.store.delete_mount(id)?;
+            self.lock().retain(|m| m.spec.id != id);
+            self.touch();
+        }
+        Ok(())
+    }
+
+    pub async fn mount(&self, id: MountId) {
+        self.mount_at(id, None).await;
+    }
+
+    /// `back_at` is where it was before rclone was restarted.
+    async fn mount_at(&self, id: MountId, back_at: Option<String>) {
+        let spec = {
+            let mut all = self.lock();
+            // rclone can't tell apart two mounts of one place, so it could not say whether
+            // uploads are waiting.
+            let Some(from) = all.iter().find(|m| m.spec.id == id).map(|m| &m.spec.from) else {
+                return;
+            };
+            let twin = all.iter().find(|m| {
+                m.spec.id != id
+                    && m.spec.from == *from
+                    && (m.state.is_on() || m.state == MountState::Mounting)
+            });
+            let twin = twin.map(|m| m.state.at().unwrap_or("another place").to_owned());
+            let Some(m) = all.iter_mut().find(|m| m.spec.id == id) else {
+                return;
+            };
+            let returning = back_at.is_some() && m.state == MountState::Mounting;
+            if !returning && !matches!(m.state, MountState::Off | MountState::Failed(_)) {
+                return;
+            }
+            m.state = match twin {
+                Some(at) => MountState::Failed(format!("This folder is already mounted at {at}.")),
+                None => MountState::Mounting,
+            };
+            (m.state == MountState::Mounting).then(|| m.spec.clone())
+        };
+        self.touch();
+        let Some(spec) = spec else { return };
+        // A drive needs a moment to go away after its rclone was killed.
+        let mut tries = if back_at.is_some() { 10 } else { 1 };
+        let state = loop {
+            tries -= 1;
+            match self.start(&spec, back_at.as_deref()).await {
+                Ok(at) => {
+                    break MountState::On {
+                        at,
+                        pending: Some(0),
+                    };
+                }
+                Err(e) if tries == 0 || !e.contains("exists") => break MountState::Failed(e),
+                Err(_) => sleep(Duration::from_secs(1)).await,
+            }
+        };
+        self.set(id, state);
+    }
+
+    async fn start(&self, spec: &MountSpec, back_at: Option<&str>) -> Result<String, String> {
+        let _turn = self.0.busy.lock().await;
+        let at = match (back_at, &spec.target) {
+            (Some(at), _) => at.to_owned(),
+            (None, Target::Path(p)) => p.clone(),
+            (None, Target::Auto) if cfg!(windows) => "*".into(),
+            (None, Target::Auto) => {
+                let name = format!("{}-{}", spec.from.root_name(), spec.id);
+                self.0.folders.join(name).to_string_lossy().into_owned()
+            }
+        };
+        if !cfg!(windows) {
+            let made = tokio::fs::create_dir_all(&at).await;
+            made.map_err(|e| format!("Could not create {at}: {e}"))?;
+        }
+        let mut vfs = spec.preset.options();
+        vfs["ReadOnly"] = spec.read_only.into();
+        let body = json!({
+            "fs": spec.from.full(),
+            "mountPoint": at,
+            "mountOpt": { "VolumeName": label(&spec.from) },
+            "vfsOpt": vfs,
+        });
+        let reply = self.0.client.raw("mount/mount", body).await;
+        let reply = reply.map_err(|e| match e {
+            RcError::Api { message, .. } => message,
+            e => e.to_string(),
+        })?;
+        let at = reply["mountPoint"].as_str().unwrap_or(&at).to_owned();
+        // rclone answers a little before the drive is there.
+        let root = folder(&at);
+        let there = async {
+            while tokio::fs::metadata(&root).await.is_err() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let _ = timeout(Duration::from_secs(15), there).await;
+        Ok(at)
+    }
+
+    /// How many files wait to be uploaded, asked anew. `None` if rclone can't tell.
+    pub async fn pending(&self, id: MountId) -> Option<u64> {
+        let at = self.get(id)?.state.at()?.to_owned();
+        let mut found = self.ask(&at).await;
+        if let Ok(Some(Some(0))) = found {
+            // rclone notices a closed file a few hundredths of a second later.
+            sleep(Duration::from_millis(300)).await;
+            found = self.ask(&at).await;
+        }
+        match found {
+            Ok(Some(n)) => n,
+            // No longer mounted.
+            Ok(None) => Some(0),
+            Err(_) => None,
+        }
+    }
+
+    /// rclone's own name for what is mounted there, if anything.
+    async fn source(&self, at: &str) -> Result<Option<String>, RcError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Point {
+            fs: String,
+            mount_point: String,
+        }
+        let mut reply = self.0.client.raw("mount/listmounts", json!({})).await?;
+        let points: Option<Vec<Point>> = serde_json::from_value(reply["mountPoints"].take())
+            .map_err(|e| RcError::Decode(e.to_string()))?;
+        let mut points = points.unwrap_or_default().into_iter();
+        Ok(points.find(|p| p.mount_point == at).map(|p| p.fs))
+    }
+
+    /// The outer `None` means that nothing is mounted there any more.
+    async fn ask(&self, at: &str) -> Result<Option<Option<u64>>, RcError> {
+        let Some(fs) = self.source(at).await? else {
+            return Ok(None);
+        };
+        // Fails if a stream has the same folder open.
+        let stats = self.0.client.raw("vfs/stats", json!({ "fs": fs }));
+        let Ok(stats) = stats.await else {
+            return Ok(Some(None));
+        };
+        let cache = &stats["diskCache"];
+        if cache.is_null() {
+            return Ok(Some(Some(0)));
+        }
+        let count = |key: &str| cache[key].as_u64();
+        let sum = count("uploadsInProgress").zip(count("uploadsQueued"));
+        Ok(Some(sum.map(|(a, b)| a + b)))
+    }
+
+    /// Unmounts at once. Uploads that still wait go on when this is mounted again.
+    pub async fn unmount(&self, id: MountId) -> Result<(), String> {
+        let Some(at) = self.get(id).and_then(|m| m.state.at().map(str::to_owned)) else {
+            return Ok(());
+        };
+        let _turn = self.0.busy.lock().await;
+        let fs = self.source(&at).await.ok().flatten();
+        let body = json!({ "mountPoint": at });
+        let stop = self.0.client.raw("mount/unmount", body);
+        let result = match timeout(Duration::from_secs(15), stop).await {
+            Err(_) => Err("rclone did not answer in time.".into()),
+            Ok(Err(e)) => match self.ask(&at).await {
+                // It went away on its own.
+                Ok(None) => Ok(()),
+                _ => Err(e.to_string()),
+            },
+            Ok(Ok(_)) => Ok(()),
+        };
+        if result.is_ok() {
+            let _ = timeout(Duration::from_secs(5), self.gone(&at, fs)).await;
+            // Last, rclone strikes this letter off its list, even if it belongs to a new
+            // mount by then. It does not tell when, but it takes only a few milliseconds.
+            sleep(SETTLE).await;
+            let ours = Path::new(&at).starts_with(&self.0.folders);
+            if ours && !cfg!(windows) {
+                let _ = tokio::fs::remove_dir(&at).await;
+            }
+            self.set(id, MountState::Off);
+        } else {
+            let pending = None;
+            self.set(id, MountState::On { at, pending });
+        }
+        result
+    }
+
+    /// Waits until rclone has let go.
+    async fn gone(&self, at: &str, fs: Option<String>) {
+        let pause = || sleep(Duration::from_millis(50));
+        if cfg!(windows) {
+            while tokio::fs::metadata(folder(at)).await.is_ok() {
+                pause().await;
+            }
+        }
+        let fs = fs.map(Value::from);
+        while let Ok(list) = self.0.client.raw("vfs/list", json!({})).await {
+            let open = list["vfses"].as_array();
+            if !open.is_some_and(|all| all.iter().any(|v| Some(v) == fs.as_ref())) {
+                return;
+            }
+            pause().await;
+        }
+    }
+
+    /// Unmounts as soon as nothing waits to be uploaded.
+    pub async fn unmount_when_done(&self, id: MountId) -> Result<(), String> {
+        loop {
+            let pending = self.pending(id).await;
+            {
+                let mut all = self.lock();
+                let m = all.iter_mut().find(|m| m.spec.id == id);
+                let Some((m, at)) = m.and_then(|m| {
+                    let at = m.state.at()?.to_owned();
+                    Some((m, at))
+                }) else {
+                    return Ok(());
+                };
+                m.state = MountState::Unmounting { at, pending };
+            }
+            self.touch();
+            if pending == Some(0) {
+                return self.unmount(id).await;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Unmounts everything at once, for quitting. Reports each by its name.
+    pub async fn unmount_all(&self) -> Vec<(String, Result<(), String>)> {
+        let on = self.list().into_iter().filter(|m| m.state.is_on());
+        let each = on.map(|m| {
+            let this = self.clone();
+            let work = tokio::spawn(async move { this.unmount(m.spec.id).await });
+            (m.spec.from.display(), work)
+        });
+        let mut done = vec![];
+        for (name, work) in each.collect::<Vec<_>>() {
+            let r = work.await.unwrap_or_else(|e| Err(e.to_string()));
+            done.push((name, r));
+        }
+        done
+    }
+
+    /// Mounts at the start, and again whenever rclone comes back.
+    async fn follow(this: std::sync::Weak<Inner>, mut daemon: watch::Receiver<DaemonState>) {
+        let is_ready = |s: &DaemonState| matches!(s, DaemonState::Ready { .. });
+        let mut wanted: Vec<(MountId, Option<String>)> = {
+            let Some(inner) = this.upgrade() else { return };
+            let all = Self(inner).list().into_iter();
+            all.filter(|m| m.spec.at_start)
+                .map(|m| (m.spec.id, None))
+                .collect()
+        };
+        loop {
+            if daemon.wait_for(is_ready).await.is_err() {
+                return;
+            }
+            let Some(inner) = this.upgrade() else { return };
+            for (id, at) in wanted.drain(..) {
+                let me = Self(inner.clone());
+                tokio::spawn(async move { me.mount_at(id, at).await });
+            }
+            drop(inner);
+            let lost = daemon.wait_for(|s| !is_ready(s)).await.map(|s| s.clone());
+            let (Ok(lost), Some(inner)) = (lost, this.upgrade()) else {
+                return;
+            };
+            let me = Self(inner);
+            for m in me.lock().iter_mut() {
+                if let Some(at) = m.state.at() {
+                    wanted.push((m.spec.id, Some(at.to_owned())));
+                    m.state = match lost {
+                        DaemonState::Stopped => MountState::Off,
+                        _ => MountState::Mounting,
+                    };
+                }
+            }
+            me.touch();
+        }
+    }
+
+    /// Keeps the number of waiting uploads up to date while something is mounted.
+    async fn watch(this: std::sync::Weak<Inner>) {
+        loop {
+            sleep(POLL).await;
+            let Some(inner) = this.upgrade() else { return };
+            let me = Self(inner);
+            let begun = Instant::now();
+            for m in me.list() {
+                let MountState::On { at, .. } = m.state else {
+                    continue;
+                };
+                let Ok(found) = me.ask(&at).await else {
+                    // Not answering, or just gone. `follow` handles that.
+                    continue;
+                };
+                let state = match found {
+                    Some(pending) => MountState::On {
+                        at: at.clone(),
+                        pending,
+                    },
+                    // Unmounted by the system or another program.
+                    None => MountState::Off,
+                };
+                let mut all = me.lock();
+                let same = |x: &&mut Mount| {
+                    x.spec.id == m.spec.id
+                        && matches!(&x.state, MountState::On { at: a, .. } if *a == at)
+                };
+                if let Some(x) = all.iter_mut().find(same).filter(|x| x.state != state) {
+                    x.state = state;
+                    drop(all);
+                    me.touch();
+                }
+            }
+            drop(me);
+            // Slow answers must not keep rclone busy all the time.
+            sleep(begun.elapsed()).await;
+        }
+    }
+
+    fn get(&self, id: MountId) -> Option<Mount> {
+        self.lock().iter().find(|m| m.spec.id == id).cloned()
+    }
+    fn set(&self, id: MountId, state: MountState) {
+        if let Some(m) = self.lock().iter_mut().find(|m| m.spec.id == id) {
+            m.state = state;
+        }
+        self.touch();
+    }
+    fn lock(&self) -> MutexGuard<'_, Vec<Mount>> {
+        self.0.mounts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn touch(&self) {
+        self.0.changed.send_modify(|n| *n += 1);
+    }
+}
+
+/// `X:` alone means the current folder of that drive, not its top.
+pub fn folder(at: &str) -> PathBuf {
+    if cfg!(windows) && at.ends_with(':') {
+        return format!("{at}\\").into();
+    }
+    at.into()
+}
+
+/// The name of the drive in the file manager. Windows allows 32 characters and few signs.
+fn label(from: &Location) -> String {
+    let name = if from.is_root() {
+        from.root_name().to_owned()
+    } else {
+        format!("{} {}", from.root_name(), from.name())
+    };
+    let ok = |c: char| c.is_alphanumeric() || " -_.()".contains(c);
+    let kept = name.chars().map(|c| if ok(c) { c } else { ' ' });
+    kept.take(32).collect::<String>().trim().to_owned()
+}

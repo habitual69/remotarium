@@ -74,8 +74,8 @@ impl Reader<'_> {
         if len == u32::MAX {
             return Ok(String::new());
         }
-        let units = self.take(len as usize)?.chunks_exact(2);
-        let units: Vec<_> = units.map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+        let (units, _) = self.take(len as usize)?.as_chunks();
+        let units: Vec<_> = units.iter().map(|b| u16::from_be_bytes(*b)).collect();
         Ok(String::from_utf16_lossy(&units))
     }
 }

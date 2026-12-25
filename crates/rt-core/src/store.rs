@@ -1,6 +1,7 @@
 //! Job history, saved tasks, mounts and settings, in SQLite.
 use crate::{
     jobs::{Job, JobId},
+    mounts::{MountId, MountSpec},
     tasks::{LastRun, Task, TaskId},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -121,6 +122,18 @@ impl Store {
         let run = serde_json::to_string(run)?;
         self.db().execute(sql, params![id, run])?;
         Ok(())
+    }
+
+    pub fn mounts(&self) -> Result<Vec<MountSpec>, StoreError> {
+        let read = |(id, spec): (_, MountSpec)| MountSpec { id, ..spec };
+        Ok(self.all("mounts")?.into_iter().map(read).collect())
+    }
+    /// Adds the mount if its `id` is 0. Returns the id.
+    pub fn save_mount(&self, spec: &MountSpec) -> Result<MountId, StoreError> {
+        self.put("mounts", spec.id, spec)
+    }
+    pub fn delete_mount(&self, id: MountId) -> Result<(), StoreError> {
+        self.remove("mounts", id)
     }
 
     fn all<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<(i64, T)>, StoreError> {

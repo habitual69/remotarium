@@ -72,6 +72,11 @@ impl Real {
                 .into(),
             config: Some(self.path("rclone.conf")),
             config_password: Default::default(),
+            // Mounts and streams must not touch the user's own cache.
+            env: vec![(
+                "RCLONE_CACHE_DIR".into(),
+                dir.path().join("cache").to_string_lossy().into(),
+            )],
         };
         let data = self.path("data");
         harness(Theme::Dark, move |ctx| {

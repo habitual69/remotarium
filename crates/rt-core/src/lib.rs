@@ -7,6 +7,7 @@ pub mod import;
 pub mod installer;
 pub mod jobs;
 pub mod location;
+pub mod mounts;
 pub mod options;
 pub mod paths;
 pub mod preview;

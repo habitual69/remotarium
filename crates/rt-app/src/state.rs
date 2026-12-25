@@ -220,6 +220,7 @@ impl State {
             binary,
             config,
             config_password: Default::default(),
+            env: vec![],
         };
         match Core::start(&self.tasks, rclone, self.store.clone(), &self.data) {
             Ok(core) => self.run(core),

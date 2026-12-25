@@ -23,6 +23,11 @@ impl Env {
                 binary,
                 config: Some(config),
                 config_password: Default::default(),
+                // Mounts and streams must not touch the user's own cache.
+                env: vec![(
+                    "RCLONE_CACHE_DIR".into(),
+                    dir.path().join("cache").to_string_lossy().into(),
+                )],
             },
             dir,
         }
