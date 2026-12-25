@@ -1,5 +1,5 @@
 //! The one gate every destructive action passes through.
-use crate::{location::Location, options::Options, preview::Preview};
+use crate::{location::Location, options::Options, preview::Preview, two_way::Prefer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,8 +22,10 @@ pub enum Action {
         from: Location,
         to: Location,
         options: Options,
+        /// Changes go in both directions, and this side wins.
+        both_ways: Option<Prefer>,
         /// What the person was shown. The sync may do less than this, never more.
-        preview: Preview,
+        preview: Box<Preview>,
     },
 }
 
@@ -73,6 +75,24 @@ impl Action {
                 Risk::Confirm {
                     paths: items.iter().map(|i| from.join(&i.name).display()).collect(),
                     note: note.into(),
+                }
+            }
+            Self::Sync {
+                from,
+                to,
+                both_ways: Some(_),
+                preview,
+                ..
+            } => {
+                let mut note = String::from("Changes on either side are made on the other one.");
+                if preview.first {
+                    note = "This is the first run. Both folders get the files of the other one, \
+                            and where both have a file, the version that wins replaces the other."
+                        .into();
+                }
+                Risk::Confirm {
+                    paths: vec![from.display(), to.display()],
+                    note,
                 }
             }
             Self::Sync { from, to, .. } => {
@@ -149,7 +169,8 @@ mod tests {
             from: Location::remote("a"),
             to: Location::remote("b"),
             options: Options::default(),
-            preview: Preview::default(),
+            both_ways: None,
+            preview: Box::default(),
         };
         assert!(a.clone().approve("").is_err());
         assert!(a.approve("b").is_ok());

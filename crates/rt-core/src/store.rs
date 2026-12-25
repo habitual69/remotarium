@@ -1,14 +1,15 @@
-//! Job history, saved tasks, mounts and settings, in SQLite.
+//! Job history, saved tasks, mounts, shares and settings, in SQLite.
 use crate::{
     jobs::{Job, JobId},
     mounts::{MountId, MountSpec},
+    shares::{ShareId, ShareSpec},
     tasks::{LastRun, Task, TaskId},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{path::Path, sync::Mutex};
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -66,6 +67,14 @@ impl Store {
                 "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
                  CREATE TABLE mounts (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
                  PRAGMA user_version = 2;",
+            )?;
+            tx.commit()?;
+        }
+        if found < 3 {
+            let tx = db.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE shares (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+                 PRAGMA user_version = 3;",
             )?;
             tx.commit()?;
         }
@@ -134,6 +143,18 @@ impl Store {
     }
     pub fn delete_mount(&self, id: MountId) -> Result<(), StoreError> {
         self.remove("mounts", id)
+    }
+
+    pub fn shares(&self) -> Result<Vec<ShareSpec>, StoreError> {
+        let read = |(id, spec): (_, ShareSpec)| ShareSpec { id, ..spec };
+        Ok(self.all("shares")?.into_iter().map(read).collect())
+    }
+    /// Adds the share if its `id` is 0. Returns the id.
+    pub fn save_share(&self, spec: &ShareSpec) -> Result<ShareId, StoreError> {
+        self.put("shares", spec.id, spec)
+    }
+    pub fn delete_share(&self, id: ShareId) -> Result<(), StoreError> {
+        self.remove("shares", id)
     }
 
     fn all<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<(i64, T)>, StoreError> {

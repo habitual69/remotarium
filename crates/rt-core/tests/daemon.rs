@@ -1,5 +1,5 @@
 mod common;
-use common::{Env, until};
+use common::{Env, kill, until};
 use rt_core::daemon::{Daemon, DaemonState as S};
 use std::{process::Command, time::Duration};
 
@@ -12,16 +12,6 @@ fn alive(pid: u32) -> bool {
         Command::new("ps").args(["-p", &pid.to_string()]).output()
     };
     String::from_utf8_lossy(&out.unwrap().stdout).contains(&pid.to_string())
-}
-
-fn kill(pid: u32) {
-    let pid = pid.to_string();
-    let ok = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
-    } else {
-        Command::new("kill").args(["-9", &pid]).output()
-    };
-    assert!(ok.unwrap().status.success());
 }
 
 #[tokio::test]

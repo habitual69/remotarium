@@ -9,6 +9,7 @@ use crate::{
     safety::{Action, Approved, Item},
     store::{Store, StoreError},
     tasks::{LastRun, TaskId},
+    two_way::{self, Prefer},
 };
 use rt_rc::{
     Client, RcError,
@@ -35,6 +36,15 @@ pub enum JobKind {
     Copy,
     Move,
     Sync,
+    /// Changes on either side are made on the other one.
+    TwoWay,
+}
+
+impl JobKind {
+    /// Always covers whole folders, may delete, and needs approval.
+    pub fn is_sync(self) -> bool {
+        matches!(self, Self::Sync | Self::TwoWay)
+    }
 }
 
 /// What to do when the destination already has a file.
@@ -65,6 +75,9 @@ pub struct JobSpec {
     /// The saved task that this runs.
     #[serde(default)]
     pub task: Option<TaskId>,
+    /// Only for a two-way sync.
+    #[serde(default)]
+    pub prefer: Prefer,
 }
 
 /// With these, rclone treats some different files as the same. A move then deletes the
@@ -91,6 +104,7 @@ impl JobSpec {
             dry_run: false,
             options: Options::default(),
             task: None,
+            prefer: Prefer::default(),
         }
     }
 
@@ -100,13 +114,14 @@ impl JobSpec {
             from: self.from.clone(),
             to: self.to.clone(),
             options: self.options.clone(),
-            preview,
+            both_ways: (self.kind == JobKind::TwoWay).then_some(self.prefer),
+            preview: Box::new(preview),
         }
     }
 
     /// Everything in `from` rather than chosen items.
     pub fn is_whole(&self) -> bool {
-        self.whole || self.kind == JobKind::Sync
+        self.whole || self.kind.is_sync()
     }
 
     /// Whether a copy or move makes sense at all.
@@ -118,6 +133,12 @@ impl JobSpec {
         {
             let why = "a move could delete files that it did not copy";
             return Err(OptionError::Refused((*name).into(), why).into());
+        }
+        if self.kind == JobKind::TwoWay {
+            let bad = |(n, _): &&(&str, &str)| self.options.get(n).is_some();
+            if let Some((name, why)) = two_way::REFUSED.iter().find(bad) {
+                return Err(OptionError::Refused((*name).into(), why).into());
+            }
         }
         if self.is_whole() {
             if self.from.contains(&self.to) || self.to.contains(&self.from) {
@@ -244,6 +265,7 @@ impl JobManager {
         daemon: watch::Receiver<DaemonState>,
         store: Arc<Store>,
     ) -> Result<Self, StoreError> {
+        two_way::unlock_all(&rclone);
         let mut jobs = store.recent_jobs(HISTORY)?;
         for job in jobs.iter_mut().filter(|j| !j.state.is_finished()) {
             job.state = JobState::Interrupted;
@@ -354,7 +376,7 @@ impl JobManager {
     /// again before passing this to [`submit_again`](Self::submit_again).
     pub async fn remaining(&self, id: JobId) -> Result<JobSpec, SubmitError> {
         let job = self.job(id).ok_or(SubmitError::NotRetryable)?;
-        if !job.state.is_finished() || job.spec.kind == JobKind::Sync {
+        if !job.state.is_finished() || job.spec.kind.is_sync() {
             return Err(SubmitError::NotRetryable);
         }
         let mut spec = job.spec;
@@ -513,6 +535,20 @@ impl JobManager {
             },
             _ = stop.wait_for(|s| *s) => return End::cancelled(),
         };
+        if spec.kind == JobKind::TwoWay {
+            self.update(id, |j| j.state = JobState::Running);
+            let first = match spec.dry_run {
+                true => two_way::is_first(&self.0.rclone, &spec),
+                false => guard.first,
+            };
+            let progress = |s| self.update(id, |j| j.stats = s);
+            let ended = two_way::run(&self.0.rclone, &spec, first, guard.drastic, stop, progress);
+            return match ended.await {
+                Ok(true) => End::new(JobState::Succeeded, ""),
+                Ok(false) => End::cancelled(),
+                Err(e) => End::new(JobState::Failed, &e),
+            };
+        }
         let group = format!("rt-{id}");
         let started = match client.start_batch(&group, inputs(&spec, &guard)).await {
             Ok(s) => s,
@@ -614,6 +650,7 @@ impl JobManager {
                             .into(),
                     ));
                 }
+                (guard.first, guard.drastic) = (now.first, now.drastic);
                 guard.max_delete = Some(now.deletes.len());
             }
         }
@@ -694,6 +731,9 @@ struct Guard {
     request: Request,
     keep_existing: bool,
     max_delete: Option<usize>,
+    /// For two-way syncs, as the last look found them.
+    first: bool,
+    drastic: bool,
 }
 
 impl End {
@@ -736,14 +776,24 @@ async fn keep_limit(inner: std::sync::Weak<Inner>) {
 
 fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
     spec.check()?;
-    if spec.kind != JobKind::Sync {
+    if !spec.kind.is_sync() {
         return Ok(());
     }
     let approved = match consent {
         Consent::Sync(a) => match a.action() {
             Action::Sync {
-                from, to, options, ..
-            } => *from == spec.from && *to == spec.to && *options == spec.options,
+                from,
+                to,
+                options,
+                both_ways,
+                ..
+            } => {
+                let both = (spec.kind == JobKind::TwoWay).then_some(spec.prefer);
+                *from == spec.from
+                    && *to == spec.to
+                    && *options == spec.options
+                    && *both_ways == both
+            }
             Action::Delete { .. } => false,
         },
         _ => spec.dry_run,
@@ -778,7 +828,10 @@ impl Touched {
     fn by(spec: &JobSpec) -> Self {
         let mut t = Self::default();
         if spec.is_whole() {
-            t.note(&spec.from, spec.kind == JobKind::Move);
+            t.note(
+                &spec.from,
+                matches!(spec.kind, JobKind::Move | JobKind::TwoWay),
+            );
             t.note(&spec.to, true);
         }
         for i in &spec.items {
@@ -853,6 +906,7 @@ fn inputs(spec: &JobSpec, guard: &Guard) -> Vec<Map<String, Value>> {
             JobKind::Copy => "sync/copy",
             JobKind::Move => "sync/move",
             JobKind::Sync => "sync/sync",
+            JobKind::TwoWay => unreachable!("runs as a process"),
         };
         return vec![input(json!({ "_path": path, "createEmptySrcDirs": true,
             "deleteEmptySrcDirs": moving, "srcFs": spec.from.full(), "dstFs": spec.to.full() }))];

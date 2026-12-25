@@ -2,6 +2,7 @@
 use crate::{
     cli::Rclone,
     jobs::{Existing, JobKind, JobSpec},
+    two_way,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,7 @@ pub fn args(spec: &JobSpec) -> Vec<Vec<String>> {
         JobKind::Copy => "copy",
         JobKind::Move => "move",
         JobKind::Sync => "sync",
+        JobKind::TwoWay => "bisync",
     };
     if spec.is_whole() {
         return vec![one(verb, true, spec.from.full(), spec.to.full())];
@@ -106,7 +108,14 @@ pub fn text(spec: &JobSpec, rclone: &Rclone, shell: Shell) -> String {
         let flag = format!("--config={}", config.display());
         start = format!("{start} {}", shell.quote(&flag));
     }
-    let lines = args(spec).into_iter().map(|line| {
+    let all = match spec.kind {
+        JobKind::TwoWay => {
+            let first = two_way::is_first(rclone, spec);
+            vec![two_way::args(rclone, spec, first, false, spec.dry_run)]
+        }
+        _ => args(spec),
+    };
+    let lines = all.into_iter().map(|line| {
         let words = line.iter().map(|w| shell.quote(w));
         std::iter::once(start.clone())
             .chain(words)

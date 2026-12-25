@@ -21,6 +21,7 @@ impl Env {
         Self {
             rclone: Rclone {
                 binary,
+                memory: dir.path().join("two-way"),
                 config: Some(config),
                 config_password: Default::default(),
                 // Mounts and streams must not touch the user's own cache.
@@ -56,4 +57,18 @@ pub async fn until(d: &Daemon, ok: impl Fn(&DaemonState) -> bool) -> DaemonState
         Ok(Ok(s)) => s.clone(),
         _ => panic!("daemon never got there; it is {:?}", *d.state().borrow()),
     }
+}
+
+pub fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let ok = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid])
+            .output()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .output()
+    };
+    assert!(ok.unwrap().status.success());
 }

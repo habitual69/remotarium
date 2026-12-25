@@ -1,20 +1,18 @@
 //! What a transfer would do, before it does it.
 use crate::{
-    cli::{Leash, Rclone},
+    cli::Rclone,
     command_line,
     jobs::{JobKind, JobSpec},
     location::Location,
     options::{Catalog, OptionError},
+    runner::Run,
+    two_way,
 };
 use jiff::Timestamp;
 use rt_rc::{Client, RcError, types::Entry};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    process::Stdio,
-};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conflict {
@@ -45,20 +43,24 @@ pub struct Existing {
 }
 
 /// How two places name files and keep times.
-struct Rules {
+pub(crate) struct Rules {
     ignore_case: bool,
     precision: i128,
 }
 
 impl Rules {
-    async fn of(client: &Client, from: &Location, to: &Location) -> Result<Self, RcError> {
+    pub(crate) async fn of(
+        client: &Client,
+        from: &Location,
+        to: &Location,
+    ) -> Result<Self, RcError> {
         let (a, b) = tokio::try_join!(client.info(&from.fs), client.info(&to.fs))?;
         Ok(Self {
             ignore_case: b.features.get("CaseInsensitive") == Some(&true),
             precision: a.precision.max(b.precision).max(1).into(),
         })
     }
-    fn key(&self, name: &str) -> String {
+    pub(crate) fn key(&self, name: &str) -> String {
         if self.ignore_case {
             name.to_lowercase()
         } else {
@@ -73,7 +75,7 @@ impl Rules {
                 _ => false,
             }
     }
-    fn index(&self, all: Vec<(String, Entry)>) -> HashMap<String, Entry> {
+    pub(crate) fn index(&self, all: Vec<(String, Entry)>) -> HashMap<String, Entry> {
         all.into_iter().map(|(p, e)| (self.key(&p), e)).collect()
     }
 }
@@ -84,7 +86,7 @@ fn nanos(time: &str) -> Option<i128> {
 
 pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcError> {
     let mut found = Existing::default();
-    if spec.kind == JobKind::Sync {
+    if matches!(spec.kind, JobKind::Sync | JobKind::TwoWay) {
         return Ok(found);
     }
     let there = list(client, &spec.to, spec.whole, &Map::new()).await?;
@@ -135,7 +137,7 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
     Ok(found)
 }
 
-fn conflict(path: String, new: &Entry, old: &Entry) -> Conflict {
+pub(crate) fn conflict(path: String, new: &Entry, old: &Entry) -> Conflict {
     Conflict {
         path,
         new_size: new.size,
@@ -179,13 +181,28 @@ pub struct Preview {
     pub replaces: Vec<Conflict>,
     pub copy_bytes: i64,
     pub deletes: Vec<String>,
+    /// Only for two-way syncs: files that go the other way, and files deleted there.
+    pub back: Vec<String>,
+    pub back_deletes: Vec<String>,
+    /// Changed on both sides. Both versions are kept, one under a new name.
+    pub both: Vec<String>,
+    /// Nothing is known about the two sides yet, so nothing is deleted either.
+    pub first: bool,
+    /// More than rclone does without being told twice.
+    pub drastic: bool,
 }
 
 impl Preview {
     /// Whether everything `now` destroys was already in this preview.
     pub fn covers(&self, now: &Self) -> bool {
-        let deletes: HashSet<_> = self.deletes.iter().collect();
-        now.deletes.iter().all(|d| deletes.contains(d)) && agreed(&self.replaces, &now.replaces)
+        let within = |shown: &[String], now: &[String]| {
+            let shown: HashSet<_> = shown.iter().collect();
+            now.iter().all(|d| shown.contains(d))
+        };
+        within(&self.deletes, &now.deletes)
+            && within(&self.back_deletes, &now.back_deletes)
+            && agreed(&self.replaces, &now.replaces)
+            && self.first == now.first
     }
 }
 
@@ -247,6 +264,9 @@ pub async fn dry_run(
     spec: &JobSpec,
 ) -> Result<Preview, PreviewError> {
     let spec = &narrowed(client, spec).await?;
+    if spec.kind == JobKind::TwoWay {
+        return two_way::preview(rclone, client, spec).await;
+    }
     let mut preview = Preview::default();
     for (i, args) in command_line::args(spec).iter().enumerate() {
         let item = spec.items.get(i).filter(|i| i.is_dir);
@@ -279,46 +299,41 @@ pub async fn dry_run(
     Ok(preview)
 }
 
+/// One line of rclone's JSON log.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct LogLine {
+    pub level: String,
+    pub msg: String,
+    pub skipped: String,
+    pub object: String,
+    pub size: i64,
+    pub stats: Option<Value>,
+}
+
+impl LogLine {
+    pub fn is_error(&self) -> bool {
+        matches!(self.level.as_str(), "error" | "critical")
+    }
+}
+
+pub(crate) const LOG: [&str; 4] = ["--use-json-log", "-v", "--stats=0", "--retries=1"];
+
 async fn one(
     rclone: &Rclone,
     args: &[String],
     inside: &str,
     preview: &mut Preview,
 ) -> Result<(), PreviewError> {
-    #[derive(Deserialize)]
-    struct Line {
-        #[serde(default)]
-        level: String,
-        #[serde(default)]
-        msg: String,
-        #[serde(default)]
-        skipped: String,
-        #[serde(default)]
-        object: String,
-        #[serde(default)]
-        size: i64,
-    }
     let fail = |e: std::io::Error| PreviewError::Failed(e.to_string());
     let (verb, rest) = args.split_first().expect("every command has a verb");
-    let mut child = rclone
-        .command()
-        .arg(verb)
-        .args([
-            "--dry-run",
-            "--use-json-log",
-            "-v",
-            "--stats=0",
-            "--retries=1",
-        ])
-        .args(rest)
-        .stdout(Stdio::null())
-        .spawn()
-        .map_err(fail)?;
-    let _leash = Leash::attach(&child).map_err(fail)?;
-    let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
+    let mut all = vec![verb.clone(), "--dry-run".into()];
+    all.extend(LOG.map(String::from));
+    all.extend_from_slice(rest);
+    let mut run = Run::start(rclone, &all, None).map_err(fail)?;
     let mut error = String::new();
-    while let Some(line) = lines.next_line().await.map_err(fail)? {
-        let Ok(l) = serde_json::from_str::<Line>(&line) else {
+    while let Some(line) = run.next().await {
+        let Ok(l) = serde_json::from_str::<LogLine>(&line.text) else {
             continue;
         };
         match l.skipped.as_str() {
@@ -327,16 +342,10 @@ async fn one(
                 preview.copy_bytes += l.size.max(0);
             }
             "delete" | "remove directory" => preview.deletes.push(l.object),
-            _ if matches!(l.level.as_str(), "error" | "critical") => error = l.msg,
+            _ if l.is_error() => error = l.msg,
             _ => {}
         }
     }
-    let status = child.wait().await.map_err(fail)?;
-    if !status.success() {
-        if error.is_empty() {
-            error = format!("rclone could not check this transfer ({status})");
-        }
-        return Err(PreviewError::Failed(error));
-    }
-    Ok(())
+    let ended = run.wait().await;
+    ended.map_err(|e| PreviewError::Failed(if error.is_empty() { e } else { error }))
 }

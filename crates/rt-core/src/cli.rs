@@ -31,6 +31,8 @@ pub struct Rclone {
     pub config_password: Password,
     /// More settings by environment, such as a proxy.
     pub env: Vec<(String, String)>,
+    /// Where two-way syncs remember what both sides looked like.
+    pub memory: PathBuf,
 }
 
 impl Rclone {

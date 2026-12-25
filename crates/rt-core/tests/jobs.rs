@@ -240,8 +240,9 @@ async fn sync_needs_matching_approval_and_dry_run_deletes_nothing() {
     let other = Action::Sync {
         from: s.from.clone(),
         to: s.to.join("sub"),
+        both_ways: None,
         options: Default::default(),
-        preview: Default::default(),
+        preview: Box::default(),
     };
     let other = other.approve("").unwrap();
     assert!(matches!(

@@ -131,6 +131,11 @@ impl Options {
     pub fn has_filters(&self) -> bool {
         self.iter().any(|(n, _)| FILTERS.contains(&n))
     }
+    pub fn only_filters(&self) -> Self {
+        let mut kept = self.clone();
+        kept.0.retain(|(n, _)| FILTERS.contains(&n.as_str()));
+        kept
+    }
     pub fn without_filters(&self) -> Self {
         let kept = self
             .0
