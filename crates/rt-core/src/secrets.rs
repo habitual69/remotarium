@@ -11,9 +11,11 @@ pub trait Secrets: Send + Sync {
     fn set(&self, name: &str, value: Option<&str>) -> Result<(), String>;
 }
 
+#[cfg(not(target_os = "android"))]
 /// Windows Credential Manager, macOS Keychain or the Linux Secret Service.
 pub struct System;
 
+#[cfg(not(target_os = "android"))]
 impl Secrets for System {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
         let entry = keyring::Entry::new("Remotarium", name).map_err(|e| e.to_string())?;

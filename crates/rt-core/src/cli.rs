@@ -67,7 +67,7 @@ impl Rclone {
             .kill_on_drop(true);
         #[cfg(windows)]
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: prctl is async-signal-safe and touches no memory.
         unsafe {
             c.pre_exec(|| {

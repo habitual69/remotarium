@@ -9,7 +9,9 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// The processor and the memory of a cheap TV take their time.
+const START_TIMEOUT: Duration =
+    Duration::from_secs(if cfg!(target_os = "android") { 40 } else { 10 });
 const BACKOFF: [u64; 4] = [1, 2, 4, 8];
 /// Running this long means the last start was healthy, so the next failure starts afresh.
 const HEALTHY: Duration = Duration::from_secs(60);
@@ -194,7 +196,7 @@ impl Supervisor {
         let url = match address {
             Ok(Some(url)) => url,
             Ok(None) => return End::Died(format!("rclone stopped while starting. {last}")),
-            Err(_) => return End::Died("rclone did not start within 10 seconds".into()),
+            Err(_) => return End::Died("rclone took too long to start".into()),
         };
         // Keep reading, or rclone blocks once the pipe is full.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });

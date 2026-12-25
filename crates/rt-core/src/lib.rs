@@ -1,4 +1,5 @@
 //! Remotarium engine: rclone process, jobs, files and storage. Never depends on a UI toolkit.
+pub mod advice;
 pub mod cli;
 pub mod command_line;
 pub mod commands;
@@ -8,6 +9,7 @@ pub mod export;
 pub mod files;
 pub mod handover;
 pub mod import;
+#[cfg(not(target_os = "android"))]
 pub mod installer;
 pub mod jobs;
 pub mod live;

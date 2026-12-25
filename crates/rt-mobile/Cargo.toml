@@ -1,0 +1,22 @@
+[package]
+name = "rt-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "rt_mobile"
+
+[dependencies]
+rt-core = { path = "../rt-core" }
+jiff.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi = "0.33"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false }
+tempfile.workspace = true

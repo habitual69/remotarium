@@ -20,11 +20,14 @@ jiff.workspace = true
 tempfile.workspace = true
 dirs = "7"
 sha2 = "0.11"
-zip = { version = "9", default-features = false, features = ["deflate"] }
-keyring = "4"
 percent-encoding = "2"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks", "stream"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+
+# An Android app brings rclone along, and keeps secrets in its private folder.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = "4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks", "stream"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
