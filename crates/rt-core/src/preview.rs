@@ -42,13 +42,21 @@ pub struct Existing {
     pub conflicts: Vec<Conflict>,
     /// How many are the same already. rclone leaves those alone.
     pub identical: usize,
+    /// One of the places keeps no times, so files of the same size may still differ.
+    pub unsure: bool,
 }
 
 /// How two places name files and keep times.
 struct Rules {
     ignore_case: bool,
     precision: i128,
+    /// Count files as different if only their size could be compared. rclone would call
+    /// them the same, and a move then deletes the source without copying it.
+    careful: bool,
 }
+
+/// rclone gives a hundred years for services that keep no times.
+const NO_TIMES: i128 = 365 * 86_400 * 1_000_000_000;
 
 impl Rules {
     async fn of(client: &Client, from: &Location, to: &Location) -> Result<Self, RcError> {
@@ -56,6 +64,7 @@ impl Rules {
         Ok(Self {
             ignore_case: b.features.get("CaseInsensitive") == Some(&true),
             precision: a.precision.max(b.precision).max(1).into(),
+            careful: false,
         })
     }
     fn key(&self, name: &str) -> String {
@@ -68,6 +77,7 @@ impl Rules {
     /// The same test as rclone's own.
     fn same(&self, a: &Entry, b: &Entry) -> bool {
         a.size == b.size
+            && !(self.careful && self.precision >= NO_TIMES)
             && match (nanos(&a.mod_time), nanos(&b.mod_time)) {
                 (Some(a), Some(b)) => (a - b).abs() < self.precision,
                 _ => false,
@@ -91,7 +101,9 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
     if there.is_empty() {
         return Ok(found);
     }
-    let rules = Rules::of(client, &spec.from, &spec.to).await?;
+    let mut rules = Rules::of(client, &spec.from, &spec.to).await?;
+    rules.careful = spec.kind == JobKind::Move;
+    found.unsure = rules.precision >= NO_TIMES;
     let there = rules.index(there);
     let mut note = |path: String, new: &Entry, old: &Entry| {
         if new.is_dir || old.is_dir {
@@ -179,6 +191,8 @@ pub struct Preview {
     pub replaces: Vec<Conflict>,
     pub copy_bytes: i64,
     pub deletes: Vec<String>,
+    /// Moved within the destination. Empty in a finished preview.
+    pub moved: Vec<String>,
 }
 
 impl Preview {
@@ -251,11 +265,19 @@ pub async fn dry_run(
     for (i, args) in command_line::args(spec).iter().enumerate() {
         let item = spec.items.get(i).filter(|i| i.is_dir);
         let inside = item.map_or(String::new(), |i| format!("{}/", i.name));
-        one(rclone, args, &inside, &mut preview).await?;
+        one(rclone, args, &inside, spec.kind, &mut preview).await?;
     }
-    if spec.kind != JobKind::Sync {
+    if spec.kind == JobKind::Sync {
+        // What is replaced was moved out of the way first. Everything else that moves is
+        // gone from its place, as if deleted.
+        let copies: HashSet<_> = preview.copies.iter().collect();
+        let moved = std::mem::take(&mut preview.moved).into_iter();
+        let gone: Vec<_> = moved.filter(|m| !copies.contains(m)).collect();
+        preview.deletes.extend(gone);
+    } else {
         // Whatever a move deletes at its source was copied first.
         preview.deletes.clear();
+        preview.moved.clear();
         let copies: HashSet<_> = preview.copies.iter().collect();
         let mut replaces = existing(client, spec).await?.conflicts;
         replaces.retain(|c| copies.contains(&c.path));
@@ -283,6 +305,7 @@ async fn one(
     rclone: &Rclone,
     args: &[String],
     inside: &str,
+    kind: JobKind,
     preview: &mut Preview,
 ) -> Result<(), PreviewError> {
     #[derive(Deserialize)]
@@ -318,17 +341,27 @@ async fn one(
     let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
     let mut error = String::new();
     while let Some(line) = lines.next_line().await.map_err(fail)? {
+        // Better no preview than one with something missing.
         let Ok(l) = serde_json::from_str::<Line>(&line) else {
-            continue;
+            let text = format!("rclone answered something unexpected: {line}");
+            return Err(PreviewError::Failed(text));
         };
         match l.skipped.as_str() {
+            "move into backup dir" if kind == JobKind::Sync => preview.deletes.push(l.object),
+            m if m.starts_with("move") && kind == JobKind::Sync => preview.moved.push(l.object),
+            // Keeping what is replaced. The file itself follows.
+            m if m.starts_with("move ") => {}
             "copy" | "move" => {
                 preview.copies.push(format!("{inside}{}", l.object));
                 preview.copy_bytes += l.size.max(0);
             }
             "delete" | "remove directory" => preview.deletes.push(l.object),
             _ if matches!(l.level.as_str(), "error" | "critical") => error = l.msg,
-            _ => {}
+            other if is_harmless(other) => {}
+            other => {
+                let text = format!("Remotarium does not know what rclone means by “{other}”");
+                return Err(PreviewError::Failed(text));
+            }
         }
     }
     let status = child.wait().await.map_err(fail)?;
@@ -339,4 +372,10 @@ async fn one(
         return Err(PreviewError::Failed(error));
     }
     Ok(())
+}
+
+/// Steps that neither replace nor delete a file.
+fn is_harmless(step: &str) -> bool {
+    let starts = ["make ", "set ", "update "];
+    step.is_empty() || starts.iter().any(|s| step.starts_with(s))
 }

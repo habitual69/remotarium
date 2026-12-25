@@ -116,7 +116,9 @@ fn imports_every_version() {
     );
     for t in &got.tasks {
         assert_eq!(t.task.name, "Photos é");
-        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        // Its time limit of 100 seconds.
+        assert_eq!(t.notes.len(), 1, "{:?}", t.notes);
+        assert!(t.notes[0].contains("time limits"));
         let s = &t.task.spec;
         assert_eq!(
             (s.kind, s.whole, s.existing),
@@ -127,7 +129,7 @@ fn imports_every_version() {
         assert_eq!(
             s.options.to_string(),
             "--fast-list=true --no-update-modtime=true --transfers=8 --min-size=1k --max-age=30d \
-             --max-depth=5 --timeout=100s --exclude=*.tmp --exclude=\"a b/**\" --exclude=x"
+             --max-depth=5 --exclude=*.tmp --exclude=\"a b/**\" --exclude=x"
         );
         assert!(s.check().is_ok());
     }
@@ -145,7 +147,7 @@ fn single_files_and_shared_files_keep_their_meaning() {
     let t = &got.tasks[0];
     assert_eq!(t.task.spec.from.full(), "gdrive,shared_with_me=true:Photos");
     assert_eq!(t.task.spec.items[0].name, "2026");
-    assert_eq!((t.task.spec.kind, t.notes.len()), (JobKind::Copy, 1));
+    assert_eq!((t.task.spec.kind, t.notes.len()), (JobKind::Copy, 2));
 }
 
 #[test]
@@ -160,10 +162,22 @@ fn changed_meaning_is_noted() {
     };
     let got = import::read(&old.bytes());
     let t = &got.tasks[0];
-    assert_eq!(t.notes.len(), 4, "{:?}", t.notes);
+    assert_eq!(t.notes.len(), 5, "{:?}", t.notes);
     assert_eq!(t.task.spec.existing, Existing::Skip);
     assert_eq!(t.task.spec.per_file_limit.as_deref(), Some("5M"));
     assert!(t.task.spec.check().is_ok());
+
+    // Between some places these compare sizes only.
+    for compare in 1..=4 {
+        let old = Old {
+            operation: 2,
+            compare: Some(compare),
+            ..Old::default()
+        };
+        let got = import::read(&old.bytes());
+        assert!(got.tasks[0].task.spec.check().is_ok(), "{compare}");
+        assert_eq!(got.tasks[0].notes.len(), 2, "{compare}");
+    }
 
     let sync = Old {
         operation: 3,
@@ -172,7 +186,7 @@ fn changed_meaning_is_noted() {
         ..Old::default()
     };
     let got = import::read(&sync.bytes());
-    assert_eq!(got.tasks[0].notes.len(), 1);
+    assert_eq!(got.tasks[0].notes.len(), 2);
     assert_eq!(got.tasks[0].task.spec.existing, Existing::ReplaceOlder);
 
     // Never run without options that could not be read, such as a dry run.
@@ -181,7 +195,7 @@ fn changed_meaning_is_noted() {
         ..Old::default()
     };
     let got = import::read(&odd.bytes());
-    assert_eq!(got.tasks[0].notes.len(), 1);
+    assert_eq!(got.tasks[0].notes.len(), 2);
     assert_eq!(
         got.tasks[0].task.spec.options.get("-n --checksum"),
         Some("true")

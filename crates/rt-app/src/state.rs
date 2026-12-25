@@ -211,15 +211,25 @@ impl State {
     // Startup
 
     pub fn rclone_setting(&self) -> Option<PathBuf> {
-        let saved = self.store.setting(RCLONE_KEY).ok().flatten();
-        saved.map(PathBuf::from)
+        self.saved_path(RCLONE_KEY)
+    }
+    fn saved_path(&self, key: &str) -> Option<PathBuf> {
+        let saved = self.store.setting(key).ok().flatten()?;
+        // Joining a full path gives just that path.
+        Some(self.data.join(saved))
+    }
+    /// Inside our own folder only the way from there counts, because a portable copy may
+    /// find itself on another drive.
+    fn save_path(&mut self, key: &str, path: Option<&Path>) {
+        let path = path.map(|p| p.strip_prefix(&self.data).unwrap_or(p));
+        let text = path.map(Path::to_string_lossy);
+        if let Err(e) = self.store.set_setting(key, text.as_deref()) {
+            self.notify(e.to_string());
+        }
     }
 
     pub fn use_rclone(&mut self, path: Option<PathBuf>) {
-        let text = path.as_ref().map(|p| p.to_string_lossy().into_owned());
-        if let Err(e) = self.store.set_setting(RCLONE_KEY, text.as_deref()) {
-            self.notify(e.to_string());
-        }
+        self.save_path(RCLONE_KEY, path.as_deref());
         self.locate();
     }
 
@@ -280,8 +290,7 @@ impl State {
 
     /// The chosen config file. `None` leaves it to rclone.
     pub fn config_file(&self) -> Option<PathBuf> {
-        let saved = self.store.setting(CONFIG_KEY).ok().flatten();
-        let chosen = saved.map(PathBuf::from);
+        let chosen = self.saved_path(CONFIG_KEY);
         let given = || std::env::var_os("RCLONE_CONFIG").map(PathBuf::from);
         let own = || self.portable.then(|| self.data.join("rclone.conf"));
         chosen.or_else(given).or_else(own)
@@ -290,10 +299,7 @@ impl State {
         self.store.setting(CONFIG_KEY).ok().flatten().is_some()
     }
     pub fn use_config(&mut self, path: Option<PathBuf>) {
-        let text = path.map(|p| p.to_string_lossy().into_owned());
-        if let Err(e) = self.store.set_setting(CONFIG_KEY, text.as_deref()) {
-            self.notify(e.to_string());
-        }
+        self.save_path(CONFIG_KEY, path.as_deref());
         // Another config has other remotes.
         self.places = Places::default();
         self.panes = [Pane::new(self.next_id()), Pane::new(self.next_id())];

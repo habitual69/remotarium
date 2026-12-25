@@ -69,7 +69,9 @@ pub struct JobSpec {
 
 /// With these, rclone treats some different files as the same. A move then deletes the
 /// source without having copied it.
-const UNSAFE_FOR_MOVE: [&str; 5] = [
+const UNSAFE_FOR_MOVE: [&str; 6] = [
+    // Compares sizes only, if the two places have no kind of checksum in common.
+    "checksum",
     "size-only",
     "ignore-size",
     "compare-dest",
@@ -582,7 +584,8 @@ impl JobManager {
             return Ok((spec, guard));
         }
         match consent {
-            Consent::Unchecked => {}
+            // Copies again rather than trust that two files are the same.
+            Consent::Unchecked => guard.copy_all = spec.kind == JobKind::Move,
             Consent::Replace(_) if spec.existing != Existing::Overwrite => {}
             Consent::Replace(shown) => {
                 let now = preview::existing(client, &spec).await.map_err(lost)?;
@@ -593,6 +596,7 @@ impl JobManager {
                         c.path
                     )));
                 }
+                guard.copy_all = spec.kind == JobKind::Move && now.unsure;
                 // Covers files that appear while the job runs. A move would leave files
                 // behind that are already identical, so there it needs an empty place.
                 // These options replace files that look the same by size and time.
@@ -693,6 +697,8 @@ struct Guard {
     /// The job's own options, as rclone takes them.
     request: Request,
     keep_existing: bool,
+    /// Transfer files even if they look the same at the destination.
+    copy_all: bool,
     max_delete: Option<usize>,
 }
 
@@ -831,6 +837,9 @@ fn inputs(spec: &JobSpec, guard: &Guard) -> Vec<Map<String, Value>> {
     match spec.existing {
         Existing::Overwrite if guard.keep_existing => {
             config.insert("IgnoreExisting".into(), true.into());
+        }
+        Existing::Overwrite if guard.copy_all => {
+            config.insert("IgnoreTimes".into(), true.into());
         }
         Existing::Overwrite => {}
         Existing::Skip => drop(config.insert("IgnoreExisting".into(), true.into())),

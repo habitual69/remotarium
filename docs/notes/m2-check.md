@@ -19,6 +19,11 @@ All tests pass on rclone 1.72.0, 1.74.3 and 1.76.1. Running them there found two
 - Before 1.74, rclone does not tell which drive letter it chose, so a drive with an automatic letter could not be opened. Remotarium now chooses the letter.
 - 1.76 has a new filter, `--files-from0`, that would have been ignored for single files.
 
+A review of the whole milestone then found eight faults, all fixed and tested. The worst two:
+
+- Options such as `--progress` changed rclone's output, so a sync preview was empty although files would be deleted. They are now refused, and a preview that can't be read in full stops the sync.
+- A move with `--checksum`, or to a place that keeps no times, compared only sizes and could delete a file without copying it. Such files are now always copied.
+
 **Not checked:**
 
 - clicking the tray icon, a real notification, the start-at-login entry and the system's password store. Tests use stand-ins for them

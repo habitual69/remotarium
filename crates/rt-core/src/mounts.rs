@@ -12,6 +12,7 @@ use rt_rc::{Client, RcError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -25,6 +26,8 @@ pub type MountId = i64;
 
 const POLL: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(500);
+/// How long a storage may take to answer before a mount counts as failed.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MountSpec {
@@ -110,10 +113,24 @@ struct Inner {
     /// Where folders are made if there are no drive letters.
     folders: PathBuf,
     mounts: Mutex<Vec<Mount>>,
-    /// Two mounts starting together would choose the same free letter, and one that starts
-    /// while another ends could be struck off with it.
-    busy: tokio::sync::Mutex<()>,
+    /// Places where something is being mounted or unmounted right now. Two mounts starting
+    /// together would choose the same free letter, and one that starts while another ends
+    /// could be struck off with it.
+    busy: Mutex<HashSet<String>>,
     changed: watch::Sender<u64>,
+}
+
+/// Keeps others away from a place until it is dropped.
+struct Turn {
+    inner: Arc<Inner>,
+    at: String,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut busy = self.inner.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.remove(&self.at);
+    }
 }
 
 #[derive(Clone)]
@@ -137,7 +154,7 @@ impl Mounts {
             client,
             store,
             folders,
-            busy: tokio::sync::Mutex::default(),
+            busy: Mutex::default(),
             changed: watch::Sender::new(0),
         }));
         tokio::spawn(Self::follow(Arc::downgrade(&this.0), daemon));
@@ -233,16 +250,25 @@ impl Mounts {
     }
 
     async fn start(&self, spec: &MountSpec, back_at: Option<&str>) -> Result<String, String> {
-        let _turn = self.0.busy.lock().await;
-        let at = match (back_at, &spec.target) {
-            (Some(at), _) => at.to_owned(),
-            (None, Target::Path(p)) => p.clone(),
-            (None, Target::Auto) if cfg!(windows) => free_letter().await?,
+        // rclone neither mounts nor unmounts anything else during `mount/mount`. So the
+        // storage is reached before, and rclone then remembers it.
+        let reach = json!({ "fs": spec.from.full() });
+        let reach = self.0.client.raw("operations/fsinfo", reach);
+        match timeout(PATIENCE, reach).await {
+            Ok(reached) => reached.map_err(plain)?,
+            Err(_) => return Err("The storage did not answer in time.".into()),
+        };
+        let turn = match (back_at, &spec.target) {
+            (Some(at), _) => self.turn(at).await,
+            (None, Target::Path(p)) => self.turn(p).await,
+            (None, Target::Auto) if cfg!(windows) => self.free_letter().await?,
             (None, Target::Auto) => {
                 let name = format!("{}-{}", spec.from.root_name(), spec.id);
-                self.0.folders.join(name).to_string_lossy().into_owned()
+                self.turn(&self.0.folders.join(name).to_string_lossy())
+                    .await
             }
         };
+        let at = turn.at.clone();
         if !cfg!(windows) {
             let made = tokio::fs::create_dir_all(&at).await;
             made.map_err(|e| format!("Could not create {at}: {e}"))?;
@@ -256,10 +282,7 @@ impl Mounts {
             "vfsOpt": vfs,
         });
         let reply = self.0.client.raw("mount/mount", body).await;
-        let reply = reply.map_err(|e| match e {
-            RcError::Api { message, .. } => message,
-            e => e.to_string(),
-        })?;
+        let reply = reply.map_err(plain)?;
         let at = reply["mountPoint"].as_str().unwrap_or(&at).to_owned();
         // rclone answers a little before the drive is there.
         let root = folder(&at);
@@ -270,6 +293,39 @@ impl Mounts {
         };
         let _ = timeout(Duration::from_secs(15), there).await;
         Ok(at)
+    }
+
+    /// Waits until nothing else happens at this place.
+    async fn turn(&self, at: &str) -> Turn {
+        loop {
+            if let Some(turn) = self.try_turn(at) {
+                return turn;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+    fn try_turn(&self, at: &str) -> Option<Turn> {
+        let mut busy = self.0.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.insert(at.to_owned()).then(|| Turn {
+            inner: self.0.clone(),
+            at: at.to_owned(),
+        })
+    }
+
+    /// rclone can choose one itself, but before 1.74 it does not tell which.
+    async fn free_letter(&self) -> Result<Turn, String> {
+        for letter in ('D'..='Z').rev() {
+            let at = format!("{letter}:");
+            let Some(turn) = self.try_turn(&at) else {
+                continue;
+            };
+            let root = tokio::fs::metadata(folder(&at)).await;
+            // Any other error is a drive that is there, such as one without a disc.
+            if root.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return Ok(turn);
+            }
+        }
+        Err("Every drive letter is in use.".into())
     }
 
     /// How many files wait to be uploaded, asked anew. `None` if rclone can't tell.
@@ -328,7 +384,7 @@ impl Mounts {
         let Some(at) = self.get(id).and_then(|m| m.state.at().map(str::to_owned)) else {
             return Ok(());
         };
-        let _turn = self.0.busy.lock().await;
+        let _turn = self.turn(&at).await;
         let fs = self.source(&at).await.ok().flatten();
         let body = json!({ "mountPoint": at });
         let stop = self.0.client.raw("mount/unmount", body);
@@ -426,10 +482,28 @@ impl Mounts {
                 .collect()
         };
         loop {
-            if daemon.wait_for(is_ready).await.is_err() {
+            let over = |s: &DaemonState| matches!(s, DaemonState::Failed(_) | DaemonState::Stopped);
+            let next = daemon.wait_for(|s| is_ready(s) || over(s)).await;
+            let Ok(ready) = next.map(|s| is_ready(&s)) else {
                 return;
-            }
+            };
             let Some(inner) = this.upgrade() else { return };
+            if !ready {
+                let me = Self(inner);
+                wanted.retain(|(id, at)| {
+                    if at.is_some() {
+                        let why = "rclone stopped, so this is no longer mounted.";
+                        me.set(*id, MountState::Failed(why.into()));
+                    }
+                    // What should be there at the start still may.
+                    at.is_none()
+                });
+                drop(me);
+                if daemon.wait_for(is_ready).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             for (id, at) in wanted.drain(..) {
                 let me = Self(inner.clone());
                 tokio::spawn(async move { me.mount_at(id, at).await });
@@ -529,18 +603,6 @@ pub fn missing_driver() -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// rclone can choose one itself, but before 1.74 it does not tell which.
-async fn free_letter() -> Result<String, String> {
-    for letter in ('D'..='Z').rev() {
-        let root = tokio::fs::metadata(format!("{letter}:\\")).await;
-        // Any other error is a drive that is there, such as one without a disc.
-        if root.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            return Ok(format!("{letter}:"));
-        }
-    }
-    Err("Every drive letter is in use.".into())
-}
-
 /// `X:` alone means the current folder of that drive, not its top.
 pub fn folder(at: &str) -> PathBuf {
     if cfg!(windows) && at.ends_with(':') {
@@ -559,4 +621,12 @@ fn label(from: &Location) -> String {
     let ok = |c: char| c.is_alphanumeric() || " -_.()".contains(c);
     let kept = name.chars().map(|c| if ok(c) { c } else { ' ' });
     kept.take(32).collect::<String>().trim().to_owned()
+}
+
+/// What rclone says, without how we asked.
+fn plain(e: RcError) -> String {
+    match e {
+        RcError::Api { message, .. } => message,
+        e => e.to_string(),
+    }
 }

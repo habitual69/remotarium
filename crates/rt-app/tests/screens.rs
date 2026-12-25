@@ -150,6 +150,7 @@ fn sync_dialog(h: &mut Ui) {
             c("Budget 2026.xlsx", "2026-12-20T09:00:00Z"),
         ],
         deletes: vec!["Old/plan.docx".into(), "Old".into()],
+        ..Preview::default()
     };
     let s = &mut h.state_mut().state;
     let task = s.tasks.run(async { |_: &mut State| {} });

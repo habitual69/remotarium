@@ -15,6 +15,9 @@ const TOLD_KEY: &str = "told_about_tray";
 
 impl State {
     pub fn show_window(&mut self) {
+        if self.leaving {
+            return;
+        }
         self.hidden = false;
         self.tasks.window([Visible(true), Minimized(false), Focus]);
     }
@@ -127,8 +130,13 @@ impl State {
 /// How many files wait to be uploaded from mounted drives. `None` if rclone can't tell.
 async fn uploads(core: &Core) -> Option<u64> {
     let count = async || {
+        let all = core.mounts.list();
+        // Its files wait in the cache while rclone starts again, and nobody can count them.
+        if all.iter().any(|m| m.state == MountState::Mounting) {
+            return None;
+        }
         let mut sum = Some(0);
-        for m in core.mounts.list().iter().filter(|m| m.state.is_on()) {
+        for m in all.iter().filter(|m| m.state.is_on()) {
             let n = timeout(Duration::from_secs(5), core.mounts.pending(m.spec.id));
             sum = sum.zip(n.await.unwrap_or(None)).map(|(a, b)| a + b);
         }

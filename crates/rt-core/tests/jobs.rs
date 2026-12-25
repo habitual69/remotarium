@@ -649,3 +649,85 @@ fn old_history_without_options_still_loads() {
         .retain(|k, _| !["options", "whole", "task"].contains(&k.as_str()));
     assert_eq!(serde_json::from_value::<JobSpec>(old).unwrap(), s);
 }
+
+/// The folder `dst`, over a protocol that keeps no times and no checksums.
+async fn over_webdav(env: &Env, d: &Daemon) -> Location {
+    let body = json!({ "type": "webdav", "fs": env.dir.path().join("dst"), "addr": "127.0.0.1:0" });
+    let reply = d.client().raw("serve/start", body).await.unwrap();
+    let addr = reply["addr"].as_str().unwrap();
+    Location {
+        fs: format!(":webdav,url=\"http://{addr}\",vendor=other:"),
+        path: String::new(),
+    }
+}
+
+/// rclone then takes any two files of the same size for the same file, and a move deletes
+/// the source without having copied it.
+#[tokio::test]
+async fn a_move_never_trusts_size_alone() {
+    for checked in [true, false] {
+        let env = Env::new();
+        let d = env.daemon().await;
+        env.file("src/f.txt", b"NEWNEW");
+        env.file("dst/f.txt", b"OLDOLD");
+        let mut s = spec(&env, JobKind::Move, vec![item("f.txt", false)]);
+        s.to = over_webdav(&env, &d).await;
+        let m = manager(&env, &d);
+        let consent = if checked {
+            let found = preview::existing(&d.client(), &s).await.unwrap();
+            assert_eq!((found.conflicts.len(), found.identical), (1, 0));
+            Consent::Replace(found.conflicts)
+        } else {
+            Consent::Unchecked
+        };
+        let id = m.submit(s, consent).unwrap();
+        assert_eq!(finished(&m, id).await.state, JobState::Succeeded);
+        assert_eq!(read(&env, "dst/f.txt"), "NEWNEW");
+        assert!(!env.exists("src/f.txt"));
+    }
+    let env = Env::new();
+    let mut s = spec(&env, JobKind::Move, vec![item("f.txt", false)]);
+    s.options = Options::parse("--checksum").unwrap();
+    assert!(matches!(s.check(), Err(SubmitError::Options(_))));
+}
+
+#[tokio::test]
+async fn a_sync_that_keeps_backups_shows_what_goes() {
+    for extra in ["--backup-dir", "--suffix .old", "--track-renames"] {
+        let env = Env::new();
+        let d = env.daemon().await;
+        env.file("src/changed.txt", b"new text");
+        env.file("dst/changed.txt", b"old");
+        env.file("src/after.txt", b"same content");
+        env.file("dst/before.txt", b"same content");
+        env.file("dst/gone.txt", b"x");
+        let mut s = spec(&env, JobKind::Sync, vec![]);
+        let mut text = extra.to_owned();
+        if extra == "--backup-dir" {
+            text = format!("{extra} '{}'", env.dir.path().join("kept").display());
+        }
+        s.options = Options::parse(&text).unwrap();
+        let shown = preview::dry_run(&env.rclone, &d.client(), &s)
+            .await
+            .unwrap();
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(shown.deletes), ["before.txt", "gone.txt"], "{extra}");
+        let mut copies = sorted(shown.copies);
+        copies.retain(|c| c != "after.txt");
+        assert_eq!(copies, ["changed.txt"], "{extra}");
+        let m = manager(&env, &d);
+        let id = m
+            .submit(s.clone(), approve_sync(&env, &d, &s).await)
+            .unwrap();
+        let job = finished(&m, id).await;
+        assert_eq!(
+            (job.state, job.error),
+            (JobState::Succeeded, None),
+            "{extra}"
+        );
+        assert!(!env.exists("dst/gone.txt") && env.exists("dst/after.txt"));
+    }
+}

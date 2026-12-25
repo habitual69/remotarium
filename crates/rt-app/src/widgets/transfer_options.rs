@@ -166,7 +166,7 @@ impl Draft {
             line(ui, label, &mut |ui| input(ui, value, example, false));
         }
         // rclone would delete the source of a file that only looks the same.
-        if kind != JobKind::Move || self.compare == Compare::Size {
+        if kind != JobKind::Move || self.compare != Compare::Time {
             line(ui, "Compare files by", &mut |ui| {
                 ComboBox::from_id_salt("compare")
                     .selected_text(self.compare.text())

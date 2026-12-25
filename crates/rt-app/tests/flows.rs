@@ -649,3 +649,23 @@ fn import_shows_notes() {
     h.run_steps(3);
     assert!(sees(&h, "Import 0 tasks"));
 }
+
+/// A stick may have another drive letter on the next computer.
+#[test]
+fn paths_in_the_data_folder_move_with_it() {
+    let env = Real::new("");
+    let mut h = env.app();
+    until(&mut h, "rclone", |h| h.state().state.places.loaded);
+    let s = &mut h.state_mut().state;
+    let own = s.data.join("rclone").join("rclone.exe");
+    s.use_rclone(Some(own.clone()));
+    assert_eq!(s.rclone_setting(), Some(own));
+    let config = s.data.join("my.conf");
+    s.use_config(Some(config.clone()));
+    assert_eq!(s.config_file(), Some(config));
+    let data = s.data.to_string_lossy().into_owned();
+    for key in ["rclone_path", "config_path"] {
+        let saved = s.store.setting(key).unwrap().unwrap();
+        assert!(!saved.contains(&data), "{saved}");
+    }
+}
