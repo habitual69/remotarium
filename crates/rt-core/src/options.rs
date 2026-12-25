@@ -54,6 +54,55 @@ const REFUSED: [(&str, &str); 9] = [
     ("config", "choose the config file in Settings"),
 ];
 
+/// Options that rclone reads only when it starts. It accepts them for one transfer and then
+/// ignores them.
+const ONLY_AT_START: [&str; 23] = [
+    "allow-https-downgrade",
+    "ca-cert",
+    "client-cert",
+    "client-key",
+    "client-pass",
+    "contimeout",
+    "disable-http-keep-alives",
+    "disable-http2",
+    "expect-continue-timeout",
+    "fs-cache-expire-duration",
+    "fs-cache-expire-interval",
+    "http-proxy",
+    "kv-lock-time",
+    "max-buffer-memory",
+    "max-connections",
+    "no-check-certificate",
+    "no-gzip-encoding",
+    "timeout",
+    "tpslimit",
+    "tpslimit-burst",
+    "use-cookies",
+    "use-mmap",
+    "user-agent",
+];
+
+/// Whether an option only changes what rclone itself prints. Remotarium reads that.
+pub fn is_display(name: &str) -> bool {
+    const NAMES: [&str; 13] = [
+        "ask-password",
+        "auto-confirm",
+        "color",
+        "error-on-no-transfer",
+        "human-readable",
+        "no-console",
+        "password-command",
+        "quiet",
+        "refresh-times",
+        "use-json-log",
+        "verbose",
+        "max-stats-groups",
+        "syslog",
+    ];
+    let starts = ["progress", "stats", "log-", "dump", "syslog-"];
+    NAMES.contains(&name) || starts.iter().any(|s| name.starts_with(s))
+}
+
 /// Options that choose files. rclone's commands for single files refuse them, and its API
 /// ignores them there.
 pub const FILTERS: [&str; 23] = [
@@ -268,6 +317,14 @@ impl Catalog {
 
     fn known(&self, name: &str) -> Result<&Known, OptionError> {
         if let Some((_, why)) = REFUSED.iter().find(|(n, _)| *n == name) {
+            return Err(OptionError::Refused(name.into(), why));
+        }
+        if is_display(name) {
+            let why = "it only changes what rclone prints, and Remotarium reads that";
+            return Err(OptionError::Refused(name.into(), why));
+        }
+        if ONLY_AT_START.contains(&name) {
+            let why = "rclone reads it only when it starts, not for one transfer";
             return Err(OptionError::Refused(name.into(), why));
         }
         let known = self.0.get(name);

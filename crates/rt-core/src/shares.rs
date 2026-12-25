@@ -4,6 +4,7 @@
 use crate::{
     daemon::DaemonState,
     location::Location,
+    mounts::reach,
     secrets::Secrets,
     store::{Store, StoreError},
 };
@@ -61,6 +62,10 @@ impl Kind {
     pub fn only_reads(self) -> bool {
         matches!(self, Self::Web | Self::Dlna)
     }
+    /// Backups with restic need to write, and rclone has no other mode for it.
+    pub fn always_writes(self) -> bool {
+        self == Self::Restic
+    }
     /// Whether passwords and files travel unreadable for others in the network.
     pub fn is_encrypted(self) -> bool {
         self == Self::Sftp
@@ -100,14 +105,20 @@ pub enum Problem {
 
 impl ShareSpec {
     pub fn problem(&self, has_password: bool) -> Option<Problem> {
+        if self.kind.always_writes() && self.read_only {
+            return Some(Problem::Wrong("A share for restic can't be read-only."));
+        }
         if !self.kind.has_login() {
             return (self.kind == Kind::Dlna).then_some(Problem::OpenToAnyone);
         }
         if self.user.is_empty() == has_password {
             return Some(Problem::Wrong("A login needs both a name and a password."));
         }
-        if self.kind == Kind::S3 && self.user.contains(',') {
-            return Some(Problem::Wrong("The access key can't have a comma."));
+        let plain = self.user.len() > 2 && self.user.chars().all(|c| c.is_ascii_alphanumeric());
+        if self.kind == Kind::S3 && has_password && !plain {
+            return Some(Problem::Wrong(
+                "The access key needs at least 3 letters or digits, and nothing else.",
+            ));
         }
         if has_password {
             return None;
@@ -239,6 +250,9 @@ impl Shares {
             Some(Problem::OpenToAnyone) if !open => return Err(ShareError::OpenToAnyone),
             _ => {}
         }
+        if spec.kind == Kind::S3 && password.is_some_and(|p| p.contains(',')) {
+            return Err(ShareError::Wrong("The secret key can't have a comma."));
+        }
         let new = spec.id == 0;
         spec.id = self.0.store.save_share(&spec)?;
         if let Some(p) = password {
@@ -316,6 +330,7 @@ impl Shares {
     }
 
     async fn serve(&self, spec: &ShareSpec, port: Option<u16>) -> Result<(String, u16), String> {
+        reach(&self.0.client, &spec.from).await?;
         let _turn = self.0.busy.lock().await;
         let host: IpAddr = match spec.reach {
             Reach::ThisComputer => Ipv4Addr::LOCALHOST.into(),
@@ -332,11 +347,14 @@ impl Shares {
             "type": spec.kind.name(),
             "fs": spec.from.full(),
             "addr": SocketAddr::from((host, port)).to_string(),
-            "read_only": spec.read_only || spec.kind.only_reads(),
-            // Nothing waits in a cache, so a device learns whether its file arrived.
-            "vfs_cache_mode": "off",
-            "dir_cache_time": "30s",
         });
+        // restic's server does not use the cache, and has none of these options.
+        if spec.kind != Kind::Restic {
+            body["read_only"] = (spec.read_only || spec.kind.only_reads()).into();
+            // Nothing waits in a cache, so a device learns whether its file arrived.
+            body["vfs_cache_mode"] = "off".into();
+            body["dir_cache_time"] = "30s".into();
+        }
         if spec.kind == Kind::Dlna {
             body["name"] = format!("Remotarium: {}", spec.from.name()).into();
         } else if !spec.user.is_empty() {
@@ -347,7 +365,12 @@ impl Shares {
             let password =
                 found?.ok_or("Its password is gone. Edit the share to set a new one.")?;
             if spec.kind == Kind::S3 {
-                body["auth_key"] = format!("{},{password}", spec.user).into();
+                if password.contains(',') {
+                    return Err("The secret key can't have a comma.".into());
+                }
+                // A list with one entry, in which a comma separates name and password.
+                let password = password.replace('"', "\"\"");
+                body["auth_key"] = format!("\"{},{password}\"", spec.user).into();
             } else {
                 body["user"] = spec.user.as_str().into();
                 body["pass"] = password.into();
@@ -398,28 +421,39 @@ impl Shares {
                 .collect()
         };
         loop {
-            if daemon.wait_for(is_ready).await.is_err() {
+            let over = |s: &DaemonState| matches!(s, DaemonState::Failed(_) | DaemonState::Stopped);
+            let next = daemon.wait_for(|s| is_ready(s) || over(s)).await;
+            let Ok(ready) = next.map(|s| is_ready(&s)) else {
                 return;
-            }
+            };
             let Some(inner) = this.upgrade() else { return };
+            if !ready {
+                let me = Self(inner);
+                for (id, _) in wanted.extract_if(.., |(_, port)| port.is_some()) {
+                    let why = "rclone stopped, so this is no longer shared.";
+                    me.set(id, None, ShareState::Failed(why.into()));
+                }
+                drop(me);
+                if daemon.wait_for(is_ready).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             for (id, port) in wanted.drain(..) {
                 let me = Self(inner.clone());
                 tokio::spawn(async move { me.start_at(id, port).await });
             }
             drop(inner);
-            let lost = daemon.wait_for(|s| !is_ready(s)).await.map(|s| s.clone());
-            let (Ok(lost), Some(inner)) = (lost, this.upgrade()) else {
+            if daemon.wait_for(|s| !is_ready(s)).await.is_err() {
                 return;
-            };
+            }
+            let Some(inner) = this.upgrade() else { return };
             let me = Self(inner);
             for e in me.lock().iter_mut() {
                 if let ShareState::On { port, .. } = e.share.state {
                     wanted.push((e.share.spec.id, Some(port)));
                     e.server = None;
-                    e.share.state = match lost {
-                        DaemonState::Stopped => ShareState::Off,
-                        _ => ShareState::Starting,
-                    };
+                    e.share.state = ShareState::Starting;
                 }
             }
             me.touch();

@@ -9,7 +9,7 @@
 use crate::{
     cli::Rclone,
     jobs::JobSpec,
-    preview::{LOG, LogLine, Preview, PreviewError, Rules, conflict, list},
+    preview::{LOG, LogLine, Preview, PreviewError, Rules, conflict, is_harmless, list},
     runner::Run,
 };
 use rt_rc::{Client, types::Stats};
@@ -207,8 +207,14 @@ async fn look(
     // Whether the lines that follow are about changes in `from`.
     let mut back = false;
     while let Some(line) = run.next().await {
-        let Ok(l) = serde_json::from_str::<LogLine>(&line.text) else {
+        if !line.err {
             continue;
+        }
+        let Ok(l) = serde_json::from_str::<LogLine>(&line.text) else {
+            return Err(format!(
+                "rclone answered something unexpected: {}",
+                line.text
+            ));
         };
         let msg = crate::runner::plain(&l.msg);
         if msg.contains("Resync is copying files to") || msg.contains("Do queued copies to") {
@@ -238,7 +244,13 @@ async fn look(
                 into.push(l.object);
             }
             _ if l.is_error() => note(&mut error, &l),
-            _ => {}
+            // A new name for one of two versions that are both kept.
+            step if step == "rename" || step.starts_with("move to ") || is_harmless(step) => {}
+            step => {
+                return Err(format!(
+                    "Remotarium does not know what rclone means by “{step}”"
+                ));
+            }
         }
     }
     match run.wait().await {

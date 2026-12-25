@@ -17,9 +17,9 @@ async fn every_option_reaches_rclone() {
         .collect();
     assert!(unknown.is_empty(), "{unknown:?}");
     assert!(theirs.len() >= FILTERS.len() - 1, "{theirs:?}");
-    let text = "--max-depth 3 --checksum --contimeout 7s --transfers 2 --exclude *.tmp \
+    let text = "--max-depth 3 --checksum --transfers 2 --exclude *.tmp \
                 --exclude \"a b/**\" --min-size 1k --max-age 3d --delete-excluded \
-                --metadata-exclude x=y --tpslimit 2.5 --max-delete 10";
+                --metadata-exclude x=y --max-delete 10";
     let options = Options::parse(text).unwrap();
     let (config, filter) = catalog.confirmed(&client, &options).await.unwrap();
     let body = json!({ "_config": config, "_filter": filter });
@@ -27,9 +27,7 @@ async fn every_option_reaches_rclone() {
     let (c, f) = (&used["config"], &used["filter"]);
     assert_eq!(c["MaxDepth"], 3);
     assert_eq!(c["CheckSum"], true);
-    assert_eq!(c["ConnectTimeout"], 7_000_000_000_i64);
     assert_eq!(c["Transfers"], 2);
-    assert_eq!(c["TPSLimit"], 2.5);
     assert_eq!(c["MaxDelete"], 10);
     assert_eq!(f["ExcludeRule"], json!(["*.tmp", "a b/**"]));
     assert_eq!(f["MinSize"], 1024);
@@ -64,4 +62,29 @@ async fn options_that_cannot_work_are_refused() {
         check("--min-size junk").await,
         OptionError::Rejected(_)
     ));
+}
+
+/// rclone accepts these for one transfer, but reads them only when it starts. Others change
+/// its log, which previews are read from.
+#[tokio::test]
+async fn options_for_all_of_rclone_are_refused() {
+    let env = Env::new();
+    let daemon = env.daemon().await;
+    let catalog = Catalog::load(&daemon.client()).await.unwrap();
+    for text in [
+        "--progress",
+        "--use-json-log=false",
+        "--log-level DEBUG",
+        "--stats-one-line",
+        "--dump headers",
+        "--tpslimit 1",
+        "--contimeout 5s",
+        "--timeout 5s",
+        "--user-agent x",
+        "--http-proxy http://u:p@h",
+        "--no-check-certificate",
+    ] {
+        let e = catalog.request(&Options::parse(text).unwrap()).unwrap_err();
+        assert!(matches!(e, OptionError::Refused(..)), "{text}: {e}");
+    }
 }

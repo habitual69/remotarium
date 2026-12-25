@@ -1,5 +1,5 @@
 mod common;
-use common::{Env, kill, until};
+use common::{Env, kill};
 use rt_core::{
     daemon::{Daemon, DaemonState},
     location::Location,
@@ -7,6 +7,7 @@ use rt_core::{
     shares::*,
     store::Store,
 };
+use serde_json::json;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -104,12 +105,22 @@ async fn a_share_needs_its_login() {
 async fn every_kind_starts() {
     let s = setup().await;
     for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Dlna) {
-        let id = s.shares.save(s.spec(kind), Some("secret"), false).unwrap();
+        let mut spec = s.spec(kind);
+        spec.user = "user1".into();
+        let id = s.shares.save(spec, Some("a \"b\" c"), false).unwrap();
         let port = s.start(id).await;
         assert!(TcpStream::connect(("127.0.0.1", port)).is_ok(), "{kind:?}");
-        // S3 answers strangers with "forbidden".
         if matches!(kind, Kind::S3) {
-            assert_eq!(ask(port, "GET", "/", "", ""), 403);
+            assert!(ask(port, "GET", "/", "", "") >= 400);
+            for (password, works) in [("a \"\"b\"\" c", true), ("no", false)] {
+                let fs = format!(
+                    ":s3,provider=Rclone,endpoint=\"http://127.0.0.1:{port}\",\
+                     access_key_id=user1,secret_access_key=\"{password}\":"
+                );
+                let body = json!({ "fs": fs, "remote": "" });
+                let got = s.d.client().raw("operations/list", body).await;
+                assert_eq!(got.is_ok(), works, "{got:?}");
+            }
         }
         s.shares.stop(id).await.unwrap();
     }
@@ -141,9 +152,11 @@ async fn it_returns_after_rclone_dies() {
     let id = s.shares.save(spec, Some("secret"), false).unwrap();
     let port = s.start(id).await;
     kill(s.d.pid().unwrap());
-    until(&s.d, |s| !matches!(s, DaemonState::Ready { .. })).await;
     let mut changes = s.shares.changes();
     let back = async {
+        while s.state(id).is_on() {
+            changes.changed().await.unwrap();
+        }
         while !s.state(id).is_on() {
             changes.changed().await.unwrap();
         }
@@ -208,7 +221,77 @@ async fn open_to_anyone_must_be_confirmed() {
     let r = s.shares.save(spec.clone(), Some(""), false);
     assert!(matches!(r, Err(ShareError::OpenToAnyone)));
     s.shares.save(spec, Some(""), true).unwrap();
+    // rclone's server for restic would write all the same.
+    let mut restic = s.spec(Kind::Restic);
+    restic.read_only = true;
+    let r = s.shares.save(restic, Some("secret"), true);
+    assert!(matches!(r, Err(ShareError::Wrong(_))));
     let r = s.shares.save(s.spec(Kind::Dlna), Some(""), false);
     assert!(matches!(r, Err(ShareError::OpenToAnyone)));
     assert_eq!(s.store.shares().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_keys_it_would_refuse_are_named() {
+    let s = setup().await;
+    let mut spec = s.spec(Kind::S3);
+    for (user, password, ok) in [
+        ("me", "secret", false),
+        ("film fan", "secret", false),
+        ("user1", "sec,ret", false),
+        ("user1", "secret", true),
+    ] {
+        spec.user = user.into();
+        let r = s.shares.save(spec.clone(), Some(password), false);
+        assert_eq!(r.is_ok(), ok, "{user} {password}");
+        if !ok {
+            assert!(matches!(r, Err(ShareError::Wrong(_))));
+        }
+    }
+}
+
+/// Such as a network drive that is asleep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_server_blocks_only_itself() {
+    let s = setup().await;
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut stuck = s.spec(Kind::Web);
+    stuck.from = Location {
+        fs: format!(":http,url=\"http://{}\":", silent.local_addr().unwrap()),
+        path: "folder".into(),
+    };
+    let stuck = s.shares.save(stuck, Some("secret"), false).unwrap();
+    let me = s.shares.clone();
+    tokio::spawn(async move { me.start(stuck).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(s.state(stuck), ShareState::Starting);
+    let others = async {
+        let id = s.shares.save(s.spec(Kind::Web), Some("secret"), false);
+        let id = id.unwrap();
+        s.start(id).await;
+        s.shares.stop(id).await.unwrap();
+    };
+    let r = tokio::time::timeout(Duration::from_secs(20), others).await;
+    assert!(r.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_is_over_if_rclone_does_not_come_back() {
+    let s = setup().await;
+    let ready = s.d.state().borrow().clone();
+    let (tx, rx) = tokio::sync::watch::channel(ready);
+    let shares = Shares::new(s.d.client(), rx, s.store.clone(), s.secrets.clone()).unwrap();
+    let id = shares
+        .save(s.spec(Kind::Web), Some("secret"), false)
+        .unwrap();
+    shares.start(id).await;
+    tx.send_replace(DaemonState::Failed("no".into()));
+    let mut changes = shares.changes();
+    let over = async {
+        while !matches!(shares.list()[0].state, ShareState::Failed(_)) {
+            changes.changed().await.unwrap();
+        }
+    };
+    let r = tokio::time::timeout(Duration::from_secs(5), over).await;
+    assert!(r.is_ok(), "{:?}", shares.list());
 }

@@ -2,7 +2,7 @@
 use crate::{
     jobs::{Existing, JobKind, JobSpec},
     location::Location,
-    options::Options,
+    options::{Options, is_display},
     safety::Item,
     tasks::Task,
 };
@@ -253,6 +253,17 @@ impl Record {
             ));
             Options::unreadable(&self.extra)
         });
+        let shown: Vec<_> = o
+            .iter()
+            .map(|(n, _)| n.to_owned())
+            .filter(|n| is_display(n))
+            .collect();
+        for name in shown {
+            o.set(&name, []);
+            notes.push(format!(
+                "Leaves out --{name}, which only changes what rclone prints."
+            ));
+        }
         let mut set = |name: &str, value: &str, default: &str| {
             let value = value.trim();
             if !value.is_empty() && value != default {
@@ -261,14 +272,14 @@ impl Record {
         };
         let flag = |on: bool| if on { "true" } else { "" };
         let by = self.compare.unwrap_or(0);
-        set("checksum", flag(matches!(by, 1 | 4)), "");
-        if kind == JobKind::Move && matches!(by, 2..=4) {
+        if kind == JobKind::Move && matches!(by, 1..=4) {
             notes.push(
-                "Compares sizes too, because ignoring some differences could make a move delete \
-                 files that were not copied."
+                "Compares sizes and times, because other ways could make a move delete files \
+                 that were not copied."
                     .into(),
             );
         } else {
+            set("checksum", flag(matches!(by, 1 | 4)), "");
             set("ignore-size", flag(matches!(by, 2 | 4)), "");
             set("size-only", flag(by == 3), "");
         }
@@ -281,14 +292,19 @@ impl Record {
         set("min-age", &self.min_age, "");
         set("max-age", &self.max_age, "");
         set("max-depth", &self.max_depth.to_string(), "0");
-        let seconds = |t: &str| match t.trim() {
-            "" => String::new(),
-            t => format!("{t}s"),
-        };
-        set("contimeout", &seconds(&self.connect_timeout), "60s");
-        set("timeout", &seconds(&self.idle_timeout), "300s");
         set("low-level-retries", &self.low_level_retries, "10");
         set("delete-excluded", flag(self.delete_excluded), "");
+        let times = [(&self.connect_timeout, "60"), (&self.idle_timeout, "300")];
+        if times
+            .iter()
+            .any(|(t, usual)| !matches!(t.trim(), "") && t.trim() != *usual)
+        {
+            notes.push(
+                "Uses rclone's usual time limits for connections, because they can't be set for \
+                 one transfer."
+                    .into(),
+            );
+        }
         let more = self.excluded.lines().filter(|l| !l.is_empty());
         let mut rules: Vec<String> = more.map(str::to_owned).collect();
         rules.extend(o.all("exclude").iter().map(|r| (*r).to_owned()));

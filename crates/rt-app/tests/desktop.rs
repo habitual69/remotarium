@@ -10,7 +10,7 @@ use remotarium_app::{
 use rt_core::{
     jobs::{Consent, JobKind, JobSpec},
     location::Location,
-    mounts::{MountSpec, Preset, Target, folder},
+    mounts::{MountSpec, MountState, Mounts, Preset, Target, folder},
 };
 use std::{
     io::Write,
@@ -127,15 +127,11 @@ fn only_those_who_look_away_are_told() {
     assert_eq!(*told.lock().unwrap(), ["Finished: Copy everything in a"]);
 }
 
-#[test]
-fn quitting_waits_for_uploads_and_leaves_no_drive() {
-    let base = std::env::var("ProgramFiles(x86)").unwrap_or_default();
-    if !Path::new(&base).join("WinFsp/bin").exists() {
-        return println!("SKIPPED: there is no mount driver");
-    }
-    let env = Real::new("");
-    let mut h = open(&env);
-    let mounts = h.state().state.core().unwrap().mounts.clone();
+/// Two apps at once could choose the same drive letter.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Shows the folder `cloud` as a drive.
+fn mount(env: &Real, h: &mut Ui, mounts: &Mounts) {
     let id = mounts
         .save(MountSpec {
             id: 0,
@@ -151,7 +147,20 @@ fn quitting_waits_for_uploads_and_leaves_no_drive() {
         m.mount(id).await;
         |_: &mut State| {}
     });
-    until(&mut h, "the drive", |_| mounts.list()[0].state.is_on());
+    until(h, "the drive", |_| mounts.list()[0].state.is_on());
+}
+
+#[test]
+fn quitting_waits_for_uploads_and_leaves_no_drive() {
+    let base = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+    if !Path::new(&base).join("WinFsp/bin").exists() {
+        return println!("SKIPPED: there is no mount driver");
+    }
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let env = Real::new("");
+    let mut h = open(&env);
+    let mounts = h.state().state.core().unwrap().mounts.clone();
+    mount(&env, &mut h, &mounts);
     let root = folder(mounts.list()[0].state.at().unwrap());
     std::fs::write(root.join("f.txt"), "written").unwrap();
 
@@ -199,4 +208,32 @@ fn quitting_from_the_first_close_asks_too() {
     press(&mut h, "Quit");
     until(&mut h, "the question", |h| sees(h, "Quit before this"));
     h.state_mut().state.changing = 0;
+}
+
+#[test]
+fn quitting_while_rclone_restarts_asks() {
+    let base = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+    if !Path::new(&base).join("WinFsp/bin").exists() {
+        return println!("SKIPPED: there is no mount driver");
+    }
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let env = Real::new("");
+    let mut h = open(&env);
+    let core = h.state().state.core().unwrap().clone();
+    mount(&env, &mut h, &core.mounts);
+    let root = folder(core.mounts.list()[0].state.at().unwrap());
+    std::fs::write(root.join("f.txt"), "written").unwrap();
+    let client = core.client.clone();
+    h.state().state.tasks.run(async move {
+        let _ = client.quit().await;
+        |_: &mut State| {}
+    });
+    until(&mut h, "the loss", |_| {
+        core.mounts.list()[0].state == MountState::Mounting
+    });
+    h.state_mut().state.ask_quit();
+    until(&mut h, "the question", |h| {
+        assert!(!h.state().state.leaving, "it quit without a word");
+        sees(h, "can't tell whether everything")
+    });
 }

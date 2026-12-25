@@ -240,3 +240,71 @@ async fn mounts_at_start_by_itself() {
     assert_eq!(all[1].state, MountState::Off);
     m.unmount_all().await;
 }
+
+/// Such as a network drive that is asleep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_server_blocks_only_itself() {
+    if no_driver() {
+        return;
+    }
+    let _turn = TURN.lock().await;
+    let env = Env::new();
+    let d = env.daemon().await;
+    let m = mounts(&env, &d);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut stuck = spec(&env, "x");
+    stuck.from = Location {
+        fs: format!(":http,url=\"http://127.0.0.1:{port}\":"),
+        // The root would not be asked for before somebody opens it.
+        path: "folder".into(),
+    };
+    let good = m.save(spec(&env, "good")).unwrap();
+    m.mount(good).await;
+    let stuck = m.save(stuck).unwrap();
+    let me = m.clone();
+    tokio::spawn(async move { me.mount(stuck).await });
+    wait(&m, "tried", |all| all[1].state == MountState::Mounting).await;
+    sleep(Duration::from_secs(1)).await;
+    let others = async {
+        m.unmount(good).await.unwrap();
+        let next = m.save(spec(&env, "next")).unwrap();
+        m.mount(next).await;
+        assert!(std::fs::read_dir(folder(&at(&m, next))).is_ok());
+        m.unmount(next).await.unwrap();
+    };
+    let r = tokio::time::timeout(Duration::from_secs(30), others).await;
+    assert!(r.is_ok(), "{:?}", m.list());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_is_gone_if_rclone_does_not_come_back() {
+    if no_driver() {
+        return;
+    }
+    let _turn = TURN.lock().await;
+    let env = Env::new();
+    let d = env.daemon().await;
+    let ready = d.state().borrow().clone();
+    let (tx, rx) = tokio::sync::watch::channel(ready.clone());
+    let store = Arc::new(Store::in_memory().unwrap());
+    let m = Mounts::new(d.client(), rx, store, env.dir.path().join("mounts")).unwrap();
+    let id = m.save(spec(&env, "a")).unwrap();
+    m.mount(id).await;
+    let place = at(&m, id);
+    tx.send_replace(DaemonState::Restarting { attempt: 1 });
+    wait(&m, "noticed", |all| all[0].state == MountState::Mounting).await;
+    tx.send_replace(DaemonState::Failed("no".into()));
+    let gone = |all: &[Mount]| matches!(&all[0].state, MountState::Failed(_));
+    wait(&m, "gave up", gone).await;
+    // And it can be mounted by hand once rclone runs again.
+    let _ = d
+        .client()
+        .raw("mount/unmount", json!({ "mountPoint": place }))
+        .await;
+    sleep(Duration::from_secs(1)).await;
+    tx.send_replace(ready);
+    m.mount(id).await;
+    assert!(m.list()[0].state.is_on());
+    m.unmount(id).await.unwrap();
+}
