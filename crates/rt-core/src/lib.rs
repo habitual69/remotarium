@@ -14,6 +14,7 @@ pub mod location;
 pub mod mounts;
 pub mod options;
 pub mod paths;
+pub mod places;
 pub mod preview;
 pub mod proxy;
 pub mod remotes;

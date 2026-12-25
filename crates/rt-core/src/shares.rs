@@ -5,6 +5,7 @@ use crate::{
     daemon::DaemonState,
     location::Location,
     mounts::reach,
+    places,
     secrets::Secrets,
     store::{Store, StoreError},
 };
@@ -93,6 +94,9 @@ pub struct ShareSpec {
     pub read_only: bool,
     /// Start when the app starts.
     pub at_start: bool,
+    /// What its remote stood for when a person last started it.
+    #[serde(default)]
+    pub places: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +174,8 @@ struct Entry {
     share: Share,
     /// rclone's name for the server.
     server: Option<String>,
+    /// Goes up with every change, so a start that is under way notices.
+    version: u64,
 }
 
 struct Inner {
@@ -180,6 +186,15 @@ struct Inner {
     /// Starting and stopping one after the other keeps ports and states clear.
     busy: tokio::sync::Mutex<()>,
     changed: watch::Sender<u64>,
+    /// For changes that come from other threads.
+    runtime: tokio::runtime::Handle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Person,
+    /// The start of the app, or of another rclone.
+    Itself,
 }
 
 #[derive(Clone)]
@@ -204,6 +219,7 @@ impl Shares {
                 state: ShareState::Off,
             },
             server: None,
+            version: 0,
         };
         let this = Self(Arc::new(Inner {
             shares: Mutex::new(store.shares()?.into_iter().map(entry).collect()),
@@ -212,6 +228,7 @@ impl Shares {
             secrets,
             busy: tokio::sync::Mutex::default(),
             changed: watch::Sender::new(0),
+            runtime: tokio::runtime::Handle::current(),
         }));
         tokio::spawn(Self::follow(Arc::downgrade(&this.0), daemon));
         Ok(this)
@@ -224,7 +241,8 @@ impl Shares {
         self.0.changed.subscribe()
     }
 
-    /// Adds or changes a share. `password` is `None` to keep the stored one, and empty for
+    /// Adds or changes a share. One that is on starts again, so that what the list says is
+    /// also true for whoever uses it. `password` is `None` to keep the stored one, and empty for
     /// none. May wait for the password store, so call it off the interface.
     /// `open` says that the person knows that everyone can use it.
     pub fn save(
@@ -254,6 +272,11 @@ impl Shares {
             return Err(ShareError::Wrong("The secret key can't have a comma."));
         }
         let new = spec.id == 0;
+        let old = self.list().into_iter().find(|s| s.spec.id == spec.id);
+        let old = old.map(|s| s.spec);
+        // Another folder is a new decision.
+        let same = old.as_ref().filter(|o| o.from == spec.from);
+        spec.places = same.and_then(|o| o.places.clone());
         spec.id = self.0.store.save_share(&spec)?;
         if let Some(p) = password {
             let value = Some(p).filter(|p| !p.is_empty());
@@ -265,19 +288,38 @@ impl Shares {
             }
         }
         let id = spec.id;
+        let at_start = spec.at_start;
+        let matters = password.is_some() || old.is_none_or(|o| ShareSpec { at_start, ..o } != spec);
         let mut all = self.lock();
+        let mut again = None;
         match all.iter_mut().find(|e| e.share.spec.id == id) {
-            Some(e) => e.share.spec = spec,
+            Some(e) => {
+                e.version += u64::from(matters);
+                if let ShareState::On { port, .. } = e.share.state
+                    && matters
+                {
+                    e.share.state = ShareState::Starting;
+                    // The same address, unless another one was chosen.
+                    again = Some(spec.port.unwrap_or(port));
+                }
+                e.share.spec = spec;
+            }
             None => all.push(Entry {
                 share: Share {
                     spec,
                     state: ShareState::Off,
                 },
                 server: None,
+                version: 0,
             }),
         }
         drop(all);
         self.touch();
+        if let Some(port) = again {
+            let me = self.clone();
+            let start = async move { me.start_at(id, Some(port), By::Person).await };
+            self.0.runtime.spawn(start);
+        }
         Ok(id)
     }
 
@@ -295,12 +337,12 @@ impl Shares {
     }
 
     pub async fn start(&self, id: ShareId) {
-        self.start_at(id, None).await;
+        self.start_at(id, None, By::Person).await;
     }
 
-    /// `port` is where it was before rclone was restarted.
-    async fn start_at(&self, id: ShareId, port: Option<u16>) {
-        let spec = {
+    /// `port` is where it was before, if it returns there.
+    async fn start_at(&self, id: ShareId, port: Option<u16>, by: By) {
+        {
             let mut all = self.lock();
             let Some(e) = all.iter_mut().find(|e| e.share.spec.id == id) else {
                 return;
@@ -310,26 +352,84 @@ impl Shares {
                 return;
             }
             e.share.state = ShareState::Starting;
-            e.share.spec.clone()
-        };
+        }
         self.touch();
         // The old rclone may hold the port a little longer.
         let mut tries = if port.is_some() { 8 } else { 1 };
-        let (server, state) = loop {
+        loop {
+            let found = self.lock().iter().find(|e| e.share.spec.id == id).map(|e| {
+                let old = e.server.clone();
+                (e.share.spec.clone(), e.version, old)
+            });
+            let Some((spec, version, old)) = found else {
+                return;
+            };
+            // Whoever uses the old one must not keep what the change takes away.
+            if let Some(old) = old {
+                if let Err(e) = self.end(&old).await {
+                    let why =
+                        format!("The old share could not be ended and may still be open: {e}");
+                    let on = Some(old);
+                    return self.set(id, on, ShareState::Failed(why));
+                }
+                self.set(id, None, ShareState::Starting);
+            }
             tries -= 1;
-            match self.serve(&spec, port).await {
+            let (server, state) = match self.serve(&spec, port, by).await {
                 Ok((server, port)) => {
                     let url = address(&spec, port);
-                    break (Some(server), ShareState::On { url, port });
+                    (Some(server), ShareState::On { url, port })
                 }
-                Err(e) if tries == 0 => break (None, ShareState::Failed(e)),
-                Err(_) => sleep(Duration::from_secs(1)).await,
+                Err(_) if tries > 0 => {
+                    sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+                Err(e) => (None, ShareState::Failed(e)),
+            };
+            if let Some(e) = self.lock().iter_mut().find(|e| e.share.spec.id == id) {
+                e.server = server;
+                if e.version != version {
+                    // Changed meanwhile, so that was the old one.
+                    tries += 1;
+                    continue;
+                }
+                e.share.state = state;
             }
-        };
-        self.set(id, server, state);
+            return self.touch();
+        }
     }
 
-    async fn serve(&self, spec: &ShareSpec, port: Option<u16>) -> Result<(String, u16), String> {
+    /// Makes sure that the remote still leads where it did when a person started the share.
+    async fn check_places(&self, spec: &ShareSpec, by: By) -> Result<(), String> {
+        let now = places::of_folder(&self.0.client, &spec.from).await;
+        let now = Some(now.map_err(|e| e.to_string())?);
+        if by == By::Itself && spec.places.is_some() && spec.places != now {
+            return Err(format!(
+                "{} was changed since you shared it, or another rclone configuration is in \
+                 use. Start it yourself if that is right.",
+                spec.from.root_name()
+            ));
+        }
+        if spec.places != now {
+            let mut all = self.lock();
+            if let Some(e) = all.iter_mut().find(|e| e.share.spec.id == spec.id)
+                && e.share.spec.from == spec.from
+            {
+                e.share.spec.places = now;
+                // Otherwise it is asked again after the next start, which does no harm.
+                let _ = self.0.store.save_share(&e.share.spec);
+            }
+        }
+        Ok(())
+    }
+
+    async fn serve(
+        &self,
+        spec: &ShareSpec,
+        port: Option<u16>,
+        by: By,
+    ) -> Result<(String, u16), String> {
+        self.check_places(spec, by).await?;
         reach(&self.0.client, &spec.from).await?;
         let _turn = self.0.busy.lock().await;
         let host: IpAddr = match spec.reach {
@@ -393,15 +493,19 @@ impl Shares {
             found.and_then(|e| e.server.clone())
         };
         let Some(server) = server else { return Ok(()) };
+        self.end(&server).await?;
+        self.set(id, None, ShareState::Off);
+        Ok(())
+    }
+
+    async fn end(&self, server: &str) -> Result<(), String> {
         let body = json!({ "id": server });
         match self.0.client.raw("serve/stop", body).await {
             // It ended on its own.
-            Err(RcError::Api { message, .. }) if message.contains("not found") => {}
-            Err(RcError::NotFound(_)) => {}
-            r => drop(r.map_err(|e| e.to_string())?),
+            Err(RcError::Api { message, .. }) if message.contains("not found") => Ok(()),
+            Err(RcError::NotFound(_)) => Ok(()),
+            r => r.map(drop).map_err(|e| e.to_string()),
         }
-        self.set(id, None, ShareState::Off);
-        Ok(())
     }
 
     pub async fn stop_all(&self) {
@@ -441,7 +545,7 @@ impl Shares {
             }
             for (id, port) in wanted.drain(..) {
                 let me = Self(inner.clone());
-                tokio::spawn(async move { me.start_at(id, port).await });
+                tokio::spawn(async move { me.start_at(id, port, By::Itself).await });
             }
             drop(inner);
             if daemon.wait_for(|s| !is_ready(s)).await.is_err() {

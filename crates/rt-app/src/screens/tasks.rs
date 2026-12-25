@@ -18,7 +18,7 @@ use rt_core::{
     import,
     jobs::{JobKind, JobSpec, JobState},
     options::OptionError,
-    preview,
+    places, preview,
     schedule::When,
     tasks::{Task, TaskId},
 };
@@ -141,18 +141,21 @@ impl State {
             return;
         };
         let (dialog, spec) = (self.dialog_id + 1, task.spec.clone());
-        let look = spec.kind.is_sync().then(|| {
-            self.tasks.run(async move {
-                ready(&core.daemon_state).await;
-                let r = preview::dry_run(&core.rclone, &core.client, &spec).await;
-                move |s: &mut Self| {
-                    if let Some(Dialog::Schedule(d)) = s.dialog_for(dialog) {
-                        d.preview = Some(r.map_err(|e| e.to_string()));
-                    }
+        let look = self.tasks.run(async move {
+            ready(&core.daemon_state).await;
+            let places = places::of_job(&core.client, &spec).await;
+            let preview = match spec.kind.is_sync() {
+                true => Some(preview::dry_run(&core.rclone, &core.client, &spec).await),
+                false => None,
+            };
+            move |s: &mut Self| {
+                if let Some(Dialog::Schedule(d)) = s.dialog_for(dialog) {
+                    d.places = Some(places.map_err(|e| e.to_string()));
+                    d.preview = preview.map(|p| p.map_err(|e| e.to_string()));
                 }
-            })
+            }
         });
-        self.show(Dialog::Schedule(Box::new(Plan::new(task, look))));
+        self.show(Dialog::Schedule(Box::new(Plan::new(task, Some(look)))));
     }
 
     pub fn save_schedule(&mut self, remove: bool) {

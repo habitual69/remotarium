@@ -39,7 +39,7 @@ impl Prefer {
 }
 
 /// Options that mean something else here, or whose changes rclone would not notice.
-pub(crate) const REFUSED: [(&str, &str); 14] = [
+pub(crate) const REFUSED: [(&str, &str); 18] = [
     ("exclude-from", FILE),
     ("include-from", FILE),
     ("filter-from", FILE),
@@ -49,19 +49,29 @@ pub(crate) const REFUSED: [(&str, &str); 14] = [
     ("metadata-exclude-from", FILE),
     ("metadata-include-from", FILE),
     ("metadata-filter-from", FILE),
+    // A folder with the marker file looks as if it was deleted.
+    (
+        "exclude-if-present",
+        "a new marker file would delete the folder on the other side",
+    ),
+    ("metadata-exclude", DETAILS),
+    ("metadata-include", DETAILS),
+    ("metadata-filter", DETAILS),
     ("delete-excluded", "it would delete files that you left out"),
     ("max-delete", "you are asked before anything is deleted"),
     ("backup-dir", "both sides would share it"),
     ("max-age", "files would drop out as they get older"),
     ("min-age", "files would appear as they get older"),
 ];
+const DETAILS: &str = "files would drop out when their details change";
 const FILE: &str = "rules in a file can change without being noticed. Enter them here instead";
 
 /// Belongs to these two places with these filters, and to nothing else.
 fn folder(rclone: &Rclone, spec: &JobSpec) -> PathBuf {
     let mut hash = Sha256::new();
     let filters = spec.options.only_filters().args();
-    for part in [spec.from.full(), spec.to.full()].iter().chain(&filters) {
+    let ends = [spec.from.full(), spec.to.full(), spec.places.clone()];
+    for part in ends.iter().chain(&filters) {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part);
     }
@@ -73,7 +83,8 @@ fn folder(rclone: &Rclone, spec: &JobSpec) -> PathBuf {
     rclone.memory.join(name)
 }
 
-/// Whether nothing is known about these two folders yet.
+/// Whether nothing is known about these two folders yet. The job must come from
+/// [`narrowed`](crate::preview::narrowed), which finds out what its remotes stand for.
 pub fn is_first(rclone: &Rclone, spec: &JobSpec) -> bool {
     let Ok(files) = std::fs::read_dir(folder(rclone, spec)) else {
         return true;
@@ -158,8 +169,15 @@ pub(crate) async fn preview(
     client: &Client,
     spec: &JobSpec,
 ) -> Result<Preview, PreviewError> {
-    let first = is_first(rclone, spec);
-    let found = match look(rclone, spec, first, false).await {
+    let mut first = is_first(rclone, spec);
+    let mut found = look(rclone, spec, first, false).await;
+    if !first && found.as_ref().is_err_and(|e| has_forgotten(e)) {
+        // Of no use any more, and it would hide that this is a first run.
+        let _ = std::fs::remove_dir_all(folder(rclone, spec));
+        first = true;
+        found = look(rclone, spec, first, false).await;
+    }
+    let found = match found {
         Err(e) if !first && is_drastic(&e) => {
             let mut p = look(rclone, spec, first, true)
                 .await
@@ -186,6 +204,11 @@ pub(crate) async fn preview(
         }
     }
     Ok(found)
+}
+
+/// What it remembers is damaged or for other folders. Only a new first run helps.
+fn has_forgotten(error: &str) -> bool {
+    error.contains("cannot find prior")
 }
 
 fn is_drastic(error: &str) -> bool {

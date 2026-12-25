@@ -1,6 +1,7 @@
 //! Starts saved tasks at chosen times, within what a person agreed to.
 use crate::{
-    jobs::{Consent, JobManager, JobSpec},
+    jobs::{Consent, Job, JobId, JobManager, JobSpec, SubmitError},
+    safety::{Action, Approved},
     store::Store,
     tasks::Task,
 };
@@ -15,6 +16,15 @@ const LOOK: Duration = Duration::from_secs(20);
 /// Later than this, a run counts as missed. The computer slept or the app was closed.
 const LATE: i64 = 5 * 60;
 const USUAL_LIMIT: u32 = 50;
+/// Minutes before each new try, for a run that failed without a network or was cut off.
+const TRIES: [i64; 4] = [2, 5, 10, 15];
+/// A try that is later than this is no longer worth it.
+const TOO_LATE: i64 = 60 * 60;
+
+/// Whether a run that ended in this way may be tried again after `tries` earlier tries.
+pub(crate) fn may_try(tries: u8) -> bool {
+    usize::from(tries) < TRIES.len()
+}
 
 /// When a task runs by itself, and what it may do then.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,22 +38,39 @@ pub struct Schedule {
     pub max_delete: u32,
     /// What the job looked like when a person agreed to it.
     agreed: String,
+    /// What its remotes stood for then.
+    #[serde(default)]
+    places: String,
     /// Everything up to this time is dealt with. Seconds since 1970.
     pub(crate) seen: i64,
 }
 
 impl Schedule {
-    /// Call only after the person saw what this job does. `shown` is how many files the
-    /// preview would delete.
-    pub fn new(when: &str, spec: &JobSpec, shown: usize, now: &ZonedDateTime) -> Self {
-        Self {
+    /// A job that needs approval when a person starts it also needs it here. `places` comes
+    /// from [`of_job`](crate::places::of_job).
+    pub fn new(
+        when: &str,
+        spec: &JobSpec,
+        places: String,
+        approved: Option<&Approved>,
+        now: &ZonedDateTime,
+    ) -> Result<Self, SubmitError> {
+        if spec.kind.is_sync() && !approved.is_some_and(|a| spec.is_approved(a)) {
+            return Err(SubmitError::NotApproved);
+        }
+        let shown = match approved.map(Approved::action) {
+            Some(Action::Sync { preview: p, .. }) => p.deletes.len() + p.back_deletes.len(),
+            _ => 0,
+        };
+        Ok(Self {
             when: when.trim().to_owned(),
             on: true,
             catch_up: true,
             max_delete: USUAL_LIMIT.max(shown.try_into().unwrap_or(u32::MAX)),
             agreed: fingerprint(spec),
+            places,
             seen: now.timestamp().as_second(),
-        }
+        })
     }
 
     /// Whether a person agreed to this very job. Editing it takes that back.
@@ -87,6 +114,7 @@ enum Due {
 #[derive(Debug)]
 pub struct Standing {
     job: String,
+    pub(crate) places: String,
     pub(crate) max_delete: usize,
 }
 
@@ -94,6 +122,7 @@ impl Standing {
     fn of(schedule: &Schedule, spec: &JobSpec) -> Option<Self> {
         schedule.covers(spec).then(|| Self {
             job: schedule.agreed.clone(),
+            places: schedule.places.clone(),
             max_delete: schedule.max_delete as usize,
         })
     }
@@ -263,10 +292,12 @@ impl Scheduler {
     /// Starts what is due.
     pub fn look(&self, now: &ZonedDateTime) {
         // Tried again soon if the data can't be read.
+        let jobs = self.jobs.jobs();
         for task in self.store.tasks().unwrap_or_default() {
             let Some(schedule) = &task.schedule else {
                 continue;
             };
+            let latest = jobs.iter().find(|j| j.spec.task == Some(task.id));
             let due = schedule.due(now);
             // Without this note it would start again and again, so it does not start.
             let noted = || {
@@ -274,20 +305,23 @@ impl Scheduler {
                 self.store.task_seen(task.id, seen).is_ok()
             };
             if due != Due::No && noted() && due == Due::Now {
-                self.start(&task, schedule);
+                self.start(&task, schedule, None);
+            } else if let Some(old) = latest.filter(|j| schedule.on && is_time(j, now)) {
+                self.start(&task, schedule, Some(old.id));
             }
         }
     }
 
-    fn start(&self, task: &Task, schedule: &Schedule) {
-        let mine = |j: &crate::jobs::Job| j.spec.task == Some(task.id) && !j.state.is_finished();
+    /// `old` is the run that this one tries again.
+    fn start(&self, task: &Task, schedule: &Schedule, old: Option<JobId>) {
+        let mine = |j: &Job| j.spec.task == Some(task.id) && !j.state.is_finished();
         if self.jobs.jobs().iter().any(mine) {
             return;
         }
         let mut spec = task.spec.clone();
         (spec.task, spec.scheduled) = (Some(task.id), true);
         let why = match Standing::of(schedule, &spec) {
-            Some(s) => match self.jobs.submit(spec.clone(), Consent::Standing(s)) {
+            Some(s) => match self.jobs.add(old, spec.clone(), Consent::Standing(s)) {
                 Ok(_) => return,
                 Err(e) => e.to_string(),
             },
@@ -297,4 +331,13 @@ impl Scheduler {
         };
         self.jobs.refused(spec, &why);
     }
+}
+
+/// Whether a run that ended early gets its next try now.
+fn is_time(job: &Job, now: &ZonedDateTime) -> bool {
+    let (Some(ended), Some(wait)) = (job.finished_at, TRIES.get(usize::from(job.tries))) else {
+        return false;
+    };
+    let since = now.timestamp().as_second() - ended as i64;
+    job.again && (wait * 60..TOO_LATE).contains(&since)
 }

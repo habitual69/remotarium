@@ -90,9 +90,15 @@ impl Action {
                             and where both have a file, the version that wins replaces the other."
                         .into();
                 }
-                Risk::Confirm {
-                    paths: vec![from.display(), to.display()],
-                    note,
+                // Either side can lose files.
+                let whole = [to, from].into_iter().find(|l| l.is_root());
+                let both = vec![from.display(), to.display()];
+                match whole {
+                    Some(at) => Risk::TypeName {
+                        name: at.root_name().into(),
+                        note: format!("{}\n{note}", both.join("\n")),
+                    },
+                    None => Risk::Confirm { paths: both, note },
                 }
             }
             Self::Sync { from, to, .. } => {
@@ -174,5 +180,22 @@ mod tests {
         };
         assert!(a.clone().approve("").is_err());
         assert!(a.approve("b").is_ok());
+        // Both ways, either side can lose files.
+        let two_way = |from: Location, to: Location| Action::Sync {
+            from,
+            to,
+            options: Options::default(),
+            both_ways: Some(Prefer::Newer),
+            preview: Box::default(),
+        };
+        let (root, folder) = (Location::remote("a"), Location::remote("b").join("x"));
+        for a in [
+            two_way(root.clone(), folder.clone()),
+            two_way(folder.clone(), root),
+        ] {
+            assert!(a.clone().approve("").is_err());
+            assert!(a.approve("a").is_ok());
+        }
+        assert!(two_way(folder.clone(), folder).approve("").is_ok());
     }
 }

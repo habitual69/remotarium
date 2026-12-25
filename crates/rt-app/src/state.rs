@@ -133,6 +133,8 @@ const PROXY_KEY: &str = "proxy";
 const REMEMBER_KEY: &str = "remember_password";
 const CHECKED_KEY: &str = "updates_checked";
 pub const UPDATES_KEY: &str = "check_updates";
+/// Whether to tell about scheduled tasks that failed.
+pub const SCHEDULE_KEY: &str = "tell_schedules";
 pub const NOTIFY_KEY: &str = "notifications";
 pub const HIDDEN_KEY: &str = "show_hidden";
 const PLAYER_KEY: &str = "player";
@@ -449,7 +451,9 @@ impl State {
 
     pub fn run(&mut self, core: Core) {
         let jobs = core.jobs.jobs();
-        self.seen_jobs = jobs.iter().map(|j| (j.id, j.state)).collect();
+        // What was cut off is news.
+        let known = jobs.iter().filter(|j| !core.jobs.cut_off().contains(&j.id));
+        self.seen_jobs = known.map(|j| (j.id, j.state)).collect();
         self.was_ready = false;
         self.phase = Phase::Running(Box::new(core));
         self.load_tasks();
@@ -512,7 +516,10 @@ impl State {
             let before = self.seen_jobs.insert(job.id, job.state);
             if before != Some(job.state) && job.state.is_finished() {
                 refresh.extend([job.spec.to.clone(), job.spec.from.clone()]);
-                ended.push(job);
+                // Of a schedule, only what went wrong for good is news.
+                if !job.spec.scheduled || !(job.again || job.state == JobState::Succeeded) {
+                    ended.push(job);
+                }
             }
         }
         self.tell_about(&ended);
@@ -521,7 +528,7 @@ impl State {
             .find(|j| j.spec.scheduled && j.state != JobState::Succeeded);
         let missed = missed.filter(|j| j.state != JobState::Cancelled);
         let missed = missed.map(|j| format!("Not finished: {}", job_title(&j.spec)));
-        if ended.iter().any(|j| j.spec.task.is_some()) {
+        if !refresh.is_empty() {
             self.load_tasks();
         }
         // Whoever has the window open sees it there.
@@ -590,11 +597,20 @@ impl State {
                 (title, body)
             }
         };
-        self.tell(&title, body.trim());
+        let mut key = NOTIFY_KEY;
+        // Nobody would look for a backup that stopped working.
+        if ended.iter().any(|j| j.spec.scheduled) && !self.flag(key, true) {
+            key = SCHEDULE_KEY;
+        }
+        self.tell_if(key, &title, body.trim());
     }
 
     fn tell(&self, title: &str, body: &str) {
-        let wanted = || self.flag(NOTIFY_KEY, true);
+        self.tell_if(NOTIFY_KEY, title, body);
+    }
+
+    fn tell_if(&self, key: &str, title: &str, body: &str) {
+        let wanted = || self.flag(key, true);
         if let Some(notify) = &self.desktop.notify
             && (self.hidden || !self.in_front)
             && wanted()

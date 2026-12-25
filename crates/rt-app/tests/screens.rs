@@ -71,6 +71,8 @@ fn job(
         error: error.map(Into::into),
         left: vec![],
         finished_at: None,
+        tries: 0,
+        again: false,
     }
 }
 
@@ -206,7 +208,10 @@ fn schedule(h: &mut Ui) {
     s.pretend_now = Some(noon());
     for (i, when) in [(0, "0 20 * * 1,3,5"), (1, "30 2 L * *")] {
         let mut task = s.saved[i].clone();
-        task.schedule = Some(Schedule::new(when, &task.spec, 0, &noon()));
+        let action = task.spec.sync_action(Preview::default());
+        let agreed = action.approve("").unwrap();
+        let schedule = Schedule::new(when, &task.spec, String::new(), Some(&agreed), &noon());
+        task.schedule = Some(schedule.unwrap());
         if i == 1 {
             task.spec.per_file_limit = None;
             task.spec.existing = Existing::Skip;
@@ -216,6 +221,7 @@ fn schedule(h: &mut Ui) {
     s.load_tasks();
     let task = s.saved[0].clone();
     let mut plan = Plan::new(task, None);
+    plan.places = Some(Ok(String::new()));
     plan.preview = Some(Ok(Preview {
         copies: vec!["plan.docx".into()],
         copy_bytes: 48_211,
@@ -237,6 +243,7 @@ fn shares(h: &mut Ui) {
             user: user.into(),
             read_only: true,
             at_start: false,
+            places: None,
         };
         shares.save(spec, Some(password), true).unwrap()
     };

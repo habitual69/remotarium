@@ -1,11 +1,12 @@
 //! Two-way syncs, schedules, filters and shares.
 mod common;
-use common::{Real, Ui, until};
+use common::{Fake, Real, Ui, fake, ready, until};
+use eframe::egui::Theme;
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     dialogs::Dialog,
     pane::{Listing, Side},
-    state::{Screen, State},
+    state::{NOTIFY_KEY, Screen, State},
 };
 use rt_core::{
     jobs::{JobKind, JobSpec, JobState},
@@ -93,6 +94,8 @@ fn two_way_from_the_files_menu() {
         sees(h, "This is the first run")
     });
     assert!(sees(&h, "a.txt") && sees(&h, "b.txt"));
+    // The first run keeps no second version.
+    assert!(sees(&h, "This time the other version is replaced"));
     press(&mut h, "Sync");
     assert_eq!(ended(&mut h, 1), JobState::Succeeded);
     assert_eq!(read(&env, "right/a.txt"), "from the left");
@@ -116,6 +119,9 @@ fn a_schedule_is_agreed_to_and_runs() {
     let env = Real::new("");
     env.file("left/new.txt", "new");
     env.file("right/old.txt", "old");
+    for f in ["left/kept.txt", "right/kept.txt"] {
+        env.file(f, "kept");
+    }
     let mut h = open(&env);
     let told = Arc::new(Mutex::new(vec![]));
     let list = told.clone();
@@ -143,8 +149,11 @@ fn a_schedule_is_agreed_to_and_runs() {
         let jobs = s.core().unwrap().jobs.clone();
         Scheduler::new(s.store.clone(), jobs).look(&later);
     };
+    h.state_mut().state.hidden = true;
     look(&h, 1);
     assert_eq!(ended(&mut h, 1), JobState::Succeeded);
+    // Every few minutes would be too often to hear that all is well.
+    assert_eq!(told.lock().unwrap().len(), 0);
     assert!(env.path("right/new.txt").exists() && !env.path("right/old.txt").exists());
 
     // An edited task waits until somebody agrees again. A failure is told.
@@ -153,7 +162,8 @@ fn a_schedule_is_agreed_to_and_runs() {
     let s = &mut h.state_mut().state;
     s.store.save_task(&task).unwrap();
     s.load_tasks();
-    s.hidden = true;
+    // Backups that stopped working are told even so.
+    s.set_flag(NOTIFY_KEY, false);
     h.run_steps(3);
     assert!(sees(&h, "it was changed"));
     look(&h, 2);
@@ -276,7 +286,7 @@ fn quitting_mentions_schedules() {
     let mut h = open(&env);
     let s = &mut h.state_mut().state;
     let spec = spec(&env, JobKind::Copy);
-    let schedule = Schedule::new("0 20 * * *", &spec, 0, &s.now());
+    let schedule = Schedule::new("0 20 * * *", &spec, String::new(), None, &s.now()).unwrap();
     save(s, spec);
     let mut task = s.saved[0].clone();
     task.schedule = Some(schedule);
@@ -288,4 +298,53 @@ fn quitting_mentions_schedules() {
     });
     press(&mut h, "Quit");
     until(&mut h, "the end", |h| h.state().state.quitting);
+}
+
+#[test]
+fn a_schedule_for_a_whole_remote_needs_its_name() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    env.file("cloud/keep/b.txt", "x");
+    let to = env.path("cloud").to_string_lossy().replace('\\', "/");
+    env.file(
+        "rclone.conf",
+        &format!("[box]\ntype = alias\nremote = {to}\n"),
+    );
+    let mut h = open(&env);
+    let mut spec = spec(&env, JobKind::Sync);
+    spec.to = Location::remote("box");
+    let id = save(&mut h.state_mut().state, spec);
+    h.state_mut().state.ask_schedule(id);
+    until(&mut h, "what it does", |h| sees(h, "Type box to continue"));
+    assert!(sees(&h, "will be made identical to") && sees(&h, "replaces files that differ"));
+    press(&mut h, "Save");
+    assert!(h.state().state.saved[0].schedule.is_none());
+    fill(&mut h, "Type box to continue", "box");
+    press(&mut h, "Save");
+    assert!(h.state().state.saved[0].schedule.is_some());
+}
+
+/// Such as after the battery ran out at night.
+#[test]
+fn a_scheduled_run_that_was_cut_off_is_told() {
+    let copy = JobSpec::new(
+        JobKind::Copy,
+        Location::remote("gdrive").join("Work"),
+        vec![],
+        Location::remote("backup"),
+    );
+    for (scheduled, told) in [(true, true), (false, false)] {
+        let mut spec = copy.clone();
+        (spec.whole, spec.scheduled) = (true, scheduled);
+        let job = serde_json::json!({ "id": 1, "spec": spec, "state": "Running", "stats": {},
+            "failures": [], "error": null, "finished_at": null });
+        let history = vec![serde_json::from_value(job).unwrap()];
+        let engine = Fake {
+            remotes: true,
+            huge: false,
+        };
+        let mut h = fake(Theme::Dark, engine, ready(), history);
+        until(&mut h, "start", |h| h.state().state.places.loaded);
+        assert_eq!(sees(&h, "Not finished: Copy"), told);
+    }
 }

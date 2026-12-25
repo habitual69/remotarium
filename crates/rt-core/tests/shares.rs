@@ -50,6 +50,7 @@ impl Setup {
             user: "me".into(),
             read_only: false,
             at_start: false,
+            places: None,
         }
     }
     fn state(&self, id: ShareId) -> ShareState {
@@ -294,4 +295,94 @@ async fn a_share_is_over_if_rclone_does_not_come_back() {
     };
     let r = tokio::time::timeout(Duration::from_secs(5), over).await;
     assert!(r.is_ok(), "{:?}", shares.list());
+}
+
+impl Setup {
+    async fn settled(&self, id: ShareId) -> ShareState {
+        let mut changes = self.shares.changes();
+        let done = async {
+            while self.state(id) == ShareState::Starting {
+                changes.changed().await.unwrap();
+            }
+        };
+        let r = tokio::time::timeout(Duration::from_secs(30), done).await;
+        r.unwrap();
+        self.state(id)
+    }
+}
+
+/// The list says that it has a login now, so the open one must be gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_reaches_a_share_that_is_on() {
+    let s = setup().await;
+    let mut spec = s.spec(Kind::Web);
+    spec.user.clear();
+    let id = s.shares.save(spec, Some(""), false).unwrap();
+    let port = s.start(id).await;
+    assert_eq!(ask(port, "GET", "/a.txt", "", ""), 200);
+    let mut spec = s.shares.list()[0].spec.clone();
+    spec.user = "me".into();
+    s.shares.save(spec.clone(), Some("secret"), false).unwrap();
+    assert!(!s.state(id).is_on());
+    assert!(s.settled(id).await.is_on());
+    assert_eq!(ask(port, "GET", "/a.txt", "", ""), 401);
+    assert_eq!(ask(port, "GET", "/a.txt", "good", ""), 200);
+    // Nobody is cut off for what makes no difference.
+    spec.at_start = true;
+    s.shares.save(spec.clone(), None, false).unwrap();
+    assert!(s.state(id).is_on());
+    // Nor does the old one win when it is changed while it starts.
+    s.shares.stop(id).await.unwrap();
+    let me = s.shares.clone();
+    let start = tokio::spawn(async move { me.start(id).await });
+    while s.state(id) == ShareState::Off {
+        tokio::task::yield_now().await;
+    }
+    s.shares.save(spec, Some("other"), false).unwrap();
+    start.await.unwrap();
+    let ShareState::On { port, .. } = s.settled(id).await else {
+        panic!("{:?}", s.state(id));
+    };
+    assert_eq!(ask(port, "GET", "/a.txt", "good", ""), 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_that_leads_elsewhere_is_not_shared_by_itself() {
+    let s = setup().await;
+    s.env.file("private/diary.txt", b"x");
+    let lead = |to: &str| {
+        let to = s.env.dir.path().join(to);
+        let to = to.to_string_lossy().replace('\\', "/");
+        json!({ "name": "box", "type": "alias", "parameters": { "remote": to } })
+    };
+    let client = s.d.client();
+    client.raw("config/create", lead("cloud")).await.unwrap();
+    let mut spec = s.spec(Kind::Web);
+    (spec.from, spec.at_start) = (Location::remote("box"), true);
+    let id = s.shares.save(spec, Some("secret"), false).unwrap();
+    s.start(id).await;
+    s.shares.stop(id).await.unwrap();
+    for (to, works) in [("cloud", true), ("private", false)] {
+        client.raw("config/create", lead(to)).await.unwrap();
+        let again = Shares::new(
+            client.clone(),
+            s.d.state(),
+            s.store.clone(),
+            s.secrets.clone(),
+        );
+        let again = again.unwrap();
+        let mut changes = again.changes();
+        while matches!(
+            again.list()[0].state,
+            ShareState::Off | ShareState::Starting
+        ) {
+            changes.changed().await.unwrap();
+        }
+        let state = again.list()[0].state.clone();
+        assert_eq!(state.is_on(), works, "{state:?}");
+        if !works {
+            assert!(format!("{state:?}").contains("was changed since you shared it"));
+        }
+        again.stop(id).await.unwrap();
+    }
 }

@@ -1,7 +1,7 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
-    state::{NOTIFY_KEY, State, UPDATES_KEY},
+    state::{NOTIFY_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
     theme::{Tokens, semibold},
     widgets::option_form::{error_text, input},
 };
@@ -93,6 +93,13 @@ fn background(ui: &mut Ui, s: &mut State) {
     let text = "Tell me when transfers end while the window is not in front";
     if ui.checkbox(&mut on, text).changed() {
         s.set_flag(NOTIFY_KEY, on);
+    }
+    if !on {
+        let mut on = s.flag(SCHEDULE_KEY, true);
+        let text = "Still tell me when a scheduled task fails";
+        if ui.checkbox(&mut on, text).changed() {
+            s.set_flag(SCHEDULE_KEY, on);
+        }
     }
 }
 
