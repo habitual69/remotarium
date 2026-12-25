@@ -5,10 +5,12 @@ pub mod files;
 pub mod installer;
 pub mod jobs;
 pub mod location;
+pub mod options;
 pub mod paths;
 pub mod preview;
 pub mod remotes;
 pub mod safety;
 pub mod store;
+pub mod streams;
 
 pub use rt_rc as rc;
