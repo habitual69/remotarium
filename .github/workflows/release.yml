@@ -12,7 +12,10 @@ env:
   # The tools for AppImages need no FUSE this way.
   APPIMAGE_EXTRACT_AND_RUN: 1
 jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
   build:
+    needs: tests
     strategy:
       matrix:
         include:

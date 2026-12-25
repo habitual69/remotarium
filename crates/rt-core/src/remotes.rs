@@ -32,7 +32,7 @@ pub enum RemoteError {
     SignIn(String),
     #[error("the password is empty")]
     NoPassword,
-    #[error("a password can't have line breaks")]
+    #[error("a password can't start or end with a space, or have line breaks or tabs")]
     OddPassword,
     #[error("rclone could not change the encryption: {0}")]
     Encryption(String),
@@ -159,7 +159,10 @@ impl Remotes {
         let (verb, input) = match new {
             None => ("remove", None),
             Some(p) if p.trim().is_empty() => return Err(RemoteError::NoPassword),
-            Some(p) if p.contains(['\n', '\r']) => return Err(RemoteError::OddPassword),
+            // rclone cuts spaces off the ends without a word, so nobody could unlock it again.
+            Some(p) if p.trim() != p || p.contains(char::is_control) => {
+                return Err(RemoteError::OddPassword);
+            }
             Some(p) => ("set", Some(format!("{p}\n{p}\n").into_bytes())),
         };
         // Losing this password would lose everything, so an older copy is not enough.
