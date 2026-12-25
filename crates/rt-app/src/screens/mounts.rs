@@ -199,7 +199,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 fn driver(ui: &mut Ui, s: &State, name: &str, page: &str) {
     let t = Tokens::of(ui);
     Frame::new()
-        .fill(t.panel)
+        .fill(t.raised.gamma_multiply(0.6))
         .corner_radius(RADIUS)
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {

@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, s: &mut State, job: &Job) {
         JobState::Interrupted => (icon::PLUG, t.warn),
     };
     let fill = if running {
-        t.panel
+        t.raised.gamma_multiply(0.6)
     } else {
         Color32::TRANSPARENT
     };
@@ -229,7 +229,7 @@ fn note(ui: &mut Ui, s: &State, job: &Job, tint: Color32, t: Tokens) {
         return;
     }
     Frame::new()
-        .fill(t.panel)
+        .fill(t.raised.gamma_multiply(0.6))
         .corner_radius(RADIUS)
         .inner_margin(Margin::symmetric(12, 8))
         .outer_margin(Margin {

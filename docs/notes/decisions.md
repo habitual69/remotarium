@@ -184,3 +184,15 @@ Postponed:
 - a failed first start leaves an engine behind when one tries again
 - a list of clouds that is loaded twice may flash a line about a cancelled job
 - the place in a film is written on the main thread every 5 seconds
+
+## Redesign and drag and drop
+
+- dragging works as in Explorer: a move within a drive, a copy to another one, Shift moves, Ctrl copies — people know it from there — cost if wrong: one line in `State::drag_to`
+- a drag asks only if something would be replaced, also when it moves — the gesture is a clear choice, and F6 still asks — cost if wrong: a file moved by accident has to be dragged back
+- files shared with me count as another drive than one's own — moving would take them from their owner — cost if wrong: Shift is needed
+- the profile and the notes about a doctor in the design are left out, and "Personal Workspace" chooses the rclone config file — the app has no accounts, and shows nothing invented — cost if wrong: an addition
+- speeds come from the app's own transfers, by direction; what goes through mounted drives and shares is not in them — rclone gives one number for everything — cost if wrong: the chart shows less than the network does
+- a two-way sync counts in the direction it was started in — rclone does not say which way — cost if wrong: its speed shows at the wrong arrow
+- a Mac keeps the system's title bar — its buttons are on the other side — cost if wrong: one line in `frame.rs`
+- the dock leads to six screens, and steps aside while a transfer runs — it needs no room of its own then — cost if wrong: a layout change
+- the overview shows from a width of 1180, below that the panes need the room — cost if wrong: one number

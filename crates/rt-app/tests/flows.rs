@@ -539,6 +539,27 @@ fn an_encrypted_config_is_unlocked() {
 }
 
 #[test]
+fn remotes_of_another_config_never_come_late() {
+    let env = Real::new("[old]\ntype = alias\nremote = /\n");
+    std::fs::write(env.path("other.conf"), "[new]\ntype = alias\nremote = /\n").unwrap();
+    let mut h = open(&env);
+    let program = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
+    let s = &mut h.state_mut().state;
+    s.store
+        .set_setting("rclone_path", program.to_str())
+        .unwrap();
+    // Its answer is still under way when the engine changes.
+    s.load_places();
+    s.use_config(Some(env.path("other.conf")));
+    until(&mut h, "the remotes", |h| h.state().state.places.loaded);
+    let names = |h: &Ui| -> Vec<String> {
+        let all = &h.state().state.places.remotes;
+        all.iter().map(|r| r.name.clone()).collect()
+    };
+    assert_eq!(names(&h), ["new"]);
+}
+
+#[test]
 fn a_proxy_is_saved_without_its_login() {
     let env = Real::new("");
     let mut h = open(&env);

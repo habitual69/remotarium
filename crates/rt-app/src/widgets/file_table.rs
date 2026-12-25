@@ -3,10 +3,10 @@ use crate::{
     format,
     pane::{Column, Side, Tab},
     screens::shell::hline,
-    theme::{ROW, Tokens, regular},
+    theme::{ROW, Tokens, regular, semibold, solid},
 };
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, DragAndDrop, ScrollArea, Sense, Ui, pos2,
+    self, Align2, Color32, CornerRadius, DragAndDrop, ScrollArea, Sense, Stroke, Ui, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -43,25 +43,33 @@ pub struct Events {
     pub menu: Option<egui::Response>,
 }
 
-const SIZE_X: f32 = 118.0;
+const NAME_X: f32 = 38.0;
+/// Right ends of the columns, from the right.
+const BADGE_X: f32 = 150.0;
+const SIZE_X: f32 = 96.0;
 const DATE_X: f32 = 14.0;
+/// Free room after the last row, so that nothing hides below what floats there.
+const AFTER: f32 = 52.0;
 
 pub fn show(ui: &mut Ui, side: Side, tab: &mut Tab) -> Events {
     header(ui, tab);
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.add_space(4.0);
     let mut events = Events::default();
     let reveal = std::mem::take(&mut tab.reveal)
         .then_some(tab.cursor)
         .flatten();
     let mut area = ScrollArea::vertical()
         .id_salt(("files", side as usize, tab.id))
+        .content_margin(egui::Margin {
+            bottom: AFTER as i8,
+            ..Default::default()
+        })
         .auto_shrink([false, false]);
     if let Some(at) = reveal {
         // Move only as far as needed to show the row.
         let id = ui.make_persistent_id(egui::IdSalt::new(("files", side as usize, tab.id)));
         let top = at as f32 * ROW;
-        let view = ui.available_height();
+        let view = ui.available_height() - AFTER;
         let now =
             egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.clamped_offset().y);
         if top < now {
@@ -101,8 +109,10 @@ fn scroll_while_dragging(ui: &Ui) {
 fn header(ui: &mut Ui, tab: &mut Tab) {
     let t = Tokens::of(ui);
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    ui.painter().rect_filled(head, 0, t.raised);
+    hline(ui, head, head.top());
     let x = [
-        head.left() + 46.0,
+        head.left() + NAME_X,
         head.right() - SIZE_X,
         head.right() - DATE_X,
     ];
@@ -112,14 +122,14 @@ fn header(ui: &mut Ui, tab: &mut Tab) {
             "Name",
             x[0],
             Align2::LEFT_CENTER,
-            x[0] - 30.0..=x[1] - 80.0,
+            x[0] - 24.0..=x[1] - 60.0,
         ),
         (
             Column::Size,
             "Size",
             x[1],
             Align2::RIGHT_CENTER,
-            x[1] - 80.0..=x[1] + 6.0,
+            x[1] - 60.0..=x[1] + 6.0,
         ),
         (
             Column::Modified,
@@ -167,11 +177,13 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     let fill = if selected {
         t.selection
     } else if resp.hovered() {
-        t.panel
+        t.raised
     } else {
         Color32::TRANSPARENT
     };
-    let bar = rect.shrink2(vec2(6.0, 1.0));
+    let bar = rect.shrink2(vec2(4.0, 1.0));
+    let under = Stroke::new(1.0, t.line.gamma_multiply(0.55));
+    ui.painter().hline(rect.x_range(), rect.bottom(), under);
     ui.painter().rect_filled(bar, CornerRadius::same(4), fill);
     if tab.cursor == Some(position) && !selected {
         ui.painter()
@@ -179,25 +191,36 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     }
     let y = rect.center().y;
     let (glyph, tint) = if r.entry.is_dir {
-        (icon::FOLDER_SIMPLE, t.accent)
+        (icon::FOLDER_SIMPLE, t.up)
     } else {
         (file_icon(&r.entry.name), t.muted)
     };
     ui.painter().text(
-        pos2(rect.left() + 18.0, y),
+        pos2(rect.left() + 13.0, y),
         Align2::LEFT_CENTER,
         glyph,
-        regular(18.0),
+        solid(17.0),
         tint,
     );
-    let left = rect.left() + 46.0;
-    let room = (rect.right() - SIZE_X - 70.0 - left).max(40.0);
-    let mut name = LayoutJob::simple_singleline(r.entry.name.clone(), regular(14.0), t.text);
+    let left = rect.left() + NAME_X;
+    let mut right = rect.right() - BADGE_X;
+    if let Some((text, color)) = badge(&r.entry.name, t).filter(|_| !r.entry.is_dir) {
+        let p = ui.painter();
+        let text = p.layout_no_wrap(text, semibold(10.0), color);
+        let size = text.size() + vec2(10.0, 4.0);
+        let at = egui::Rect::from_min_size(pos2(right - size.x, y - size.y / 2.0), size);
+        let (fill, line) = (color.gamma_multiply(0.14), color.gamma_multiply(0.45));
+        p.rect(at, 4, fill, (1.0, line), egui::StrokeKind::Inside);
+        p.galley(at.center() - text.size() / 2.0, text, color);
+        right = at.left() - 6.0;
+    }
+    let room = (right - left).max(40.0);
+    let mut name = LayoutJob::simple_singleline(r.entry.name.clone(), regular(13.5), t.text);
     name.wrap = TextWrapping::truncate_at_width(room);
     let name = ui.painter().layout_job(name);
     let at = pos2(left, y - name.size().y / 2.0);
     ui.painter().galley(at, name, t.text);
-    let small = regular(13.0);
+    let small = regular(12.0);
     let p = ui.painter();
     if !r.entry.is_dir {
         let size = format::size(r.entry.size);
@@ -264,4 +287,16 @@ fn file_icon(name: &str) -> &'static str {
         "ppt" | "pptx" | "odp" => icon::FILE_PPT,
         _ => icon::FILE,
     }
+}
+
+/// The type of documents and archives, which people look for by type.
+fn badge(name: &str, t: Tokens) -> Option<(String, Color32)> {
+    let (_, ext) = name.rsplit_once('.')?;
+    let color = match ext.to_lowercase().as_str() {
+        "pdf" => t.danger,
+        "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" => t.info,
+        "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "zst" => t.warn,
+        _ => return None,
+    };
+    Some((ext.to_uppercase(), color))
 }

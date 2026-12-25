@@ -7,6 +7,7 @@ use crate::{
     palette::Palette,
     pane::{Load, Pane, Side},
     screens::{remotes::Editor, tools::Tools},
+    traffic::Traffic,
     transfers::Start,
 };
 pub use rt_core::advice::{advice, sentence};
@@ -80,6 +81,8 @@ pub struct State {
     pub screen: Screen,
     pub panes: [Pane; 2],
     pub active: Side,
+    /// The left pane's part of the room for both.
+    pub split: f32,
     pub places: Places,
     pub dialog: Option<Dialog>,
     /// Goes up with every dialog, so late results never reach the wrong one.
@@ -103,6 +106,11 @@ pub struct State {
     pub started_hidden: bool,
     /// The person is looking at this window.
     pub in_front: bool,
+    pub traffic: Traffic,
+    /// Short messages of this session, newest first, and when they came.
+    pub recent: VecDeque<(String, i64)>,
+    /// Some of them came since the list was last open.
+    pub unread: bool,
     pub desktop: Desktop,
     /// The time that pictures of the app show.
     pub pretend_now: Option<jiff::ZonedDateTime>,
@@ -146,6 +154,8 @@ pub struct State {
     seen_shares: HashMap<ShareId, ShareState>,
     next_tab: u64,
     was_ready: bool,
+    /// Goes up whenever rclone is looked for anew, perhaps with other settings.
+    engine: u64,
 }
 
 const RCLONE_KEY: &str = "rclone_path";
@@ -178,6 +188,7 @@ impl State {
             screen: Screen::Files,
             panes: [Pane::new(0), Pane::new(1)],
             active: Side::Left,
+            split: 0.5,
             places: Places::default(),
             dialog: None,
             dialog_id: 0,
@@ -193,6 +204,9 @@ impl State {
             hidden: false,
             started_hidden: false,
             in_front: true,
+            traffic: Traffic::default(),
+            recent: VecDeque::new(),
+            unread: false,
             desktop: Desktop::default(),
             pretend_now: None,
             secrets: Arc::new(Session::default()),
@@ -219,6 +233,7 @@ impl State {
             seen_shares: HashMap::new(),
             next_tab: 2,
             was_ready: false,
+            engine: 0,
         }
     }
 
@@ -238,7 +253,12 @@ impl State {
         &mut self.panes[side as usize]
     }
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now()));
+        let text = text.into();
+        let now = jiff::Timestamp::now().as_second();
+        self.recent.push_front((text.clone(), now));
+        self.recent.truncate(20);
+        self.unread = true;
+        self.notice = Some((text, Instant::now()));
     }
 
     /// A number not used before in this session.
@@ -275,6 +295,7 @@ impl State {
     pub fn locate(&mut self) {
         self.phase = Phase::Locating;
         self.was_ready = false;
+        self.engine += 1;
         let (setting, managed) = (self.rclone_setting(), self.data.join("rclone"));
         self.tasks.run(async move {
             let found = installer::locate(setting, &managed).await;
@@ -622,6 +643,7 @@ impl State {
             self.check(spec, ask);
         }
         self.quit_if_done();
+        self.traffic.note(self.speeds(), Instant::now());
         let stuck = match &self.phase {
             Phase::NeedRclone(_) => true,
             Phase::Running(c) => matches!(
@@ -829,6 +851,7 @@ impl State {
         let Some(core) = self.core().cloned() else {
             return;
         };
+        let engine = self.engine;
         self.tasks.run(async move {
             let (remotes, disks) = tokio::join!(core.remotes.list(), core.client.disks());
             // Older rclone versions cannot list drives.
@@ -839,6 +862,9 @@ impl State {
                 local = vec![Location::local(&home), Location::local(&root)];
             }
             move |s: &mut Self| {
+                if s.engine != engine {
+                    return;
+                }
                 let first = !s.places.loaded;
                 s.places.loaded = true;
                 s.places.local = local;
@@ -1297,6 +1323,20 @@ impl State {
         } else {
             self.details(side);
         }
+    }
+
+    /// Asks for files of this computer, and copies them to this pane.
+    pub fn upload(&mut self, side: Side) {
+        self.tasks.run(async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title("Choose files to copy");
+            let files = dialog.pick_files().await.unwrap_or_default();
+            move |s: &mut Self| {
+                let paths: Vec<_> = files.iter().map(|f| f.path().to_path_buf()).collect();
+                if !paths.is_empty() {
+                    s.dropped(side, paths);
+                }
+            }
+        });
     }
 
     /// Files dropped from the desktop onto a pane. They may come from several folders.

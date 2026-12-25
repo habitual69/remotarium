@@ -421,7 +421,7 @@ pub fn output(ui: &mut Ui, run: &RunInfo) -> Option<OutputAct> {
     }
     ui.add_space(4.0);
     Frame::new()
-        .fill(t.panel)
+        .fill(t.raised.gamma_multiply(0.6))
         .corner_radius(RADIUS)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {

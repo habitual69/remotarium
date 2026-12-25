@@ -7,6 +7,7 @@ use remotarium_app::{
         instance::{Claim, claim},
         tray::picture,
     },
+    screens::frame,
 };
 use rt_core::paths;
 
@@ -39,6 +40,7 @@ fn main() -> eframe::Result {
         viewport: ViewportBuilder::default()
             .with_title("Remotarium")
             .with_icon(icon)
+            .with_decorations(!frame::OWN)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

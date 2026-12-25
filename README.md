@@ -43,6 +43,9 @@ For a portable copy, make a folder named `remotarium-data` next to the program. 
 | Ctrl+T, Ctrl+W | New tab, close tab | Del | Delete |
 | Ctrl+K | Search everything | | |
 
+Drag files onto a folder, a pane, a tab or a part of the path. Within a drive they move, to
+another drive they are copied. Hold Shift to always move, or Ctrl to always copy.
+
 ## Android and Android TV
 
 The app contains rclone. It can

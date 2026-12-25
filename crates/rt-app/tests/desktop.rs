@@ -1,6 +1,7 @@
 //! Tray, quitting and the single instance. Nothing here touches the real desktop.
 mod common;
 use common::{Real, Ui, until};
+use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     desktop::instance::{Claim, Instance, claim},
@@ -100,6 +101,60 @@ fn closing_hides_only_if_there_is_a_tray() {
     s.show_window();
     s.window_closed();
     until(&mut h, "the end", |h| h.state().state.quitting);
+}
+
+#[test]
+fn our_own_title_bar_controls_the_window() {
+    use egui::ViewportCommand as C;
+    let env = Real::new("");
+    let mut h = open(&env);
+    fn frames(h: &mut Ui) -> Vec<C> {
+        let mut all = vec![];
+        for _ in 0..3 {
+            h.step();
+            let out = &h.output().viewport_output[&egui::ViewportId::ROOT];
+            all.extend(out.commands.iter().cloned());
+        }
+        all
+    }
+    fn sent(h: &mut Ui, label: &str) -> Vec<C> {
+        h.get_by_label(label).click();
+        frames(h)
+    }
+    let press = |at, pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Also while a question is open, as with the system's own title bar.
+    for dialog in [false, true] {
+        if dialog {
+            h.state_mut().state.show(Dialog::Stay);
+            h.run_steps(6);
+        }
+        assert!(sent(&mut h, "Minimize").contains(&C::Minimized(true)));
+        assert!(sent(&mut h, "Maximize").contains(&C::Maximized(true)));
+        for (at, way) in [
+            (egui::pos2(400.0, 18.0), C::StartDrag),
+            (
+                egui::pos2(1.0, 400.0),
+                C::BeginResize(egui::ResizeDirection::West),
+            ),
+        ] {
+            h.hover_at(at);
+            h.step();
+            h.event(press(at, true));
+            let mut all = frames(&mut h);
+            h.hover_at(at + egui::vec2(20.0, 5.0));
+            all.extend(frames(&mut h));
+            h.event(press(at, false));
+            h.step();
+            assert!(all.contains(&way), "{way:?}, dialog: {dialog}");
+        }
+        // The same as the system's button, so the tray and the questions still work.
+        assert!(sent(&mut h, "Close window").contains(&C::Close));
+    }
 }
 
 #[test]

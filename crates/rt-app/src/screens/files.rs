@@ -1,19 +1,25 @@
 //! Two-pane file browser.
-use super::shell::{icon_button, primary_button};
+use super::{
+    overview,
+    shell::{card, icon_button, primary_button},
+};
 use crate::{
     dialogs::Dialog,
-    pane::{Listing, Side},
+    format,
+    pane::{Column, Listing, Side},
     state::{HIDDEN_KEY, Screen, State, advice, sentence},
     theme::{RADIUS, ROW, Tokens, regular, semibold},
     transfers::Start,
     widgets::{
+        charts,
         file_table::{self, Dragged, Under, drop_target, under_id},
         option_form::input,
     },
 };
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Color32, DragAndDrop, FocusDirection, Frame, Id, Key,
-    Layout, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, Ui,
+    self, Align, Align2, Button, Color32, CursorIcon, DragAndDrop, FocusDirection, Frame, Id, Key,
+    Label, Layout, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Ui, UiBuilder, containers::menu::MenuButton, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{export::Format, jobs::JobKind, location::Location, streams};
@@ -38,6 +44,8 @@ enum Act {
     Link,
     Details,
     AddRemote,
+    Upload,
+    Filter,
     Play,
     /// `true` for the selected folder, `false` for the open one.
     Mount(bool),
@@ -46,22 +54,93 @@ enum Act {
     Export,
 }
 
+/// From this width of the window on, there is room for the overview beside the panes.
+const WIDE: f32 = 1180.0;
+const GAP: f32 = 12.0;
+
 pub fn show(ui: &mut Ui, s: &mut State) {
-    let half = ui.available_width() / 2.0;
-    let left = Panel::left("left_pane")
-        .default_size(half)
-        .min_size(320.0)
-        .resizable(true)
-        .frame(Frame::new())
-        .show(ui, |ui| pane(ui, s, Side::Left))
-        .response
-        .rect;
-    let right = CentralPanel::no_frame()
-        .show(ui, |ui| pane(ui, s, Side::Right))
-        .response
-        .rect;
+    if ui.ctx().content_rect().width() >= WIDE {
+        let around = Margin {
+            left: 0,
+            right: GAP as i8,
+            top: GAP as i8,
+            bottom: GAP as i8,
+        };
+        Panel::right("overview")
+            .exact_size(220.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(around))
+            .show(ui, |ui| overview::show(ui, s));
+    }
+    // The panes keep their proportion when the window changes.
+    let rect = ui.available_rect_before_wrap().shrink(GAP);
+    let room = rect.width() - GAP;
+    let least = 280.0_f32.min(room / 2.0);
+    let width = (room * s.split).clamp(least, room - least);
+    let (mut left, mut right) = (rect, rect);
+    left.set_width(width);
+    right.set_left(left.right() + GAP);
+    let between = Rect::from_x_y_ranges(left.right()..=right.left(), rect.y_range());
+    for (side, rect) in [(Side::Left, left), (Side::Right, right)] {
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| pane(ui, s, side));
+    }
+    let handle = ui
+        .interact(between, Id::unique("split"), Sense::click_and_drag())
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+    if let Some(p) = handle.interact_pointer_pos().filter(|_| handle.dragged()) {
+        let width = (p.x - GAP / 2.0 - rect.left()).clamp(least, room - least);
+        s.split = width / room;
+    }
+    if handle.double_clicked() {
+        s.split = 0.5;
+    }
     if s.dialog.is_none() {
         drops(ui, s, [(Side::Left, left), (Side::Right, right)]);
+    }
+}
+
+pub fn add_remote(s: &mut State) {
+    s.screen = Screen::Remotes;
+    s.add_remote();
+}
+
+/// What people call this kind of storage.
+pub fn kind_name(s: &State, at: &Location) -> String {
+    let all = &s.places.remotes;
+    let kind = all.iter().find(|r| r.name == at.root_name());
+    let kind = kind.map_or("", |r| r.kind.as_str());
+    match kind {
+        "drive" => "Google Drive",
+        "google photos" => "Google Photos",
+        "onedrive" => "OneDrive",
+        "dropbox" => "Dropbox",
+        "box" => "Box",
+        "mega" => "Mega",
+        "pcloud" => "pCloud",
+        "iclouddrive" => "iCloud Drive",
+        "protondrive" => "Proton Drive",
+        "b2" => "Backblaze B2",
+        "s3" => "S3 storage",
+        "azureblob" => "Azure storage",
+        "google cloud storage" => "Google Cloud Storage",
+        "crypt" => "Encrypted remote",
+        "smb" => "Network share",
+        "sftp" => "SFTP server",
+        "ftp" => "FTP server",
+        "webdav" => "WebDAV server",
+        "" => at.root_name(),
+        // The type alone would say little about the others.
+        _ => at.root_name(),
+    }
+    .to_owned()
+}
+
+fn title(s: &State, at: Option<&Location>) -> String {
+    match at {
+        None => "PLACES".into(),
+        Some(l) if l.is_local() => format!("LOCAL DRIVE ({})", l.root_name()),
+        Some(l) => kind_name(s, l).to_uppercase(),
     }
 }
 
@@ -114,9 +193,15 @@ fn act(s: &mut State, side: Side, act: Act) {
                 });
             }
         }
-        Act::AddRemote => {
-            s.screen = Screen::Remotes;
-            s.add_remote();
+        Act::AddRemote => add_remote(s),
+        Act::Upload => s.upload(side),
+        Act::Filter => {
+            let tab = s.pane_mut(side).tab_mut();
+            tab.filter_open = !tab.filter_open;
+            if !tab.filter_open {
+                tab.filter.clear();
+                tab.arrange();
+            }
         }
     }
 }
@@ -187,40 +272,347 @@ pub fn keyboard(ctx: &egui::Context, s: &mut State) {
 fn pane(ui: &mut Ui, s: &mut State, side: Side) {
     let t = Tokens::of(ui);
     let mut todo = None;
-    let top = ui.max_rect();
-    if s.active == side {
-        ui.painter()
-            .hline(top.x_range(), top.top() + 1.0, Stroke::new(2.0, t.accent));
-    }
+    let whole = ui.available_rect_before_wrap();
     if ui.input(|i| {
-        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| top.contains(p))
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| whole.contains(p))
     }) && s.dialog.is_none()
         && !ui.ctx().any_popup_open()
     {
         s.active = side;
     }
+    let border = if s.active == side {
+        t.accent.gamma_multiply(0.75)
+    } else {
+        t.line
+    };
     ui.push_id(side as usize, |ui| {
-        Panel::bottom("footer")
-            .exact_size(50.0)
-            .resizable(false)
-            .frame(Frame::new().inner_margin(Margin::symmetric(14, 0)))
-            .show(ui, |ui| footer(ui, s, side, &mut todo));
-        CentralPanel::no_frame().show(ui, |ui| {
-            ui.add_space(10.0);
-            Frame::new()
-                .inner_margin(Margin::symmetric(10, 0))
-                .show(ui, |ui| {
-                    tabs(ui, s, side, &mut todo);
-                    header(ui, s, side, &mut todo);
+        card(ui, border, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let inside = Frame::new().inner_margin(Margin::symmetric(12, 0));
+            inside.show(ui, |ui| {
+                ui.add_space(8.0);
+                heading(ui, s, side, &mut todo);
+                ui.add_space(6.0);
+                tabs(ui, s, side, &mut todo);
+                path_box(ui, s, side, &mut todo);
+                ui.add_space(8.0);
+                if s.pane(side).tab().at.is_some() {
+                    toolbar(ui, s, side, &mut todo);
                     filter(ui, s, side);
-                });
-            ui.add_space(6.0);
+                    ui.add_space(8.0);
+                }
+            });
             content(ui, s, side, &mut todo);
         });
     });
+    pill(ui, s, side, whole, &mut todo);
     if let Some(what) = todo {
         act(s, side, what);
     }
+}
+
+/// A small button with an icon. The first text that fits is used, or none.
+struct Tool {
+    glyph: &'static str,
+    texts: [String; 2],
+    /// What it does, for screen readers and as a hint.
+    tip: String,
+    on: bool,
+}
+
+impl Tool {
+    fn new(glyph: &'static str, text: &str, tip: &str) -> Self {
+        Self {
+            glyph,
+            texts: [text.into(), text.into()],
+            tip: tip.into(),
+            on: true,
+        }
+    }
+
+    fn width(&self, ui: &Ui, size: usize) -> f32 {
+        let text = self.texts.get(size).map_or("", |t| t);
+        let text = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), regular(12.0), Color32::WHITE);
+        let gap = if text.size().x > 0.0 { 5.0 } else { 0.0 };
+        text.size().x + gap + 14.0 + 12.0
+    }
+
+    /// Which size lets all of these fit into `room`. 2 is icons only.
+    fn size(ui: &Ui, tools: &[Self], room: f32) -> usize {
+        let gaps = tools.len() as f32 * TOOL_GAP;
+        let all = |size| tools.iter().map(|t| t.width(ui, size)).sum::<f32>() + gaps;
+        (0..2).find(|&size| all(size) <= room).unwrap_or(2)
+    }
+
+    fn show(&self, ui: &mut Ui, size: usize) -> egui::Response {
+        let t = Tokens::of(ui);
+        let sense = if self.on {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, r) = ui.allocate_exact_size(vec2(self.width(ui, size), 26.0), sense);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.on, &self.tip));
+        let over = self.on && (r.hovered() || r.has_focus());
+        let line = if over { t.muted } else { t.line };
+        let p = ui.painter();
+        p.rect(rect, RADIUS, t.raised, (1.0, line), StrokeKind::Inside);
+        let color = if self.on {
+            t.text
+        } else {
+            t.muted.gamma_multiply(0.6)
+        };
+        let (left, y) = (rect.left() + 6.0, rect.center().y);
+        let align = Align2::LEFT_CENTER;
+        p.text(pos2(left, y), align, self.glyph, regular(14.0), color);
+        if let Some(text) = self.texts.get(size) {
+            p.text(pos2(left + 19.0, y), align, text, regular(12.0), color);
+        }
+        r.on_hover_text(&self.tip)
+    }
+}
+
+const TOOL_GAP: f32 = 5.0;
+
+/// The name of the storage. The right pane also has what concerns both of them.
+fn heading(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
+    let title = title(s, s.pane(side).tab().at.as_ref());
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = TOOL_GAP;
+            more(ui, s, side, todo);
+            let to = s.pane(s.active.other()).tab().at.as_ref();
+            if side == Side::Right
+                && let Some(to) = to
+                && s.pane(side).tab().at.is_some()
+            {
+                let chosen = !s.pane(s.active).tab().selected.is_empty();
+                let mut tools = [
+                    Tool::new(icon::FILES, "Compare", "Compare both panes"),
+                    Tool::new(
+                        icon::ARROWS_LEFT_RIGHT,
+                        "Sync both",
+                        "Keep both panes the same",
+                    ),
+                    Tool {
+                        texts: [
+                            format!("Copy to {}", short(to.root_name(), 10)),
+                            "Copy".into(),
+                        ],
+                        on: chosen,
+                        ..Tool::new(icon::COPY, "", "Copy the selected files to the other pane")
+                    },
+                ];
+                tools[0].texts[1] = "Compare".into();
+                tools[1].texts[1] = "Sync".into();
+                let name =
+                    ui.painter()
+                        .layout_no_wrap(title.clone(), semibold(13.0), Color32::WHITE);
+                let size = Tool::size(ui, &tools, ui.available_width() - name.size().x - 4.0);
+                let acts = [
+                    Act::Compare,
+                    Act::TwoWay,
+                    Act::Transfer(JobKind::Copy, false),
+                ];
+                for (i, (tool, what)) in tools.iter().zip(acts).enumerate() {
+                    if tool.show(ui, size).clicked() {
+                        // A copy starts from the pane that has the selection.
+                        if i == 2 && s.active != side {
+                            let from = s.active;
+                            act(s, from, what);
+                        } else {
+                            *todo = Some(what);
+                        }
+                    }
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let title = RichText::new(title).font(semibold(13.0));
+                ui.add(Label::new(title).truncate());
+            });
+        });
+    });
+}
+
+fn short(name: &str, most: usize) -> String {
+    let mut out: String = name.chars().take(most).collect();
+    if out.len() < name.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn more(ui: &mut Ui, s: &State, side: Side, todo: &mut Option<Act>) {
+    let t = Tokens::of(ui);
+    let at = s.pane(side).tab().at.clone();
+    let dots = RichText::new(icon::DOTS_THREE_VERTICAL)
+        .size(17.0)
+        .color(t.muted);
+    let dots = Button::new(dots)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE);
+    let (more, _) = MenuButton::from_button(dots).ui(ui, |ui| {
+        if ui.button("New tab").clicked() {
+            *todo = Some(Act::NewTab);
+        }
+        let mut on = s.pane(side).tab().show_hidden;
+        if ui.checkbox(&mut on, "Show hidden files").changed() {
+            *todo = Some(Act::Hidden(on));
+            ui.close();
+        }
+        let Some(at) = &at else { return };
+        if s.is_drive(at) {
+            let mut on = at.is_shared_with_me();
+            if ui.checkbox(&mut on, "Shared with me").changed() {
+                *todo = Some(Act::Open(Some(at.shared_with_me(on))));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Sync this folder to the other pane…").clicked() {
+            *todo = Some(Act::Sync);
+        }
+        if ui.button("Keep both panes the same…").clicked() {
+            *todo = Some(Act::TwoWay);
+        }
+        if ui.button("Compare with the other pane").clicked() {
+            *todo = Some(Act::Compare);
+        }
+        ui.separator();
+        if !at.is_local() && ui.button("Mount this folder…").clicked() {
+            *todo = Some(Act::Mount(false));
+        }
+        if ui.button("Share this folder…").clicked() {
+            *todo = Some(Act::Share(false));
+        }
+        if ui.button("What takes up space").clicked() {
+            *todo = Some(Act::Usage);
+        }
+        if ui.button("Export the list of files…").clicked() {
+            *todo = Some(Act::Export);
+        }
+    });
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More actions"));
+}
+
+/// Where the pane is, with a ring that says how much is free there.
+fn path_box(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
+    let t = Tokens::of(ui);
+    let tab = s.pane(side).tab();
+    let (at, back) = (tab.at.clone(), tab.can_go_back());
+    let space = tab.about.and_then(|a| a.free.zip(a.total));
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some((free, total)) = space {
+                let part = charts::part(free, total);
+                let text = charts::percent(part);
+                let tip = format!(
+                    "{text} free: {} of {}",
+                    format::size(free),
+                    format::size(total)
+                );
+                let r = charts::ring(ui, 32.0, 3.0, &[(part, t.up)], &tip);
+                let middle = Align2::CENTER_CENTER;
+                ui.painter()
+                    .text(r.rect.center(), middle, text, regular(9.5), t.text);
+            }
+            let size = vec2(ui.available_width(), 32.0);
+            let left = Layout::left_to_right(Align::Center);
+            ui.allocate_ui_with_layout(size, left, |ui| {
+                let rect = ui.max_rect();
+                let p = ui.painter();
+                p.rect(rect, RADIUS, t.bg, (1.0, t.line), StrokeKind::Inside);
+                ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().button_padding = vec2(6.0, 3.0);
+                ui.add_space(2.0);
+                if back && icon_button(ui, icon::ARROW_LEFT, "Back (Alt+Left)").clicked() {
+                    *todo = Some(Act::Back);
+                }
+                place_menu(ui, s, at.as_ref(), todo);
+                if let Some(at) = &at {
+                    crumbs(ui, at, todo);
+                }
+            });
+        });
+    });
+}
+
+fn toolbar(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
+    let tab = s.pane(side).tab();
+    let cloud = tab.at.as_ref().is_some_and(|a| !a.is_local());
+    let loading = tab.listing == Listing::Loading;
+    let mut tools = vec![(
+        Tool::new(icon::FOLDER_PLUS, "New folder", "New folder (F7)"),
+        Some(Act::NewFolder),
+    )];
+    if cloud {
+        let tip = "Copy files from this computer to here";
+        tools.push((
+            Tool::new(icon::UPLOAD_SIMPLE, "Upload", tip),
+            Some(Act::Upload),
+        ));
+    }
+    // Its icon is the best known, so its text goes first.
+    let again = Tool {
+        texts: ["Refresh".into(), String::new()],
+        on: !loading,
+        ..Tool::new(icon::ARROW_CLOCKWISE, "Refresh", "Refresh (Ctrl+R)")
+    };
+    tools.push((again, Some(Act::Refresh)));
+    let find = Tool::new(
+        icon::MAGNIFYING_GLASS,
+        "Search",
+        "Filter this folder (Ctrl+F)",
+    );
+    tools.push((find, Some(Act::Filter)));
+    let sort = Tool::new(icon::ARROWS_DOWN_UP, "Sort", "Sort");
+    tools.push((sort, None));
+    if side == Side::Left {
+        let tip = "Make the other pane the same as this one";
+        let sync = Tool::new(icon::ARROWS_CLOCKWISE, "Sync", tip);
+        tools.push((sync, Some(Act::Sync)));
+    }
+    let (tools, acts): (Vec<_>, Vec<_>) = tools.into_iter().unzip();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = TOOL_GAP;
+        let size = Tool::size(ui, &tools, ui.available_width() + TOOL_GAP);
+        for (tool, what) in tools.iter().zip(acts) {
+            let r = tool.show(ui, size);
+            match what {
+                Some(what) if r.clicked() => *todo = Some(what),
+                None => sort_menu(&r, s, side),
+                _ => {}
+            }
+        }
+    });
+}
+
+fn sort_menu(button: &egui::Response, s: &mut State, side: Side) {
+    egui::Popup::menu(button).show(|ui| {
+        let tab = s.pane_mut(side).tab_mut();
+        for (column, name) in [
+            (Column::Name, "Name"),
+            (Column::Size, "Size"),
+            (Column::Modified, "Modified"),
+        ] {
+            let on = tab.sort.0 == column;
+            let arrow = match (on, tab.sort.1) {
+                (false, _) => "",
+                (_, true) => icon::ARROW_UP,
+                (_, false) => icon::ARROW_DOWN,
+            };
+            let text = Button::selectable(on, name).right_text(arrow);
+            if ui.add(text).clicked() {
+                tab.sort_by(column);
+            }
+        }
+    });
 }
 
 fn tabs(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
@@ -239,7 +631,7 @@ fn tabs(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 } else {
                     regular(13.0)
                 });
-                let fill = if on { t.selection } else { t.panel };
+                let fill = if on { t.selection } else { t.raised };
                 let r = ui.add(Button::new(text).fill(fill).stroke(Stroke::NONE));
                 drop_target(ui, r.rect, || pane.tabs[i].at.clone());
                 if r.clicked() {
@@ -253,97 +645,6 @@ fn tabs(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     });
 }
 
-fn header(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
-    let t = Tokens::of(ui);
-    let at = s.pane(side).tab().at.clone();
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let dots = Button::new(
-                RichText::new(icon::DOTS_THREE_VERTICAL)
-                    .size(17.0)
-                    .color(t.muted),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE);
-            let (more, _) = egui::containers::menu::MenuButton::from_button(dots).ui(ui, |ui| {
-                if ui.button("New tab").clicked() {
-                    *todo = Some(Act::NewTab);
-                }
-                let mut on = s.pane(side).tab().show_hidden;
-                if ui.checkbox(&mut on, "Show hidden files").changed() {
-                    *todo = Some(Act::Hidden(on));
-                    ui.close();
-                }
-                let Some(at) = &at else { return };
-                if s.is_drive(at) {
-                    let mut on = at.is_shared_with_me();
-                    if ui.checkbox(&mut on, "Shared with me").changed() {
-                        *todo = Some(Act::Open(Some(at.shared_with_me(on))));
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui.button("Sync this folder to the other pane…").clicked() {
-                    *todo = Some(Act::Sync);
-                }
-                if ui.button("Keep both panes the same…").clicked() {
-                    *todo = Some(Act::TwoWay);
-                }
-                if ui.button("Compare with the other pane").clicked() {
-                    *todo = Some(Act::Compare);
-                }
-                ui.separator();
-                if !at.is_local() && ui.button("Mount this folder…").clicked() {
-                    *todo = Some(Act::Mount(false));
-                }
-                if ui.button("Share this folder…").clicked() {
-                    *todo = Some(Act::Share(false));
-                }
-                if ui.button("What takes up space").clicked() {
-                    *todo = Some(Act::Usage);
-                }
-                if ui.button("Export the list of files…").clicked() {
-                    *todo = Some(Act::Export);
-                }
-            });
-            more.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "More actions")
-            });
-            if at.is_some() {
-                if icon_button(ui, icon::MAGNIFYING_GLASS, "Filter this folder (Ctrl+F)").clicked()
-                {
-                    let tab = s.pane_mut(side).tab_mut();
-                    tab.filter_open = !tab.filter_open;
-                    if !tab.filter_open {
-                        tab.filter.clear();
-                        tab.arrange();
-                    }
-                }
-                if icon_button(ui, icon::FOLDER_PLUS, "New folder (F7)").clicked() {
-                    *todo = Some(Act::NewFolder);
-                }
-                if s.pane(side).tab().listing == Listing::Loading {
-                    ui.add_sized([30.0, 20.0], egui::Spinner::new());
-                } else if icon_button(ui, icon::ARROW_CLOCKWISE, "Refresh (Ctrl+R)").clicked() {
-                    *todo = Some(Act::Refresh);
-                }
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if s.pane(side).tab().can_go_back()
-                    && icon_button(ui, icon::ARROW_LEFT, "Back (Alt+Left)").clicked()
-                {
-                    *todo = Some(Act::Back);
-                }
-                place_menu(ui, s, at.as_ref(), todo);
-                if let Some(at) = &at {
-                    crumbs(ui, at, todo);
-                }
-            });
-        });
-    });
-}
-
 fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<Act>) {
     let shared = at.is_some_and(Location::is_shared_with_me);
     let (glyph, name) = match at {
@@ -353,7 +654,11 @@ fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<A
     };
     let note = if shared { ", shared with me" } else { "" };
     let text = format!("{glyph}  {name}{note}  {}", icon::CARET_DOWN);
-    let button = ui.menu_button(RichText::new(text).font(semibold(14.0)), |ui| {
+    let text = RichText::new(text).font(semibold(13.0));
+    let button = Button::new(text)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE);
+    let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             for r in &s.places.remotes {
                 if ui.button(format!("{}  {}", icon::CLOUD, r.name)).clicked() {
@@ -384,7 +689,7 @@ fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<A
         });
     });
     // Dropping on it means the top of this drive.
-    drop_target(ui, button.response.rect, || {
+    drop_target(ui, button.rect, || {
         let fs = at?.fs.clone();
         Some(Location {
             fs,
@@ -431,7 +736,7 @@ fn crumbs(ui: &mut Ui, at: &Location, todo: &mut Option<Act>) {
         for (p, name) in first.into_iter().chain(rest) {
             arrow(ui);
             let color = if p == last { t.text } else { t.muted };
-            let b = Button::new(RichText::new(name).color(color))
+            let b = Button::new(RichText::new(name).size(13.0).color(color))
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE);
             let r = ui.add(b.truncate());
@@ -626,51 +931,72 @@ fn middle(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn footer(ui: &mut Ui, s: &State, side: Side, todo: &mut Option<Act>) {
+/// Floats over the end of the list: what is in it, or what can be done with the selection.
+fn pill(ui: &Ui, s: &State, side: Side, pane: Rect, todo: &mut Option<Act>) {
     let t = Tokens::of(ui);
     let tab = s.pane(side).tab();
-    if tab.at.is_none() {
+    if tab.at.is_none() || tab.shown.is_empty() && tab.listing != Listing::Ready {
         return;
     }
     let items = tab.selection();
     let other = s.pane(side.other()).tab();
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if let Some(free) = tab.about.and_then(|a| a.free) {
-            let text = format!("{} free", crate::format::size(free));
-            ui.label(RichText::new(text).font(regular(13.0)).color(t.muted));
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if s.active == side && !items.is_empty() {
-                if let Some(to) = &other.at {
-                    let mut name: String = to.name().chars().take(18).collect();
-                    if name.len() < to.name().len() {
-                        name.push('…');
-                    }
-                    let arrow = if side == Side::Left {
-                        icon::ARROW_RIGHT
-                    } else {
-                        icon::ARROW_LEFT
-                    };
-                    if primary_button(ui, &format!("Copy to {name}  {arrow}")).clicked() {
-                        *todo = Some(Act::Transfer(JobKind::Copy, false));
-                    }
-                    if ui.button("Move").clicked() {
-                        *todo = Some(Act::Transfer(JobKind::Move, false));
-                    }
-                }
-                if icon_button(ui, icon::TRASH, "Delete selected (Del)").clicked() {
-                    *todo = Some(Act::Delete);
-                }
-                if tab.features.public_link
-                    && items.len() == 1
-                    && icon_button(ui, icon::LINK_SIMPLE, "Get public link").clicked()
-                {
-                    *todo = Some(Act::Link);
-                }
-            }
-            ui.add(egui::Label::new(RichText::new(tab.summary()).color(t.muted)).truncate());
+    let act = s.active == side && !items.is_empty();
+    let free = tab.about.and_then(|a| a.free);
+    egui::Area::new(ui.scope_id().with(("pill", side as usize)))
+        .order(egui::Order::Middle)
+        .fixed_pos(pane.center_bottom() - vec2(0.0, 10.0))
+        .pivot(Align2::CENTER_BOTTOM)
+        .constrain_to(pane)
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width(pane.width() - 40.0);
+            Frame::new()
+                .fill(t.raised)
+                .stroke((1.0, t.line))
+                .corner_radius(17)
+                .inner_margin(Margin::symmetric(14, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(26.0);
+                        ui.spacing_mut().button_padding = vec2(9.0, 3.0);
+                        ui.spacing_mut().interact_size.y = 24.0;
+                        let small =
+                            |text: String| RichText::new(text).font(regular(12.5)).color(t.muted);
+                        ui.label(small(tab.summary()));
+                        if let Some(free) = free.filter(|_| !act) {
+                            ui.label(small("·".into()));
+                            ui.label(small(format!("{} free", format::size(free))));
+                        }
+                        if !act {
+                            return;
+                        }
+                        if let Some(to) = &other.at {
+                            let arrow = if side == Side::Left {
+                                icon::ARROW_RIGHT
+                            } else {
+                                icon::ARROW_LEFT
+                            };
+                            let text = format!("Copy to {}  {arrow}", short(to.name(), 12));
+                            if primary_button(ui, &text).clicked() {
+                                *todo = Some(Act::Transfer(JobKind::Copy, false));
+                            }
+                            if ui.button("Move").clicked() {
+                                *todo = Some(Act::Transfer(JobKind::Move, false));
+                            }
+                        }
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icon_button(ui, icon::TRASH, "Delete selected (Del)").clicked() {
+                            *todo = Some(Act::Delete);
+                        }
+                        if tab.features.public_link
+                            && items.len() == 1
+                            && icon_button(ui, icon::LINK_SIMPLE, "Get public link").clicked()
+                        {
+                            *todo = Some(Act::Link);
+                        }
+                    });
+                });
         });
-    });
 }
 
 /// Files dragged between panes, or in from the desktop.
@@ -722,7 +1048,7 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
     let keys = ctx.input(|i| i.modifiers);
     let spec = to.as_ref().and_then(|to| s.drag_to(from, &to.0, keys));
     if let Some(p) = pointer {
-        let n = crate::format::count(s.pane(from).tab().selection().len(), "item");
+        let n = format::count(s.pane(from).tab().selection().len(), "item");
         let text = match &spec {
             Some(spec) => {
                 let verb = match spec.kind {

@@ -1,7 +1,7 @@
 //! Pictures of every screen, in both themes. Update with `UPDATE_SNAPSHOTS=1`.
 mod common;
 use common::{Fake, Ui, fake, harness, ready, until};
-use eframe::egui::{Key, Modifiers, Theme};
+use eframe::egui::{self, Key, Modifiers, Theme};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     App,
@@ -452,6 +452,9 @@ fn screens_match_their_pictures() {
     let mut results = SnapshotResults::new();
     for (theme, mode) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
         let mut h = app(theme);
+        // The clock would add to it while the pictures are taken.
+        h.state_mut().state.traffic.frozen = true;
+        h.state_mut().state.traffic.samples.clear();
         let mut shot = |h: &mut Ui, name: &str| {
             h.remove_cursor();
             h.run_steps(4);
@@ -485,7 +488,14 @@ fn screens_match_their_pictures() {
         });
         h.get_all_by_label("Move").last().unwrap().click();
         until(&mut h, "progress", |h| h.query_by_label("68%").is_some());
+        let wave = |i: i32| 9e6 + 4e6 * (f64::from(i) / 5.0).sin();
+        h.state_mut().state.traffic.samples = (0..42).map(|i| [0.0, wave(i)]).collect();
         shot(&mut h, "files_copying");
+        // The smallest window there can be.
+        h.set_size(egui::vec2(900.0, 560.0));
+        shot(&mut h, "files_small");
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.run_steps(4);
 
         h.state_mut().state.screen = Screen::Transfers;
         h.state_mut().state.expanded_job = Some(2);
@@ -685,6 +695,30 @@ fn only_visible_rows_are_laid_out() {
         "{seen:?}"
     );
     assert!(rows(&h) < 120);
+}
+
+#[test]
+fn a_list_scrolls_while_files_are_dragged_to_its_end() {
+    let mut h = huge();
+    let name = "photo 00003.jpg";
+    let from = h.get_all_by_label(name).next().unwrap().rect().center();
+    let end = egui::pos2(from.x, 702.0);
+    h.drag_at(from);
+    h.step();
+    for i in 1..=5 {
+        h.hover_at(from + (end - from) * (i as f32 / 5.0));
+        h.step();
+    }
+    h.run_steps(60);
+    let left = |h: &Ui| h.query_all_by_label(name).count();
+    // The other pane shows the same list, and stays where it is.
+    assert_eq!(left(&h), 1);
+    // Still being dragged, though its row is out of view.
+    assert!(egui::DragAndDrop::has_any_payload(&h.ctx));
+    h.drop_at(end);
+    h.run_steps(3);
+    assert!(!egui::DragAndDrop::has_any_payload(&h.ctx));
+    assert!(h.state().state.dialog.is_none());
 }
 
 /// Run with `cargo test --release -p rt-app -- --ignored --nocapture frame_time`.

@@ -4,7 +4,10 @@ use crate::{
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
     leaving, palette,
-    screens::{files, mounts, remotes, settings, setup, shares, shell, tasks, tools, transfers},
+    screens::{
+        files, frame, header, mounts, remotes, settings, setup, shares, shell, tasks, tools,
+        transfers,
+    },
     state::{Screen, State},
     theme::{self, Tokens},
 };
@@ -112,6 +115,9 @@ impl eframe::App for App {
             update(&mut self.state);
         }
         self.state.tick();
+        if self.state.traffic.is_moving() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         let (closing, focused) = ctx.input(|i| {
             let v = i.viewport();
             (v.close_requested(), v.focused)
@@ -136,17 +142,24 @@ impl eframe::App for App {
             files::keyboard(ui.ctx(), s);
         }
         let background = Frame::new().fill(Tokens::of(ui).bg);
-        let setting_up = CentralPanel::default().frame(background).show(ui, |ui| {
+        CentralPanel::default().frame(background).show(ui, |ui| {
+            frame::title_bar(ui, s.dialog.is_some());
             if setup::show(ui, s) {
                 return;
             }
+            header::show(ui, s);
             shell::sidebar(ui, s);
-            if s.screen != Screen::Transfers {
-                shell::transfer_bar(ui, s);
-            }
+            shell::status_bar(ui, s);
+            shell::dock(ui, s);
             shell::trouble(ui, s);
-            CentralPanel::no_frame().show(ui, |ui| match s.screen {
-                Screen::Files => files::show(ui, s),
+            if s.screen == Screen::Files {
+                CentralPanel::no_frame().show(ui, |ui| files::show(ui, s));
+                return;
+            }
+            let line = Tokens::of(ui).line;
+            let around = Frame::new().inner_margin(Margin::same(12));
+            let screen = |ui: &mut egui::Ui| match s.screen {
+                Screen::Files => {}
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
                 Screen::Mounts => mounts::show(ui, s),
@@ -154,13 +167,16 @@ impl eframe::App for App {
                 Screen::Tasks => tasks::show(ui, s),
                 Screen::Tools => tools::show(ui, s),
                 Screen::Settings => settings::show(ui, s),
-            });
+            };
+            CentralPanel::default()
+                .frame(around)
+                .show(ui, |ui| shell::card(ui, line, screen));
         });
-        drop(setting_up);
         let ctx = ui.ctx().clone();
         palette::show(&ctx, s);
         dialogs::show(&ctx, s);
         notice(&ctx, s);
+        frame::edges(&ctx);
     }
 }
 
@@ -177,7 +193,7 @@ fn notice(ctx: &Context, s: &mut State) {
     ctx.request_repaint_after(left);
     Area::new(Id::unique("notice"))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, [92.0, -66.0])
+        .anchor(Align2::CENTER_BOTTOM, [94.0, -140.0])
         .interactable(false)
         .show(ctx, |ui| {
             let t = Tokens::of(ui);

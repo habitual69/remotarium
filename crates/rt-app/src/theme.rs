@@ -7,17 +7,29 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
+    /// Behind everything, and inside text fields.
     pub bg: Color32,
+    pub title: Color32,
+    /// Sidebar, cards and dialogs.
     pub panel: Color32,
     pub raised: Color32,
     pub line: Color32,
     pub text: Color32,
     pub muted: Color32,
+    /// For text, icons and thin marks.
     pub accent: Color32,
+    /// For buttons and other filled shapes that carry `on_accent` text.
+    pub fill: Color32,
     pub on_accent: Color32,
     pub selection: Color32,
     pub warn: Color32,
     pub danger: Color32,
+    pub info: Color32,
+    /// Sent and received, in charts. Checked for color blindness on `panel`.
+    pub up: Color32,
+    pub down: Color32,
+    /// The empty part of a ring.
+    pub track: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -26,30 +38,42 @@ const fn rgb(hex: u32) -> Color32 {
 
 impl Tokens {
     pub const DARK: Self = Self {
-        bg: rgb(0x15181C),
-        panel: rgb(0x1B1F24),
-        raised: rgb(0x262C34),
-        line: rgb(0x2F363F),
-        text: rgb(0xE6E9ED),
-        muted: rgb(0x9AA4B1),
-        accent: rgb(0x45BFAB),
-        on_accent: rgb(0x06231F),
-        selection: rgb(0x1E3B39),
-        warn: rgb(0xE5B454),
-        danger: rgb(0xF28579),
+        bg: rgb(0x0C1219),
+        title: rgb(0x1A1D20),
+        panel: rgb(0x141C26),
+        raised: rgb(0x1E2834),
+        line: rgb(0x2A3643),
+        text: rgb(0xE8EDF2),
+        muted: rgb(0x9AA7B5),
+        accent: rgb(0x34C3A1),
+        fill: rgb(0x08846C),
+        on_accent: rgb(0xFFFFFF),
+        selection: rgb(0x173B3A),
+        warn: rgb(0xE8B04A),
+        danger: rgb(0xF07F74),
+        info: rgb(0x63ABF0),
+        up: rgb(0x1FA886),
+        down: rgb(0x4A90E2),
+        track: rgb(0x34414F),
     };
     pub const LIGHT: Self = Self {
-        bg: rgb(0xFFFFFF),
-        panel: rgb(0xF3F5F7),
-        raised: rgb(0xE6EAEE),
-        line: rgb(0xD6DCE2),
+        bg: rgb(0xF1F4F7),
+        title: rgb(0xE4E9EE),
+        panel: rgb(0xFFFFFF),
+        raised: rgb(0xECF0F4),
+        line: rgb(0xD3DAE1),
         text: rgb(0x1B2128),
-        muted: rgb(0x586470),
+        muted: rgb(0x556270),
         accent: rgb(0x0B7466),
+        fill: rgb(0x0B7466),
         on_accent: rgb(0xFFFFFF),
         selection: rgb(0xD8EEEA),
         warn: rgb(0x855A00),
         danger: rgb(0xB5362A),
+        info: rgb(0x1F62B0),
+        up: rgb(0x0E9A80),
+        down: rgb(0x2F6FD0),
+        track: rgb(0xD3DAE1),
     };
 
     pub fn of(ui: &egui::Ui) -> Self {
@@ -61,8 +85,10 @@ impl Tokens {
     }
 }
 
-pub const ROW: f32 = 30.0;
+pub const ROW: f32 = 28.0;
 pub const RADIUS: u8 = 6;
+/// Of cards.
+pub const ROUND: u8 = 10;
 
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
@@ -70,6 +96,11 @@ pub fn regular(size: f32) -> FontId {
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// Icons that are filled instead of drawn with lines.
+pub fn solid(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("solid".into()))
 }
 
 /// Installs fonts and both color themes. Call once at startup.
@@ -123,6 +154,10 @@ pub fn install(ctx: &Context) {
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    let solid = egui_phosphor::Variant::Fill.font_data();
+    fonts.font_data.insert("solid".into(), Arc::new(solid));
+    let family = FontFamily::Name("solid".into());
+    fonts.families.insert(family, vec!["solid".into()]);
     let bytes = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
     for (name, weight) in [("plex", 400.0), ("plex-semibold", 600.0)] {
         let mut data = FontData::from_static(bytes);

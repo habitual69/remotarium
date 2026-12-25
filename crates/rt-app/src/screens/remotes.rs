@@ -600,7 +600,7 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
                 let on = e.provider.as_ref().is_some_and(|c| c.name == p.name);
                 let font = if on { semibold(14.0) } else { regular(14.0) };
                 let text = Button::new(RichText::new(&p.description).font(font).color(t.text))
-                    .fill(if on { t.selection } else { t.bg })
+                    .fill(if on { t.selection } else { t.panel })
                     .stroke(Stroke::NONE)
                     .corner_radius(RADIUS)
                     .right_text("")

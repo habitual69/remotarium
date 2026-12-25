@@ -260,7 +260,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     .size_range(90.0..=ui.available_height() - 120.0)
                     .frame(
                         Frame::new()
-                            .fill(Tokens::of(ui).bg)
+                            .fill(Tokens::of(ui).panel)
                             .inner_margin(Margin::symmetric(24, 12)),
                     )
                     .show(ui, |ui| act = command_form::output(ui, run));

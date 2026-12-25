@@ -350,7 +350,7 @@ fn player(ui: &mut Ui, s: &mut State) {
     }
 }
 
-fn pick_config(s: &State) {
+pub fn pick_config(s: &State) {
     s.tasks.run(async {
         let title = "Choose an rclone config file";
         let file = rfd::AsyncFileDialog::new().set_title(title);
