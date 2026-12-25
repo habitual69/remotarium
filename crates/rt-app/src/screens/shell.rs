@@ -12,10 +12,11 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use rt_core::daemon::DaemonState;
 
-const NAV: [(Screen, &str, &str); 3] = [
+const NAV: [(Screen, &str, &str); 4] = [
     (Screen::Files, icon::FOLDERS, "Files"),
     (Screen::Remotes, icon::CLOUD, "Remotes"),
     (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
+    (Screen::Tasks, icon::LIST_CHECKS, "Tasks"),
 ];
 
 pub fn sidebar(ui: &mut Ui, s: &mut State) {
@@ -179,7 +180,6 @@ pub fn transfer_bar(ui: &mut Ui, s: &mut State) {
         });
 }
 
-/// Says that rclone is down, with a way out.
 /// Something that is not over yet, above every screen.
 fn banner(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     let t = Tokens::of(ui);
@@ -193,6 +193,7 @@ fn banner(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         .show(ui, add);
 }
 
+/// Says that rclone is down, with a way out.
 pub fn trouble(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     if s.quit_when_done {

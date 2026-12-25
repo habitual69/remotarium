@@ -215,7 +215,7 @@ async fn copied_command_survives_the_shell() {
         root.join("dst"),
     );
     s.options = Options::parse("--user-agent 'no $such; thing'").unwrap();
-    let text = command_line::text(&s, &env.rclone.binary, Shell::HERE);
+    let text = command_line::text(&s, &env.rclone, Shell::HERE);
     let mut c = if cfg!(windows) {
         let mut c = std::process::Command::new("powershell");
         // The older PowerShell reads files without a mark in the system's own encoding.
@@ -228,10 +228,7 @@ async fn copied_command_survives_the_shell() {
         c.args(["-c", &text]);
         c
     };
-    let out = c
-        .env("RCLONE_CONFIG", env.rclone.config.as_ref().unwrap())
-        .output()
-        .unwrap();
+    let out = c.output().unwrap();
     for n in names {
         assert!(env.exists(&format!("dst/{n}")), "{n}\n{text}\n{out:?}");
     }

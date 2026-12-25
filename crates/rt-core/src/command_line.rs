@@ -1,6 +1,8 @@
 //! Transfers written as rclone commands, for previews and for copying to a terminal.
-use crate::jobs::{Existing, JobKind, JobSpec};
-use std::path::Path;
+use crate::{
+    cli::Rclone,
+    jobs::{Existing, JobKind, JobSpec},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
@@ -94,11 +96,15 @@ pub fn args(spec: &JobSpec) -> Vec<Vec<String>> {
 }
 
 /// Text to paste into a terminal, one command per line.
-pub fn text(spec: &JobSpec, rclone: &Path, shell: Shell) -> String {
-    let program = rclone.to_string_lossy();
+pub fn text(spec: &JobSpec, rclone: &Rclone, shell: Shell) -> String {
+    let program = rclone.binary.to_string_lossy();
     let mut start = shell.quote(&program);
     if start.starts_with('\'') && shell == Shell::PowerShell {
         start.insert_str(0, "& ");
+    }
+    if let Some(config) = &rclone.config {
+        let flag = format!("--config={}", config.display());
+        start = format!("{start} {}", shell.quote(&flag));
     }
     let lines = args(spec).into_iter().map(|line| {
         let words = line.iter().map(|w| shell.quote(w));

@@ -77,7 +77,7 @@ fn sees(h: &Ui, text: &str) -> bool {
 }
 fn press(h: &mut Ui, label: &str) {
     h.get_all_by_label(label).last().unwrap().click();
-    h.run_steps(3);
+    h.run_steps(6);
 }
 
 #[test]

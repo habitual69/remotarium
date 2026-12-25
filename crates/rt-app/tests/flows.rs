@@ -52,7 +52,8 @@ fn sees(h: &Ui, text: &str) -> bool {
 /// Dialog buttons come last, after those behind it.
 fn press(h: &mut Ui, label: &str) {
     h.get_all_by_label(label).last().unwrap().click();
-    h.run_steps(3);
+    // A dialog needs some frames to find its place.
+    h.run_steps(6);
 }
 
 #[test]
@@ -505,4 +506,146 @@ fn closing_the_app_leaves_no_rclone_running() {
     assert!(daemon.pid().is_some());
     drop(h);
     assert_eq!(daemon.pid(), None);
+}
+
+/// Replaces what is in the field with this label.
+fn enter(h: &mut Ui, label: &str, text: &str) {
+    h.get_by_label(label).scroll_to_me();
+    // Scrolling is animated.
+    h.run_steps(30);
+    h.get_by_label(label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(eframe::egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+#[test]
+fn options_apply_to_a_copy() {
+    let env = Real::new("");
+    for f in ["a.jpg", "b.tmp", "deep/c.jpg"] {
+        env.file(&format!("left/Trip/{f}"), "x");
+    }
+    env.file("right/Trip/a.jpg", "older text");
+    let mut h = open(&env);
+    h.get_all_by_label("Trip").next().unwrap().click();
+    h.step();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F5);
+    until(&mut h, "the question", |h| sees(h, "1 file already there"));
+    press(&mut h, "More options");
+    enter(&mut h, "Skip files like", "*.tmp");
+    enter(&mut h, "Other rclone options", "--max-dept=1");
+    press(&mut h, "Copy");
+    until(&mut h, "the refusal", |h| {
+        sees(h, "can't do this with these options")
+    });
+    enter(&mut h, "Other rclone options", "--max-depth=1");
+    press(&mut h, "Preview");
+    until(&mut h, "the preview", |h| sees(h, "Copy 1 file in all"));
+    press(&mut h, "Copy");
+    until(&mut h, "the copy", |_| {
+        std::fs::read_to_string(env.path("right/Trip/a.jpg")).unwrap() == "x"
+    });
+    assert!(!env.path("right/Trip/b.tmp").exists());
+    assert!(!env.path("right/Trip/deep/c.jpg").exists());
+}
+
+#[test]
+fn changing_sync_options_needs_a_new_preview() {
+    let env = Real::new("");
+    env.file("left/new.txt", "x");
+    env.file("right/keep.log", "x");
+    env.file("right/old.txt", "x");
+    let mut h = open(&env);
+    h.state_mut().state.sync(Side::Left);
+    until(&mut h, "the preview", |h| sees(h, "Delete 2 items:"));
+    press(&mut h, "More options");
+    enter(&mut h, "Skip files like", "*.log");
+    assert!(h.query_by_label("Sync").is_none() && !sees(&h, "Delete 2 items:"));
+    press(&mut h, "Preview changes");
+    until(&mut h, "the new preview", |h| sees(h, "Delete 1 item:"));
+    press(&mut h, "Sync");
+    until(&mut h, "the sync", |h| {
+        names(h, Side::Right) == ["keep.log", "new.txt"]
+    });
+}
+
+#[test]
+fn a_saved_task_runs() {
+    let env = Real::new("");
+    env.file("left/Trip/a.txt", "x");
+    let mut h = open(&env);
+    h.get_by_label("Trip").click();
+    h.step();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F5);
+    until(&mut h, "the check", |h| {
+        sees(h, "Nothing at the destination")
+    });
+    press(&mut h, "Save as task…");
+    until(&mut h, "the form", |h| sees(h, "Only: Trip"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(eframe::egui::Event::Text("Holiday".into()));
+    h.run_steps(3);
+    press(&mut h, "Save");
+    until(&mut h, "the task", |h| h.state().state.saved.len() == 1);
+    assert!(!env.path("right/Trip").exists());
+
+    press(&mut h, "Tasks");
+    assert!(sees(&h, "Holiday") && sees(&h, "Has not run yet"));
+    press(&mut h, "Run");
+    until(&mut h, "the copy", |h| sees(h, "Finished "));
+    assert!(env.path("right/Trip/a.txt").exists());
+
+    // A new conflict is asked about, also for a task.
+    env.file("left/Trip/a.txt", "longer");
+    press(&mut h, "Run");
+    until(&mut h, "the question", |h| sees(h, "1 file already there"));
+    press(&mut h, "Cancel");
+
+    press(&mut h, "More actions for Holiday");
+    press(&mut h, "Delete…");
+    press(&mut h, "Delete");
+    assert!(sees(&h, "No tasks yet"));
+}
+
+#[test]
+fn a_task_is_checked_before_it_is_saved() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    press(&mut h, "Tasks");
+    press(&mut h, "New task");
+    press(&mut h, "Save");
+    assert!(sees(&h, "Give the task a name."));
+    enter(&mut h, "Name", "Backup");
+    enter(&mut h, "From", "left");
+    press(&mut h, "Save");
+    assert!(sees(&h, "From must be a remote with a folder"));
+    enter(&mut h, "From", &env.path("left").to_string_lossy());
+    enter(&mut h, "To", &env.path("right").to_string_lossy());
+    press(&mut h, "More options");
+    enter(&mut h, "Other rclone options", "--retries=5");
+    press(&mut h, "Save");
+    until(&mut h, "the refusal", |h| {
+        sees(h, "--retries can't be used here")
+    });
+    assert!(h.state().state.saved.is_empty());
+}
+
+#[test]
+fn import_shows_notes() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    let file = include_bytes!("../../rt-core/tests/fixtures/tasks.bin");
+    h.state_mut().state.import(file);
+    h.run_steps(3);
+    assert!(sees(&h, "Import 2 tasks from RcloneBrowser?"));
+    let notes = &["Does not start over 5 times", "Music is left out"];
+    for note in notes {
+        assert!(sees(&h, note), "{note}");
+    }
+    press(&mut h, "Import");
+    assert_eq!(h.state().state.saved.len(), 2);
+    h.state_mut().state.import(file);
+    h.run_steps(3);
+    assert!(sees(&h, "Import 0 tasks"));
 }

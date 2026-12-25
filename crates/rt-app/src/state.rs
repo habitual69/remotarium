@@ -1,26 +1,27 @@
 //! What the app knows, and what each action does to it. No drawing here.
 use crate::{
-    backend::{Core, Tasks, ready},
+    backend::{Core, Tasks},
     desktop::Desktop,
     dialogs::Dialog,
     format,
     pane::{Load, Pane, Side},
     screens::remotes::Editor,
+    transfers::Start,
 };
 use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
     installer::{self, Located},
-    jobs::{Consent, Job, JobId, JobKind, JobSpec, JobState},
+    jobs::{Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
     mounts::{MountId, MountState},
-    preview,
     proxy::Proxy,
     rc::types::Provider,
     remotes::RemoteInfo,
     safety::{Action, Approved, Item},
     secrets::{Secrets, Session},
     store::Store,
+    tasks::Task,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -35,6 +36,7 @@ pub enum Screen {
     Files,
     Remotes,
     Transfers,
+    Tasks,
     Settings,
 }
 
@@ -83,6 +85,8 @@ pub struct State {
     pub leaving: bool,
     /// Quit as soon as no transfer or upload is left.
     pub quit_when_done: bool,
+    /// Asking rclone whether uploads are left.
+    pub looking: bool,
     pub hidden: bool,
     /// Started with the computer, so nobody has seen the window yet.
     pub started_hidden: bool,
@@ -104,7 +108,9 @@ pub struct State {
     /// Dropped files from further folders, asked about one after another.
     waiting: VecDeque<JobSpec>,
     /// A retry whose remaining files are still being looked up.
-    retrying: Option<JobId>,
+    pub retrying: Option<JobId>,
+    /// Tasks saved to run again.
+    pub saved: Vec<Task>,
     /// Job whose failures are shown in full.
     pub expanded_job: Option<JobId>,
     seen_jobs: HashMap<JobId, JobState>,
@@ -149,6 +155,7 @@ impl State {
             quitting: false,
             leaving: false,
             quit_when_done: false,
+            looking: false,
             hidden: false,
             started_hidden: false,
             in_front: true,
@@ -162,6 +169,7 @@ impl State {
             changing: 0,
             waiting: VecDeque::new(),
             retrying: None,
+            saved: vec![],
             expanded_job: None,
             seen_jobs: HashMap::new(),
             seen_mounts: HashMap::new(),
@@ -411,6 +419,7 @@ impl State {
         self.seen_jobs = jobs.iter().map(|j| (j.id, j.state)).collect();
         self.was_ready = false;
         self.phase = Phase::Running(Box::new(core));
+        self.load_tasks();
     }
 
     pub fn unlock(&mut self) {
@@ -433,7 +442,11 @@ impl State {
         if self.dialog.is_none()
             && let Some(spec) = self.waiting.pop_front()
         {
-            self.check(spec, true, None);
+            let ask = Start {
+                ask: true,
+                ..Default::default()
+            };
+            self.check(spec, ask);
         }
         self.quit_if_done();
         let stuck = match &self.phase {
@@ -461,6 +474,9 @@ impl State {
             }
         }
         self.tell_about(&ended);
+        if ended.iter().any(|j| j.spec.task.is_some()) {
+            self.load_tasks();
+        }
         for m in mounts {
             let before = self.seen_mounts.insert(m.spec.id, m.state.clone());
             if let MountState::Failed(why) = &m.state
@@ -723,174 +739,10 @@ impl State {
         self.dialog.as_mut().filter(|_| self.dialog_id == id)
     }
 
-    fn selected(&self, side: Side) -> Option<(Location, Vec<Item>)> {
+    pub fn selected(&self, side: Side) -> Option<(Location, Vec<Item>)> {
         let tab = self.pane(side).tab();
         let items = tab.selection();
         (!items.is_empty()).then(|| Some((tab.at.clone()?, items)))?
-    }
-
-    /// Copies or moves the selection to the other pane.
-    /// `ask` always shows the options; otherwise a copy that replaces nothing just starts.
-    pub fn transfer(&mut self, from: Side, kind: JobKind, ask: bool) {
-        let Some((at, items)) = self.selected(from) else {
-            return;
-        };
-        let Some(to) = self.pane(from.other()).tab().at.clone() else {
-            return self.notify("Open a folder in the other pane first.");
-        };
-        self.prepare(kind, at, items, to, ask);
-    }
-
-    pub fn prepare(
-        &mut self,
-        kind: JobKind,
-        from: Location,
-        items: Vec<Item>,
-        to: Location,
-        ask: bool,
-    ) {
-        let spec = JobSpec::new(kind, from, items, to);
-        self.check(spec, ask || kind == JobKind::Move, None);
-    }
-
-    /// Looks for files that would be replaced, then asks or starts.
-    /// `old` is the job this one continues.
-    fn check(&mut self, spec: JobSpec, ask: bool, old: Option<JobId>) {
-        if let Err(e) = spec.check() {
-            return self.notify(sentence(&e.to_string()));
-        }
-        let Some((client, daemon)) = self
-            .core()
-            .map(|c| (c.client.clone(), c.daemon_state.clone()))
-        else {
-            return;
-        };
-        let id = self.dialog_id + 1;
-        let task = self.tasks.run({
-            let spec = spec.clone();
-            async move {
-                ready(&daemon).await;
-                let found = preview::existing(&client, &spec).await;
-                let found = found.map(|e| e.conflicts);
-                move |s: &mut Self| {
-                    let Some(Dialog::Transfer {
-                        conflicts,
-                        ask,
-                        spec,
-                        ..
-                    }) = s.dialog_for(id)
-                    else {
-                        return;
-                    };
-                    if !*ask && found.as_ref().is_ok_and(Vec::is_empty) {
-                        let spec = spec.clone();
-                        s.close_dialog();
-                        return s.submit(spec, Consent::NOTHING_REPLACED, old);
-                    }
-                    *ask = true;
-                    *conflicts = Some(found.map_err(|e| e.to_string()));
-                }
-            }
-        });
-        self.show(Dialog::Transfer {
-            spec,
-            old,
-            conflicts: None,
-            ask,
-            opened: Instant::now(),
-            task,
-        });
-    }
-
-    pub fn submit(&mut self, spec: JobSpec, consent: Consent, old: Option<JobId>) {
-        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
-            return;
-        };
-        self.tasks.run(async move {
-            let title = job_title(&spec);
-            let r = match old {
-                Some(old) => jobs.submit_again(old, spec, consent),
-                None => jobs.submit(spec, consent),
-            };
-            move |s: &mut Self| match r {
-                Ok(_) => s.notify(format!("Added to transfers: {title}")),
-                Err(e) => {
-                    s.show(Dialog::message(
-                        "The transfer did not start",
-                        &e.to_string(),
-                    ));
-                }
-            }
-        });
-    }
-
-    /// Continues a job. The destination is checked again, since it may have changed.
-    pub fn retry(&mut self, id: JobId) {
-        let Some(core) = self.core().cloned() else {
-            return;
-        };
-        let Some(job) = core.jobs.job(id) else { return };
-        if job.spec.kind == JobKind::Sync {
-            return self.ask_sync(job.spec);
-        }
-        if self.retrying.replace(id) == Some(id) {
-            return;
-        }
-        self.tasks.run(async move {
-            ready(&core.daemon_state).await;
-            let r = core.jobs.remaining(id).await;
-            move |s: &mut Self| {
-                s.retrying = None;
-                match r {
-                    Ok(spec) => s.check(spec, false, Some(id)),
-                    Err(e) => {
-                        s.show(Dialog::message(
-                            "The transfer did not start",
-                            &e.to_string(),
-                        ));
-                    }
-                }
-            }
-        });
-    }
-
-    /// Shows what making the other pane's folder identical to this one would do.
-    pub fn sync(&mut self, from: Side) {
-        let places = (
-            self.pane(from).tab().at.clone(),
-            self.pane(from.other()).tab().at.clone(),
-        );
-        let (Some(from), Some(to)) = places else {
-            return self.notify("Open a folder in both panes first.");
-        };
-        self.ask_sync(JobSpec::new(JobKind::Sync, from, vec![], to));
-    }
-
-    fn ask_sync(&mut self, spec: JobSpec) {
-        if spec.from.contains(&spec.to) || spec.to.contains(&spec.from) {
-            return self
-                .notify("One of these folders is inside the other, so they can't be synced.");
-        }
-        let Some(core) = self.core().cloned() else {
-            return;
-        };
-        let id = self.dialog_id + 1;
-        let job = spec.clone();
-        let task = self.tasks.run(async move {
-            ready(&core.daemon_state).await;
-            let r = preview::dry_run(&core.rclone, &core.client, &job).await;
-            move |s: &mut Self| {
-                if let Some(Dialog::Sync { preview, .. }) = s.dialog_for(id) {
-                    *preview = Some(r.map_err(|e| e.to_string()));
-                }
-            }
-        });
-        self.show(Dialog::Sync {
-            spec,
-            preview: None,
-            typed: String::new(),
-            task,
-        });
     }
 
     pub fn ask_delete(&mut self, side: Side) {

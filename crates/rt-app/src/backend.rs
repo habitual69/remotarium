@@ -61,6 +61,11 @@ impl Tasks {
         self.ctx.request_repaint();
     }
 
+    pub fn copy_text(&self, text: String) {
+        self.ctx.copy_text(text);
+        self.ctx.request_repaint();
+    }
+
     /// Asks something of the window. Works while it is hidden, too.
     pub fn window(&self, commands: impl IntoIterator<Item = ViewportCommand>) {
         for c in commands {

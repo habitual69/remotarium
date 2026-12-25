@@ -5,7 +5,10 @@ use eframe::egui::{Key, Modifiers, Theme};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     App,
-    dialogs::Dialog,
+    dialogs::{
+        Dialog,
+        transfer::{Edit, Sync},
+    },
     pane::{Listing, Side},
     state::{Phase, Screen, State},
 };
@@ -14,9 +17,11 @@ use rt_core::{
     files::Failure,
     jobs::{Existing, Job, JobKind, JobSpec, JobState},
     location::Location,
+    options::Options,
     preview::{Conflict, Preview},
     rc::types::Stats,
     safety::Item,
+    tasks::{LastRun, Task},
 };
 
 fn job(
@@ -147,8 +152,8 @@ fn sync_dialog(h: &mut Ui) {
     };
     let s = &mut h.state_mut().state;
     let task = s.tasks.run(async { |_: &mut State| {} });
-    s.show(Dialog::Sync {
-        spec: JobSpec::new(
+    let mut d = Sync::new(
+        JobSpec::new(
             JobKind::Sync,
             Location::remote("gdrive").join("Work"),
             vec![],
@@ -157,10 +162,58 @@ fn sync_dialog(h: &mut Ui) {
                 path: "Backup".into(),
             },
         ),
-        preview: Some(Ok(preview)),
-        typed: String::new(),
         task,
-    });
+    );
+    d.preview = Some(Ok(preview));
+    s.show(Dialog::Sync(Box::new(d)));
+}
+
+fn tasks(h: &mut Ui) {
+    let work = Location::remote("gdrive").join("Work");
+    let disk = Location {
+        fs: "D:/".into(),
+        path: "Backup".into(),
+    };
+    let last = |state, error: Option<&str>| {
+        let error = error.map(Into::into);
+        // The same picture in every time zone.
+        let at = jiff::civil::date(2026, 12, 24).at(18, 30, 0, 0);
+        let at = jiff::tz::TimeZone::system().to_timestamp(at).unwrap();
+        Some(LastRun {
+            at: at.as_second() as u64,
+            state,
+            error,
+        })
+    };
+    let options = "--exclude=*.tmp --exclude=Private/** --max-age=30d";
+    let mut photos = JobSpec::new(JobKind::Copy, work.clone(), vec![], disk.clone());
+    photos.whole = true;
+    photos.options = Options::parse(options).unwrap();
+    let s = &mut h.state_mut().state;
+    for (name, spec, last_run) in [
+        (
+            "Work backup",
+            JobSpec::new(JobKind::Sync, work, vec![], disk),
+            last(JobState::Succeeded, None),
+        ),
+        (
+            "Recent photos",
+            photos.clone(),
+            last(JobState::Failed, Some("no space left")),
+        ),
+        ("Music to the phone", photos, None),
+    ] {
+        let name = name.into();
+        let task = Task {
+            id: 0,
+            name,
+            spec,
+            last_run,
+        };
+        s.store.save_task(&task).unwrap();
+    }
+    s.load_tasks();
+    s.screen = Screen::Tasks;
 }
 
 #[test]
@@ -207,6 +260,18 @@ fn screens_match_their_pictures() {
         h.state_mut().state.expanded_job = Some(2);
         h.state_mut().state.notice = None;
         shot(&mut h, "transfers");
+
+        tasks(&mut h);
+        shot(&mut h, "tasks");
+        let task = h.state().state.saved[1].clone();
+        h.state_mut()
+            .state
+            .show(Dialog::Task(Box::new(Edit::new(task))));
+        h.run_steps(3);
+        h.get_by_label("More options (3 set)").click();
+        shot(&mut h, "edit_task");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
 
         h.state_mut().state.screen = Screen::Remotes;
         shot(&mut h, "remotes");

@@ -4,7 +4,7 @@ use crate::{
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
     leaving,
-    screens::{files, remotes, settings, setup, shell, transfers},
+    screens::{files, remotes, settings, setup, shell, tasks, transfers},
     state::{Screen, State},
     theme::{self, Tokens},
 };
@@ -140,6 +140,7 @@ impl eframe::App for App {
                 Screen::Files => files::show(ui, s),
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
+                Screen::Tasks => tasks::show(ui, s),
                 Screen::Settings => settings::show(ui, s),
             });
         });

@@ -9,6 +9,7 @@ pub mod pane;
 pub mod screens;
 pub mod state;
 pub mod theme;
+pub mod transfers;
 pub mod widgets;
 
 pub use app::App;

@@ -73,11 +73,33 @@ impl State {
             MountState::Unmounting { .. } | MountState::Mounting => true,
             _ => false,
         };
-        let mounts = self.core().map(|c| c.mounts.list()).unwrap_or_default();
-        if self.quit_when_done && !self.is_busy() && !mounts.iter().any(|m| waits(&m.state)) {
-            // Looks again, more closely.
-            self.ask_quit();
+        if !self.quit_when_done || self.looking || self.is_busy() {
+            return;
         }
+        let Some(core) = self.core().cloned() else {
+            return self.leave();
+        };
+        if core.mounts.list().iter().any(|m| waits(&m.state)) {
+            return;
+        }
+        // The list may be some seconds behind, so ask rclone itself.
+        self.looking = true;
+        self.tasks.run(async move {
+            let uploads = uploads(&core).await;
+            if uploads.is_some_and(|n| n > 0) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            move |s: &mut Self| {
+                s.looking = false;
+                match uploads {
+                    _ if !s.quit_when_done || s.is_busy() => {}
+                    Some(0) => s.leave(),
+                    Some(_) => {}
+                    // Waiting could take forever, so the person has to decide.
+                    None => s.ask_quit(),
+                }
+            }
+        });
     }
 
     /// Quits. The window goes at once, the rest is tidied up behind it.

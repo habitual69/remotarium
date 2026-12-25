@@ -2,7 +2,7 @@
 use crate::{
     format,
     screens::shell::{danger_button, primary_button},
-    state::{State, advice, job_title, sentence},
+    state::{State, advice, sentence},
     theme::{RADIUS, Tokens, regular, semibold},
     widgets::option_form::error_text,
 };
@@ -11,13 +11,17 @@ use eframe::egui::{
     TextEdit, Ui,
 };
 use rt_core::{
-    jobs::{Consent, Existing, JobId, JobKind, JobSpec},
+    import::Imported,
+    jobs::Consent,
     location::Location,
-    preview::{Conflict, Preview},
     safety::{Action, Item, Risk},
+    tasks::TaskId,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::task::AbortHandle;
+use transfer::{Edit, Sync, Transfer};
+
+pub mod transfer;
 
 /// `None` while counting, `Some(None)` if it could not be counted.
 type Total = Option<Option<(i64, i64)>>;
@@ -37,22 +41,15 @@ pub enum Dialog {
         typed: String,
         task: AbortHandle,
     },
-    Transfer {
-        spec: JobSpec,
-        /// The finished job this one continues.
-        old: Option<JobId>,
-        /// `None` while checking.
-        conflicts: Option<Result<Vec<Conflict>, String>>,
-        ask: bool,
-        opened: Instant,
-        task: AbortHandle,
+    Transfer(Box<Transfer>),
+    Sync(Box<Sync>),
+    /// Creating or changing a saved task.
+    Task(Box<Edit>),
+    RemoveTask {
+        id: TaskId,
+        name: String,
     },
-    Sync {
-        spec: JobSpec,
-        preview: Option<Result<Preview, String>>,
-        typed: String,
-        task: AbortHandle,
-    },
+    Import(Imported),
     Details {
         at: Location,
         time: Option<i64>,
@@ -97,14 +94,15 @@ impl Dialog {
     /// Stops work that only served this dialog.
     pub fn abandon(&self) {
         match self {
-            Self::Delete { task, .. } | Self::Transfer { task, .. } | Self::Sync { task, .. } => {
-                task.abort();
-            }
+            Self::Delete { task, .. } => task.abort(),
+            Self::Transfer(d) => d.task.abort(),
+            Self::Sync(d) => d.task.abort(),
             _ => {}
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Done {
     No,
     Close,
@@ -112,6 +110,14 @@ enum Done {
     Delete,
     Transfer,
     Sync,
+    /// See what would happen, before starting.
+    Preview,
+    SaveAs,
+    Command,
+    SaveTask {
+        run: bool,
+    },
+    Import,
     Remove,
     Stay,
     Quit,
@@ -120,13 +126,12 @@ enum Done {
 
 pub fn show(ctx: &Context, s: &mut State) {
     let Some(dialog) = &mut s.dialog else { return };
-    if let Dialog::Transfer {
-        ask: false, opened, ..
-    } = dialog
+    if let Dialog::Transfer(d) = dialog
+        && !d.ask
     {
         // Most copies start at once. Only explain the wait if there is one.
         let grace = Duration::from_millis(300);
-        if let Some(left) = grace.checked_sub(opened.elapsed()) {
+        if let Some(left) = grace.checked_sub(d.opened.elapsed()) {
             return ctx.request_repaint_after(left);
         }
     }
@@ -148,7 +153,7 @@ pub fn show(ctx: &Context, s: &mut State) {
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(460.0);
-            body(ui, dialog, first)
+            ui.push_id(s.dialog_id, |ui| body(ui, dialog, first)).inner
         });
     let mut done = modal.inner;
     if matches!(done, Done::No) && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -168,7 +173,22 @@ fn apply(s: &mut State, done: Done) {
             s.dialog = None;
             s.quit_when_done = true;
         }
-        Done::Delete | Done::Transfer | Done::Sync | Done::Remove => {
+        Done::Transfer => s.start_transfer(),
+        Done::Preview => s.preview(),
+        Done::SaveTask { run } => s.save_task(run),
+        Done::SaveAs | Done::Command => {
+            let spec = match &s.dialog {
+                Some(Dialog::Transfer(d)) => d.spec.clone(),
+                Some(Dialog::Sync(d)) => d.spec.clone(),
+                _ => return,
+            };
+            if done == Done::Command {
+                s.copy_command(spec);
+            } else {
+                s.save_as_task(spec);
+            }
+        }
+        Done::Delete | Done::Sync | Done::Import | Done::Remove => {
             let Some(dialog) = s.dialog.take() else {
                 return;
             };
@@ -179,28 +199,16 @@ fn apply(s: &mut State, done: Done) {
                         s.delete(approved);
                     }
                 }
-                Dialog::Transfer {
-                    spec,
-                    old,
-                    conflicts,
-                    ..
-                } => {
-                    let consent = match conflicts {
-                        Some(Ok(shown)) => Consent::Replace(shown),
-                        _ => Consent::Unchecked,
-                    };
-                    s.submit(spec, consent, old);
-                }
-                Dialog::Sync {
-                    spec,
-                    preview: Some(Ok(preview)),
-                    typed,
-                    ..
-                } => {
-                    if let Ok(approved) = spec.sync_action(preview).approve(&typed) {
-                        s.submit(spec, Consent::Sync(approved), None);
+                Dialog::Sync(d) => {
+                    let d = *d;
+                    if let Some(Ok(preview)) = d.preview
+                        && let Ok(approved) = d.spec.sync_action(preview).approve(&d.typed)
+                    {
+                        s.submit(d.spec, Consent::Sync(approved), None);
                     }
                 }
+                Dialog::Import(found) => s.save_imported(&found),
+                Dialog::RemoveTask { id, .. } => s.remove_task(id),
                 Dialog::RemoveRemote { name } => s.remove_remote(name),
                 _ => {}
             }
@@ -287,35 +295,15 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             });
             choose(done, Done::Delete)
         }
-        Dialog::Transfer {
-            spec, conflicts, ..
-        } => transfer(ui, spec, conflicts),
-        Dialog::Sync {
-            spec,
-            preview,
-            typed,
-            ..
-        } => {
-            title(ui, &format!("Sync {}?", spec.from.name()));
-            // Without a preview nothing can be approved yet, but the risk is the same.
-            let action = spec.sync_action(Preview::default());
-            let ok = risk(ui, &action, typed, false);
-            let mut ready = false;
-            match preview {
-                None => waiting(ui, "Checking what would change…"),
-                Some(Err(e)) => problem(ui, "This could not be checked, so it can't start.", e),
-                Some(Ok(p)) => {
-                    ready = true;
-                    sync_preview(ui, p);
-                }
-            }
-            let done = buttons(ui, |ui| {
-                let enabled = ok && ready;
-                ui.add_enabled_ui(enabled, |ui| danger_button(ui, "Sync"))
-                    .inner
-                    .clicked()
-            });
-            choose(done, Done::Sync)
+        Dialog::Transfer(d) => transfer::transfer(ui, d),
+        Dialog::Sync(d) => transfer::sync(ui, d),
+        Dialog::Task(d) => transfer::edit(ui, d, first),
+        Dialog::Import(found) => transfer::import(ui, found),
+        Dialog::RemoveTask { name, .. } => {
+            title(ui, &format!("Delete the task {name}?"));
+            ui.label("Only the saved task is deleted. Your files are not touched.");
+            let done = buttons(ui, |ui| danger_button(ui, "Delete").clicked());
+            choose(done, Done::Remove)
         }
         Dialog::Details {
             at,
@@ -425,139 +413,6 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool) -> Done {
             }
             choose(done, Done::Quit)
         }
-    }
-}
-
-fn sync_preview(ui: &mut Ui, p: &Preview) {
-    let t = Tokens::of(ui);
-    let new = p.copies.len().saturating_sub(p.replaces.len());
-    let head = |ui: &mut Ui, text: String, color| {
-        ui.label(RichText::new(text).font(semibold(14.0)).color(color));
-    };
-    ui.label(format!(
-        "Copy {} in all, {}. {} of them new.",
-        format::count(p.copies.len(), "file"),
-        format::size(p.copy_bytes),
-        new
-    ));
-    if !p.replaces.is_empty() {
-        let n = format::count(p.replaces.len(), "file");
-        head(ui, format!("Replace {n}:"), t.warn);
-        // Losing newer work matters most, so it comes first.
-        let (newer, older): (Vec<_>, Vec<_>) = p.replaces.iter().partition(|c| c.loses_newer());
-        if !newer.is_empty() {
-            let n = format::count(newer.len(), "file");
-            ui.label(format!(
-                "{n} at the destination would be replaced by an older one."
-            ));
-        }
-        let all: Vec<_> = newer.into_iter().chain(older).collect();
-        list(ui, "replaces", all.len(), |i| replaced(all[i]));
-    }
-    if p.deletes.is_empty() {
-        ui.label("Nothing will be deleted.");
-    } else {
-        let n = format::count(p.deletes.len(), "item");
-        head(ui, format!("Delete {n}:"), t.danger);
-        list(ui, "deletes", p.deletes.len(), |i| p.deletes[i].clone());
-    }
-}
-
-/// Two lines: the file, and what changes about it.
-fn replaced(c: &Conflict) -> String {
-    let date = |time: &str| format::seconds(time).map_or(String::new(), format::date);
-    let note = if c.loses_newer() { "  (older)" } else { "" };
-    format!(
-        "{}\n{} {}  replaced by  {} {}{note}",
-        c.path,
-        format::size(c.old_size),
-        date(&c.old_time),
-        format::size(c.new_size),
-        date(&c.new_time),
-    )
-}
-
-fn transfer(
-    ui: &mut Ui,
-    spec: &mut JobSpec,
-    conflicts: &mut Option<Result<Vec<Conflict>, String>>,
-) -> Done {
-    let t = Tokens::of(ui);
-    title(ui, &format!("{}?", job_title(spec)));
-    row(ui, "From", &spec.from.display());
-    // The exact final path, so a folder's contents are never a surprise.
-    let to = match &spec.items[..] {
-        [one] => spec.to.join(&one.name),
-        _ => spec.to.clone(),
-    };
-    row(ui, "To", &to.display());
-    ui.add_space(6.0);
-    let mut ready = true;
-    match conflicts {
-        None => {
-            ready = false;
-            waiting(ui, "Checking for files that already exist…");
-        }
-        Some(Err(e)) => {
-            problem(
-                ui,
-                "Existing files could not be checked. Choose what should happen to them.",
-                e,
-            );
-            existing(ui, spec);
-        }
-        Some(Ok(c)) if c.is_empty() => {
-            ui.label(RichText::new("Nothing at the destination will be replaced.").color(t.muted));
-        }
-        Some(Ok(c)) => {
-            let n = format::count(c.len(), "file");
-            let text = format!("{n} already there with different contents:");
-            ui.label(RichText::new(text).font(semibold(14.0)).color(t.warn));
-            list(ui, "conflicts", c.len(), |i| replaced(&c[i]));
-            existing(ui, spec);
-        }
-    }
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let label = ui.label("Speed limit for each file");
-        limit_box(ui, "per_file", spec.per_file_limit.as_deref())
-            .map_or_else(
-                |r| r,
-                |(r, new)| {
-                    spec.per_file_limit = new;
-                    r
-                },
-            )
-            .labelled_by(label.id);
-    });
-    let verb = if spec.kind == JobKind::Move {
-        "Move"
-    } else {
-        "Copy"
-    };
-    let done = buttons(ui, |ui| {
-        ui.add_enabled_ui(ready, |ui| primary_button(ui, verb))
-            .inner
-            .clicked()
-    });
-    choose(done, Done::Transfer)
-}
-
-fn existing(ui: &mut Ui, spec: &mut JobSpec) {
-    ui.add_space(4.0);
-    for (choice, text) in [
-        (Existing::Overwrite, "Replace them"),
-        (Existing::ReplaceOlder, "Replace only older files"),
-        (
-            Existing::Skip,
-            "Keep them and leave these files where they are",
-        ),
-    ] {
-        // rclone would delete the files such a move skips.
-        if choice == Existing::ReplaceOlder && spec.kind == JobKind::Move {
-            continue;
-        }
-        ui.radio_value(&mut spec.existing, choice, text);
     }
 }
 
