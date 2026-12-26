@@ -32,7 +32,6 @@ type Card = fn(&mut Ui, &mut State, Rect, &[Day]);
 const GAP: f32 = 10.0;
 /// Lower than this, the page scrolls.
 const LEAST: f32 = 640.0;
-const CALENDAR: f32 = 248.0;
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     s.look_at_space(false);
@@ -60,7 +59,7 @@ fn parts(ui: &mut Ui, s: &mut State, page: Rect) {
             let mut chart = top;
             if top.width() > 700.0 {
                 let mut calendar = top.shrink(7.0);
-                calendar.min.x = calendar.right() - CALENDAR;
+                calendar.min.x = calendar.right() - (top.width() * 0.2).clamp(248.0, 340.0);
                 chart.max.x = calendar.left();
                 planned(ui, s, calendar, &days);
             }
@@ -563,9 +562,12 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
     };
     let middle = Align2::CENTER_CENTER;
     let p = ui.painter();
-    let up = ring.center() - vec2(0.0, 7.0);
+    let up = ring.center() - vec2(0.0, size * 0.04);
     p.text(up, middle, large, display(size * 0.135), t.text);
-    let down = Rect::from_center_size(ring.center() + vec2(0.0, 12.0), vec2(size * 0.52, 14.0));
+    let down = Rect::from_center_size(
+        ring.center() + vec2(0.0, size * 0.075),
+        vec2(size * 0.52, 14.0),
+    );
     let note = p.layout_no_wrap(note, regular(11.0), t.muted);
     let at = pos2(
         (down.center().x - note.size().x / 2.0).max(down.left()),
