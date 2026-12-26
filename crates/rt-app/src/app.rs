@@ -140,6 +140,9 @@ impl eframe::App for App {
         if main && ui.input_mut(|i| i.consume_key(search, Key::K)) {
             s.toggle_palette();
         }
+        if main && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+            s.widen(!s.wide);
+        }
         if main && s.screen == Screen::Files {
             files::keyboard(ui.ctx(), s);
         }
@@ -150,7 +153,7 @@ impl eframe::App for App {
                 frame::title_bar(ui, behind, frame::name);
                 return setup::show(ui, s);
             }
-            shell::rail(ui, s);
+            shell::sidebar(ui, s);
             frame::title_bar(ui, behind, |ui| header::show(ui, s));
             shell::trouble(ui, s);
             shell::transfer_bar(ui, s);
@@ -200,9 +203,11 @@ fn notice(ctx: &Context, s: &mut State) {
         return;
     };
     ctx.request_repaint_after(left);
+    // In the middle of the screen next to the sidebar.
+    let x = shell::sidebar_width(ctx, s) / 2.0;
     Area::new(Id::unique("notice"))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, [33.0, -132.0])
+        .anchor(Align2::CENTER_BOTTOM, [x, -132.0])
         .interactable(false)
         .show(ctx, |ui| {
             let t = Tokens::of(ui);

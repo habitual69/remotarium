@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui::{
     self, Align2, Button, Color32, Frame, Id, Label, Margin, Panel, ProgressBar, Rect, RichText,
-    Sense, Stroke, Ui, pos2, vec2,
+    Sense, Stroke, Ui, lerp, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::Job};
@@ -25,18 +25,29 @@ const NAV: [(Screen, &str, &str); 9] = [
     (Screen::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
-pub const RAIL: f32 = 66.0;
-/// One entry of the rail.
+const NARROW: f32 = 66.0;
+const WIDE: f32 = 204.0;
+/// One entry of the sidebar.
 const STEP: f32 = 44.0;
 
-/// The rail at the left edge, from the top of the window to its bottom.
-pub fn rail(ui: &mut Ui, s: &mut State) {
+/// From 0 to 1 while the sidebar opens.
+fn opened(ctx: &egui::Context, s: &State) -> f32 {
+    ctx.animate_bool_with_time(Id::unique("sidebar"), s.wide, 0.12)
+}
+
+pub fn sidebar_width(ctx: &egui::Context, s: &State) -> f32 {
+    lerp(NARROW..=WIDE, opened(ctx, s))
+}
+
+/// The sidebar, from the top of the window to its bottom: pictures, and names if it is wide.
+pub fn sidebar(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     let mounts = s.core().map(|c| c.mounts.list()).unwrap_or_default();
     let mounted = mounts.iter().filter(|m| m.state.is_on()).count();
     let news = s.newer_rclone.is_some() || s.newer_app.is_some();
-    Panel::left("rail")
-        .exact_size(RAIL)
+    let open = opened(ui.ctx(), s);
+    Panel::left("sidebar")
+        .exact_size(sidebar_width(ui.ctx(), s))
         .resizable(false)
         .show_separator_line(false)
         .frame(Frame::new())
@@ -44,20 +55,45 @@ pub fn rail(ui: &mut Ui, s: &mut State) {
             let whole = ui.max_rect();
             let mut rect = whole.shrink(10.0);
             rect.max.x = whole.right();
-            glass(ui.painter(), t, rect, rect.width() / 2.0, t.panel);
+            ui.set_clip_rect(ui.clip_rect().intersect(rect));
+            glass(ui.painter(), t, rect, (NARROW - 10.0) / 2.0, t.panel);
             let mut top = whole;
             top.set_height(frame::HEIGHT);
-            frame::grip(ui, top, "rail", s.dialog.is_some());
-            let x = rect.center().x;
-            let at = pos2(x, rect.top() + 28.0);
-            frame::logo(ui, Rect::from_center_size(at, vec2(28.0, 28.0)));
+            frame::grip(ui, top, "sidebar", s.dialog.is_some());
+            // The pictures stay where they are.
+            let x = rect.left() + (NARROW - 10.0) / 2.0;
+            let logo = pos2(x, rect.top() + 28.0);
+            frame::logo(ui, Rect::from_center_size(logo, vec2(28.0, 28.0)));
+            let title = logo + vec2(23.0, 0.0);
+            let left = Align2::LEFT_CENTER;
+            let color = t.text.gamma_multiply(open);
+            ui.painter()
+                .text(title, left, "Remotarium", display(15.5), color);
 
-            let size = vec2(STEP, STEP);
-            let quit = Rect::from_center_size(pos2(x, rect.bottom() - 28.0), size);
-            let room = rect.top() + 54.0..=quit.top();
-            let height = NAV.len() as f32 * STEP;
-            let middle = (room.start() + room.end()) / 2.0;
-            let first = (middle - height / 2.0).max(*room.start());
+            let below = logo + vec2(0.0, 40.0);
+            let beside = pos2(rect.right() - 23.0, logo.y);
+            let at = below + (beside - below) * open;
+            let label = match s.wide {
+                true => "Hide names (Ctrl+B)",
+                false => "Show names (Ctrl+B)",
+            };
+            let square = Rect::from_center_size(at, vec2(34.0, 34.0));
+            let r = ui.interact(square, Id::unique("widen"), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            entry(ui, &r, (icon::SIDEBAR_SIMPLE, ""), false, 0.0);
+            if r.on_hover_text(label).clicked() {
+                s.widen(!s.wide);
+            }
+
+            let row = |y: f32, height: f32| {
+                let across = rect.left() + 6.0..=rect.right() - 6.0;
+                Rect::from_x_y_ranges(across, y..=y + height)
+            };
+            let quit = row(rect.bottom() - 50.0, STEP);
+            let room = rect.top() + 94.0..=quit.top();
+            let count = NAV.len() as f32;
+            let step = ((room.end() - room.start()) / count).min(STEP);
+            let first = (room.start() + room.end() - count * step) / 2.0;
             for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
                 let count = match screen {
                     Screen::Transfers => s.active_jobs(),
@@ -67,32 +103,37 @@ pub fn rail(ui: &mut Ui, s: &mut State) {
                     Screen::Settings => usize::from(news),
                     _ => 0,
                 };
-                let at = pos2(x - STEP / 2.0, first + i as f32 * STEP);
-                let item = Rect::from_min_size(at, size);
+                let item = row(first + i as f32 * step, step);
                 let on = s.screen == screen;
-                let r = ui.interact(item, Id::unique(("rail", label)), Sense::click());
+                let r = ui.interact(item, Id::unique(("sidebar", label)), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
-                entry(ui, &r, glyph, on);
+                entry(ui, &r, (glyph, label), on, open);
                 if count > 0 {
                     let note = (screen != Screen::Settings).then(|| count.to_string());
-                    badge(ui, item, note);
+                    badge(ui, item, note, open);
                 }
                 if r.clicked() {
                     s.screen = screen;
                 }
-                r.on_hover_text(label);
+                if !s.wide {
+                    r.on_hover_text(label);
+                }
             }
             let label = "Quit Remotarium";
             let r = ui.interact(quit, Id::unique(label), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            entry(ui, &r, icon::SIGN_OUT, false);
-            if r.on_hover_text(label).clicked() {
+            entry(ui, &r, (icon::SIGN_OUT, label), false, open);
+            if r.clicked() {
                 s.ask_quit();
+            }
+            if !s.wide {
+                r.on_hover_text(label);
             }
         });
 }
 
-fn entry(ui: &Ui, r: &egui::Response, glyph: &str, on: bool) {
+/// A picture with its name, which is as clear as the sidebar is open.
+fn entry(ui: &Ui, r: &egui::Response, what: (&str, &str), on: bool, open: f32) {
     let t = Tokens::of(ui);
     let over = r.hovered() || r.has_focus();
     let (fill, color) = match (on, over) {
@@ -103,14 +144,24 @@ fn entry(ui: &Ui, r: &egui::Response, glyph: &str, on: bool) {
     let back = r.rect.shrink(3.0);
     ui.painter().rect_filled(back, 12, fill);
     let font = if on { solid(19.0) } else { regular(19.0) };
-    let middle = Align2::CENTER_CENTER;
-    ui.painter().text(back.center(), middle, glyph, font, color);
+    let middle = back.left_center() + vec2(back.width().min(38.0) / 2.0, 0.0);
+    ui.painter()
+        .text(middle, Align2::CENTER_CENTER, what.0, font, color);
+    if open > 0.0 {
+        let font = if on { semibold(13.5) } else { regular(13.5) };
+        let at = middle + vec2(29.0, 0.0);
+        let color = color.gamma_multiply(open);
+        ui.painter()
+            .text(at, Align2::LEFT_CENTER, what.1, font, color);
+    }
 }
 
 /// How many things are on there, or only a dot.
-fn badge(ui: &Ui, item: Rect, text: Option<String>) {
+fn badge(ui: &Ui, item: Rect, text: Option<String>, open: f32) {
     let t = Tokens::of(ui);
-    let at = item.right_top() + vec2(-10.0, 10.0);
+    // At the corner of the picture, or at the end of the row.
+    let corner = item.right_top() + vec2(-10.0, 10.0);
+    let at = corner + (item.right_center() - vec2(18.0, 0.0) - corner) * open;
     let p = ui.painter();
     let Some(text) = text else {
         p.circle(at, 4.5, t.parts[0], (2.0, t.panel));

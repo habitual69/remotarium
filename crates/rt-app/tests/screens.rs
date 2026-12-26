@@ -384,6 +384,16 @@ fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
         h.state().state.dashboard.spaces.len() == 4
     });
     shot(h, "dashboard");
+    h.state_mut().state.widen(true);
+    h.run_steps(20);
+    shot(h, "sidebar");
+    h.state_mut().state.screen = Screen::Files;
+    h.set_size(egui::vec2(900.0, 560.0));
+    shot(h, "sidebar_small");
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.state_mut().state.widen(false);
+    h.state_mut().state.screen = Screen::Dashboard;
+    h.run_steps(20);
     h.get_by_label("Year").click();
     h.get_by_label("Free").click();
     h.get_by_label("22 December").click();
@@ -437,6 +447,34 @@ fn the_dashboard_answers_what_is_asked() {
     h.get_by_label("Open transfers").click();
     h.run_steps(3);
     assert!(h.state().state.screen == Screen::Transfers);
+}
+
+#[test]
+fn the_sidebar_opens_and_is_remembered() {
+    let mut h = app(Theme::Dark);
+    let width = |h: &Ui| h.get_by_label("Mounts").rect().width();
+    let narrow = width(&h);
+    h.get_by_label("Show names (Ctrl+B)").click();
+    h.run_steps(20);
+    assert!(width(&h) > narrow + 100.0, "{}", width(&h));
+    let kept = |h: &Ui| {
+        let s = &h.state().state;
+        State::new(s.tasks.clone(), s.store.clone(), "data".into()).wide
+    };
+    assert!(kept(&h));
+    // It still leads to the screens, along its whole width.
+    let tasks = h.get_by_label("Tasks").rect();
+    let end = tasks.right_center() - egui::vec2(8.0, 0.0);
+    h.drag_at(end);
+    h.step();
+    h.drop_at(end);
+    h.run_steps(3);
+    assert!(h.state().state.screen == Screen::Tasks);
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    h.run_steps(20);
+    assert_eq!(width(&h), narrow);
+    assert!(!kept(&h));
 }
 
 fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {

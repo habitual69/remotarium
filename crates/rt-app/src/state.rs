@@ -81,6 +81,8 @@ pub struct State {
     pub data: PathBuf,
     pub phase: Phase,
     pub screen: Screen,
+    /// The sidebar shows names next to its pictures.
+    pub wide: bool,
     pub panes: [Pane; 2],
     pub active: Side,
     /// The left pane's part of the room for both.
@@ -180,15 +182,18 @@ fn config_secret(config: Option<&Path>) -> String {
     format!("Password of {config}")
 }
 const PROXY_SECRET: &str = "Proxy login";
+const SIDEBAR_KEY: &str = "sidebar";
 
 impl State {
     pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
+        let wide = matches!(store.setting(SIDEBAR_KEY), Ok(Some(_)));
         Self {
             tasks,
             store,
             data,
             phase: Phase::Locating,
             screen: Screen::Files,
+            wide,
             panes: [Pane::new(0), Pane::new(1)],
             active: Side::Left,
             split: 0.5,
@@ -238,6 +243,13 @@ impl State {
             next_tab: 2,
             was_ready: false,
             engine: 0,
+        }
+    }
+
+    pub fn widen(&mut self, wide: bool) {
+        self.wide = wide;
+        if let Err(e) = self.store.set_setting(SIDEBAR_KEY, wide.then_some("wide")) {
+            self.notify(e.to_string());
         }
     }
 

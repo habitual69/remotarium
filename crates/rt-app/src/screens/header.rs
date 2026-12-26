@@ -18,14 +18,14 @@ use rt_core::{daemon::DaemonState, jobs::JobKind};
 const TALL: f32 = 38.0;
 
 pub fn show(ui: &mut Ui, s: &mut State) {
-    let window = ui.ctx().content_rect().width();
+    let width = ui.max_rect().width();
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.add_space(4.0);
         bell(ui, s);
         workspace(ui, s);
         new_menu(ui, s);
-        search(ui, s, window);
+        search(ui, s, width);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(14.0);
             ui.label(RichText::new(title(s.screen)).font(display(24.0)));
@@ -135,12 +135,12 @@ fn new_menu(ui: &mut Ui, s: &mut State) {
 }
 
 /// Looks like a text field, but opens the search over everything.
-fn search(ui: &mut Ui, s: &mut State, window: f32) {
+fn search(ui: &mut Ui, s: &mut State, band: f32) {
     let tip = "Search everything (Ctrl+K)";
-    let r = if window < 1000.0 {
+    let r = if band < 816.0 {
         round_button(ui, icon::MAGNIFYING_GLASS, TALL, tip)
     } else {
-        let width = if window < 1400.0 { 210.0 } else { 260.0 };
+        let width = if band < 1216.0 { 210.0 } else { 260.0 };
         search_box(ui, width, "Search", tip)
     };
     if r.clicked() {

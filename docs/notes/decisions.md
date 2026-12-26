@@ -197,6 +197,7 @@ Postponed:
 
 ## Second redesign, with a dashboard
 
+- the sidebar shows only pictures until it is opened with its button or Ctrl+B, and stays as it was left; it does not close by itself in small windows — cost if wrong: one condition
 - the rail at the left replaces the sidebar, the dock and the status bar; how rclone is shows next to the settings in use — the design has one place for navigation — cost if wrong: a layout change
 - the app starts with the dashboard; the overview column next to the files is gone, because the dashboard says the same — cost if wrong: one line in `App::new`
 - the design's assistant became "Right now", which says what goes on in sentences made from the app's own records, and its person became the rclone config in use — the app has no assistant and no accounts — cost if wrong: an addition
