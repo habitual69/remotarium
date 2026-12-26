@@ -1,6 +1,7 @@
 //! What the app knows, and what each action does to it. No drawing here.
 use crate::{
     backend::{Core, Tasks},
+    dashboard::Dashboard,
     desktop::Desktop,
     dialogs::{Dialog, Handover},
     format,
@@ -42,6 +43,7 @@ use tokio::{sync::watch, task::AbortHandle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
+    Dashboard,
     Files,
     Remotes,
     Transfers,
@@ -107,6 +109,7 @@ pub struct State {
     /// The person is looking at this window.
     pub in_front: bool,
     pub traffic: Traffic,
+    pub dashboard: Dashboard,
     /// Short messages of this session, newest first, and when they came.
     pub recent: VecDeque<(String, i64)>,
     /// Some of them came since the list was last open.
@@ -155,7 +158,7 @@ pub struct State {
     next_tab: u64,
     was_ready: bool,
     /// Goes up whenever rclone is looked for anew, perhaps with other settings.
-    engine: u64,
+    pub(crate) engine: u64,
 }
 
 const RCLONE_KEY: &str = "rclone_path";
@@ -205,6 +208,7 @@ impl State {
             started_hidden: false,
             in_front: true,
             traffic: Traffic::default(),
+            dashboard: Dashboard::default(),
             recent: VecDeque::new(),
             unread: false,
             desktop: Desktop::default(),
@@ -362,6 +366,7 @@ impl State {
         self.save_path(CONFIG_KEY, path.as_deref());
         // Another config has other remotes.
         self.places = Places::default();
+        self.dashboard.spaces.clear();
         self.panes = [Pane::new(self.next_id()), Pane::new(self.next_id())];
         self.locate();
     }
@@ -679,6 +684,7 @@ impl State {
         let missed = missed.filter(|j| j.state != JobState::Cancelled);
         let missed = missed.map(|j| format!("Not finished: {}", job_title(&j.spec)));
         if !refresh.is_empty() {
+            self.dashboard.days = None;
             self.load_tasks();
         }
         // Whoever has the window open sees it there.
@@ -870,7 +876,10 @@ impl State {
                 s.places.local = local;
                 s.places.error = None;
                 match remotes {
-                    Ok(r) => s.places.remotes = r,
+                    Ok(r) => {
+                        s.places.remotes = r;
+                        s.forget_space();
+                    }
                     Err(e) => s.places.error = Some(e.to_string()),
                 }
                 if first {

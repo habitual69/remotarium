@@ -1,5 +1,6 @@
 //! When a task runs by itself.
 use super::{Done, buttons, choose, problem, risk, row, title, transfer, waiting};
+use crate::widgets::glass::check;
 use crate::{
     format,
     screens::shell::primary_button,
@@ -206,7 +207,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) -> Done {
 
 fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
     let t = Tokens::of(ui);
-    ui.checkbox(&mut d.on, "Run this task by itself");
+    check(ui, &mut d.on, "Run this task by itself");
     let text = "It runs while Remotarium is open, also when its window is closed.";
     ui.label(RichText::new(text).color(t.muted));
     ui.add_space(6.0);
@@ -245,7 +246,7 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
         Shape::Weekly => {
             ui.horizontal(|ui| {
                 for i in [1, 2, 3, 4, 5, 6, 0] {
-                    ui.checkbox(&mut d.days[i], WEEKDAYS[i]);
+                    check(ui, &mut d.days[i], WEEKDAYS[i]);
                 }
             });
         }
@@ -295,7 +296,7 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
     }
     ui.add_space(4.0);
     let text = "If it could not run in time, run it as soon as possible";
-    ui.checkbox(&mut d.catch_up, text);
+    check(ui, &mut d.catch_up, text);
     ui.add_space(8.0);
     agreement(ui, d);
 }

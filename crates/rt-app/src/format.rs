@@ -1,5 +1,5 @@
 //! Numbers and dates as people read them.
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 pub fn size(bytes: i64) -> String {
     if bytes < 0 {
@@ -44,6 +44,16 @@ pub fn date(second: i64) -> String {
 }
 pub fn date_time(second: i64) -> String {
     local(second, "%d %b %Y, %H:%M")
+}
+
+/// For narrow lists: the day, and the time on it.
+pub fn day_and_time(second: i64, today: Date) -> (String, String) {
+    let day = local(second, "%Y-%m-%d");
+    let day = match day == today.to_string() {
+        true => "Today".into(),
+        false => local(second, "%-d %b"),
+    };
+    (day, local(second, "%H:%M"))
 }
 
 fn local(second: i64, pattern: &str) -> String {

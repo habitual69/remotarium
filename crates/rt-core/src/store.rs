@@ -3,8 +3,10 @@ use crate::{
     jobs::{Job, JobId},
     mounts::{MountId, MountSpec},
     shares::{ShareId, ShareSpec},
+    tally::Day,
     tasks::{LastRun, Task, TaskId},
 };
+use jiff::{civil::Date, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{path::Path, sync::Mutex};
@@ -25,6 +27,17 @@ pub struct Store(Mutex<Connection>);
 
 fn version(db: &Connection) -> Result<i64, StoreError> {
     Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
+fn add_day(db: &Connection, d: &Day) -> Result<(), StoreError> {
+    let sql = "INSERT INTO days VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+               ON CONFLICT (day) DO UPDATE SET bytes = bytes + ?2, sent = sent + ?3,
+               received = received + ?4, files = files + ?5, done = done + ?6,
+               failed = failed + ?7";
+    let day = d.date.to_string();
+    let values = params![day, d.bytes, d.sent, d.received, d.files, d.done, d.failed];
+    db.execute(sql, values)?;
+    Ok(())
 }
 
 impl Store {
@@ -78,7 +91,62 @@ impl Store {
             )?;
             tx.commit()?;
         }
-        Ok(Self(Mutex::new(db)))
+        let this = Self(Mutex::new(db));
+        this.prepare_days()?;
+        Ok(this)
+    }
+
+    /// Without a new version number, because older versions work well beside this table.
+    fn prepare_days(&self) -> Result<(), StoreError> {
+        let sql = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'days'";
+        if self.db().query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
+            return Ok(());
+        }
+        let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+        let history = self.recent_jobs(u32::MAX)?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE days (day TEXT PRIMARY KEY, bytes INTEGER NOT NULL,
+                sent INTEGER NOT NULL, received INTEGER NOT NULL, files INTEGER NOT NULL,
+                done INTEGER NOT NULL, failed INTEGER NOT NULL);",
+        )?;
+        for day in history.iter().filter_map(|j| Day::of(j, &zone)) {
+            add_day(&tx, &day)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_day(&self, day: &Day) -> Result<(), StoreError> {
+        add_day(&self.db(), day)
+    }
+    /// From this day on, oldest first. Days without transfers are left out.
+    pub fn days(&self, from: Date) -> Result<Vec<Day>, StoreError> {
+        let db = self.db();
+        let mut q = db.prepare(
+            "SELECT day, bytes, sent, received, files, done, failed FROM days
+             WHERE day >= ?1 ORDER BY day",
+        )?;
+        let rows = q.query_map([from.to_string()], |r| {
+            let date = r.get::<_, String>(0)?;
+            Ok(date.parse().ok().map(|date| {
+                Ok::<_, rusqlite::Error>(Day {
+                    date,
+                    bytes: r.get(1)?,
+                    sent: r.get(2)?,
+                    received: r.get(3)?,
+                    files: r.get(4)?,
+                    done: r.get(5)?,
+                    failed: r.get(6)?,
+                })
+            }))
+        })?;
+        let mut days = vec![];
+        for day in rows {
+            days.extend(day?.transpose()?);
+        }
+        Ok(days)
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {

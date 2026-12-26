@@ -1,5 +1,6 @@
 //! The form for a drive.
 use super::{Done, buttons, choose, title};
+use crate::widgets::glass::{check, radio};
 use crate::{
     screens::shell::primary_button,
     theme::{Tokens, semibold},
@@ -83,11 +84,11 @@ pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
         (Preset::Stream, "Play videos and music"),
         (Preset::Edit, "Work on files in other programs"),
     ] {
-        ui.radio_value(&mut d.spec.preset, preset, text);
+        radio(ui, &mut d.spec.preset, preset, text);
     }
     ui.add_space(4.0);
-    ui.checkbox(&mut d.spec.read_only, "Read only");
-    ui.checkbox(&mut d.spec.at_start, "Mount when Remotarium starts");
+    check(ui, &mut d.spec.read_only, "Read only");
+    check(ui, &mut d.spec.at_start, "Mount when Remotarium starts");
     if d.on {
         let text = "It is mounted now. Changes apply the next time you mount it.";
         ui.label(RichText::new(text).color(t.muted));

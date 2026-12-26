@@ -736,3 +736,29 @@ async fn a_sync_that_keeps_backups_shows_what_goes() {
         assert!(!env.exists("dst/gone.txt") && env.exists("dst/after.txt"));
     }
 }
+
+#[tokio::test]
+async fn what_was_transferred_stays_counted_when_the_history_is_cleared() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let store = Arc::new(Store::in_memory().unwrap());
+    let m = JobManager::new(d.client(), env.rclone.clone(), d.state(), store.clone()).unwrap();
+    env.file("src/a.txt", b"hello");
+    let mut copy = spec(&env, JobKind::Copy, vec![item("a.txt", false)]);
+    copy.dry_run = true;
+    let id = m.submit(copy.clone(), Consent::NOTHING_REPLACED).unwrap();
+    finished(&m, id).await;
+    copy.dry_run = false;
+    let id = m.submit(copy, Consent::NOTHING_REPLACED).unwrap();
+    finished(&m, id).await;
+    let lost = spec(&env, JobKind::Copy, vec![item("missing.txt", false)]);
+    let id = m.submit(lost, Consent::NOTHING_REPLACED).unwrap();
+    finished(&m, id).await;
+    m.clear_finished().unwrap();
+    let days = store.days(jiff::civil::date(2020, 1, 1)).unwrap();
+    let sum = |f: fn(&rt_core::tally::Day) -> i64| days.iter().map(f).sum::<i64>();
+    assert_eq!(sum(|d| d.bytes), 5);
+    assert_eq!((sum(|d| d.done), sum(|d| d.failed)), (1, 1));
+    // Both places are on this computer.
+    assert_eq!(sum(|d| d.sent + d.received), 0);
+}

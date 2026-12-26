@@ -330,6 +330,7 @@ impl JobManager {
             job.again = is_worth_another_try(&store, job);
             store.save_job(job)?;
             note_run(&store, job);
+            store.count(job)?;
             if job.spec.scheduled {
                 cut_off.push(job.id);
             }
@@ -542,6 +543,8 @@ impl JobManager {
         // The job itself is unaffected if history cannot be written.
         let _ = self.0.store.save_job(job);
         note_run(&self.0.store, job);
+        // Every job gets here once after it ended.
+        let _ = self.0.store.count(job);
         self.touch();
     }
 

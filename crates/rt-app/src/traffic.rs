@@ -1,9 +1,6 @@
-//! How fast transfers went during the last minute, for the picture in the overview.
+//! How fast transfers went during the last minute, for the chart above the transfers.
 use crate::state::State;
-use rt_core::{
-    jobs::{JobSpec, JobState},
-    location::Location,
-};
+use rt_core::jobs::{JobSpec, JobState};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -49,22 +46,11 @@ impl Traffic {
     }
 }
 
-/// What a job of this speed sends and receives.
-fn split(from: &Location, to: &Location, speed: f64) -> Speeds {
-    match (from.is_local(), to.is_local()) {
-        (true, false) => [speed, 0.0],
-        (false, true) => [0.0, speed],
-        // From one service to another everything passes through this computer. Within one,
-        // the service does it.
-        (false, false) if !from.same_drive(to) => [speed, speed],
-        _ => [0.0, 0.0],
-    }
-}
-
 fn speeds<'a>(jobs: impl Iterator<Item = (&'a JobSpec, f64)>) -> Speeds {
     jobs.fold([0.0; 2], |sum, (spec, speed)| {
-        let [up, down] = split(&spec.from, &spec.to, speed);
-        [sum[0] + up, sum[1] + down]
+        let part = |goes| if goes { speed } else { 0.0 };
+        let [up, down] = spec.directions();
+        [sum[0] + part(up), sum[1] + part(down)]
     })
 }
 
@@ -80,20 +66,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn directions_follow_the_places() {
-        let disk = Location {
-            fs: "D:/".into(),
-            path: "Backup".into(),
-        };
-        let (one, two) = (Location::remote("a"), Location::remote("b"));
-        assert_eq!(split(&disk, &one, 5.0), [5.0, 0.0]);
-        assert_eq!(split(&one, &disk, 5.0), [0.0, 5.0]);
-        assert_eq!(split(&one, &two, 5.0), [5.0, 5.0]);
-        assert_eq!(split(&one, &one.join("x"), 5.0), [0.0, 0.0]);
-        assert_eq!(split(&disk, &disk, 5.0), [0.0, 0.0]);
-    }
 
     #[test]
     fn keeps_a_minute_and_forgets_after_a_gap() {

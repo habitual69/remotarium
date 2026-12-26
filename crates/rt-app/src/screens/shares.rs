@@ -1,5 +1,6 @@
 //! Folders that other devices can reach.
-use super::shell::{icon_button, primary_button};
+use super::shell::{icon_button, primary_button, top};
+use crate::widgets::glass::tile;
 use crate::{
     dialogs::{Dialog, shares::Form},
     state::{Screen, State, sentence},
@@ -142,20 +143,16 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let all = s.core().map(|c| c.shares.list()).unwrap_or_default();
     let mut todo = None;
     Frame::new()
-        .inner_margin(Margin::symmetric(24, 18))
+        .inner_margin(Margin::symmetric(22, 18))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Shares");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            top(ui, "Folders that other devices can open", |ui| {
                     if primary_button(ui, "Share a folder").clicked() {
                         s.ask_share(Location {
                             fs: String::new(),
                             path: String::new(),
                         });
                     }
-                });
             });
-            ui.add_space(8.0);
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -202,57 +199,55 @@ fn row(ui: &mut Ui, m: &Share) -> Option<Act> {
     let mut todo = None;
     let mut set = |act| todo = Some(act);
     let (text, color) = status(m, t);
-    Frame::new()
-        .inner_margin(Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let size = vec2(ui.available_width(), 30.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let off = matches!(m.state, ShareState::Off | ShareState::Failed(_));
-                if off && icon_button(ui, icon::TRASH, "Remove").clicked() {
-                    set(Act::Remove);
-                }
-                if icon_button(ui, icon::PENCIL_SIMPLE, "Edit").clicked() {
-                    set(Act::Edit);
-                }
-                match &m.state {
-                    ShareState::Off | ShareState::Failed(_) => {
-                        if ui.button("Start").clicked() {
-                            set(Act::Start);
-                        }
+    tile(t).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let size = vec2(ui.available_width(), 30.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            let off = matches!(m.state, ShareState::Off | ShareState::Failed(_));
+            if off && icon_button(ui, icon::TRASH, "Remove").clicked() {
+                set(Act::Remove);
+            }
+            if icon_button(ui, icon::PENCIL_SIMPLE, "Edit").clicked() {
+                set(Act::Edit);
+            }
+            match &m.state {
+                ShareState::Off | ShareState::Failed(_) => {
+                    if ui.button("Start").clicked() {
+                        set(Act::Start);
                     }
-                    ShareState::Starting => {
-                        ui.spinner();
+                }
+                ShareState::Starting => {
+                    ui.spinner();
+                }
+                ShareState::On { url, .. } => {
+                    if ui.button("Stop").clicked() {
+                        set(Act::Stop);
                     }
-                    ShareState::On { url, .. } => {
-                        if ui.button("Stop").clicked() {
-                            set(Act::Stop);
+                    if let Some(url) = url {
+                        if ui.button("Copy address").clicked() {
+                            set(Act::Copy(url.clone()));
                         }
-                        if let Some(url) = url {
-                            if ui.button("Copy address").clicked() {
-                                set(Act::Copy(url.clone()));
-                            }
-                            if m.spec.kind == Kind::Web && ui.button("Open").clicked() {
-                                set(Act::Open(url.clone()));
-                            }
+                        if m.spec.kind == Kind::Web && ui.button("Open").clicked() {
+                            set(Act::Open(url.clone()));
                         }
                     }
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let tint = if m.state.is_on() { t.accent } else { t.muted };
-                    ui.label(RichText::new(icon::SHARE_NETWORK).size(18.0).color(tint));
-                    let from = RichText::new(m.spec.from.display()).font(semibold(14.0));
-                    ui.add(Label::new(from).truncate());
-                    ui.label(RichText::new(kind_name(m.spec.kind)).color(t.muted));
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 18.0;
-                ui.add_space(27.0);
-                let text = RichText::new(text).font(regular(13.0)).color(color);
-                ui.add(Label::new(text).wrap());
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let tint = if m.state.is_on() { t.accent } else { t.muted };
+                ui.label(RichText::new(icon::SHARE_NETWORK).size(18.0).color(tint));
+                let from = RichText::new(m.spec.from.display()).font(semibold(14.0));
+                ui.add(Label::new(from).truncate());
+                ui.label(RichText::new(kind_name(m.spec.kind)).color(t.muted));
             });
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.add_space(27.0);
+            let text = RichText::new(text).font(regular(13.0)).color(color);
+            ui.add(Label::new(text).wrap());
+        });
+    });
     todo
 }
 

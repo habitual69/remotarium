@@ -40,7 +40,8 @@ pub fn fits(text: &str, words: &str) -> bool {
     words.split_whitespace().all(|w| text.contains(w))
 }
 
-const SCREENS: [(Screen, &str); 8] = [
+const SCREENS: [(Screen, &str); 9] = [
+    (Screen::Dashboard, "Dashboard"),
     (Screen::Files, "Files"),
     (Screen::Remotes, "Remotes"),
     (Screen::Transfers, "Transfers"),
@@ -149,7 +150,7 @@ pub fn show(ctx: &Context, s: &mut State) {
             Frame::new()
                 .fill(t.panel)
                 .stroke((1.0, t.line))
-                .corner_radius(RADIUS + 4)
+                .corner_radius(RADIUS + 10)
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(520.0);

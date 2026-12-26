@@ -1,5 +1,6 @@
 //! Dialogs about transfers: starting one, syncing, and saving one as a task.
 use super::{Done, buttons, choose, limit_box, list, problem, risk, row, title, waiting};
+use crate::widgets::glass::radio;
 use crate::{
     format,
     screens::shell::{danger_button, primary_button},
@@ -390,7 +391,7 @@ fn prefer(ui: &mut Ui, spec: &mut JobSpec, first: bool) {
         (Prefer::From, format!("The one in {}", spec.from.display())),
         (Prefer::To, format!("The one in {}", spec.to.display())),
     ] {
-        ui.radio_value(&mut spec.prefer, choice, text);
+        radio(ui, &mut spec.prefer, choice, text);
     }
     let t = Tokens::of(ui);
     let text = if first {
@@ -535,7 +536,7 @@ fn existing(ui: &mut Ui, spec: &mut JobSpec) -> bool {
         if choice == Existing::ReplaceOlder && spec.kind == JobKind::Move {
             continue;
         }
-        ui.radio_value(&mut spec.existing, choice, text);
+        radio(ui, &mut spec.existing, choice, text);
     }
     spec.existing != before
 }
@@ -592,7 +593,7 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
         ] {
             // A sync always covers a whole folder.
             if !kind.is_sync() || spec.items.is_empty() {
-                ui.radio_value(&mut spec.kind, kind, text);
+                radio(ui, &mut spec.kind, kind, text);
             }
         }
     });

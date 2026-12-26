@@ -128,6 +128,11 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
             "../../../rt-forms/tests/fixtures/providers.json"
         ))
         .unwrap(),
+        // Most kinds of storage know what is used, and some know nothing.
+        "operations/about" if fs == "backup:" => json!({ "used": 4_810_363_371_i64 }),
+        "operations/about" if fs.starts_with("C:") => {
+            json!({ "free": 1_288_490_188_i64, "total": 12_884_901_888_i64 })
+        }
         "operations/about" => json!({ "free": 10_522_669_875_i64, "total": 16_106_127_360_i64 }),
         "operations/fsinfo" => json!({ "Features": { "PublicLink": true } }),
         "operations/size" => json!({ "count": 92, "bytes": 5_046_586_573_i64 }),

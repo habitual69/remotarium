@@ -1,5 +1,6 @@
 //! What people see before rclone is ready.
 use super::shell::primary_button;
+use crate::widgets::glass::check;
 use crate::{
     dialogs::fold,
     format,
@@ -10,8 +11,21 @@ use crate::{
 use eframe::egui::{Align, Key, Layout, ProgressBar, RichText, Ui, vec2};
 use rt_core::daemon::DaemonState;
 
-/// Draws the current setup step. Returns false once the main screens can be shown.
-pub fn show(ui: &mut Ui, s: &mut State) -> bool {
+/// Whether there is a step to show instead of the main screens.
+pub fn is_needed(s: &State) -> bool {
+    match (&s.phase, s.daemon_state()) {
+        (Phase::Running(_), Some(state)) => match state {
+            DaemonState::Starting | DaemonState::NeedsConfigPassword { .. } => true,
+            // Before the first folder appears there is nothing to show behind a warning.
+            DaemonState::Failed(_) => !s.places.loaded,
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
+/// Draws the current setup step.
+pub fn show(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     match &s.phase {
         Phase::Locating => page(ui, |ui| busy(ui, "Looking for rclone…")),
@@ -64,8 +78,7 @@ pub fn show(ui: &mut Ui, s: &mut State) -> bool {
             match state {
                 DaemonState::Starting => page(ui, |ui| busy(ui, "Starting rclone…")),
                 DaemonState::NeedsConfigPassword { wrong } => page(ui, |ui| unlock(ui, s, wrong)),
-                // Before the first folder appears there is nothing to show behind a warning.
-                DaemonState::Failed(e) if !s.places.loaded => page(ui, |ui| {
+                DaemonState::Failed(e) => page(ui, |ui| {
                     ui.heading("rclone could not start");
                     ui.label("Check that it is up to date, or choose another copy.");
                     fold(ui, &e);
@@ -82,11 +95,10 @@ pub fn show(ui: &mut Ui, s: &mut State) -> bool {
                         }
                     });
                 }),
-                _ => return false,
+                _ => {}
             }
         }
     }
-    true
 }
 
 fn unlock(ui: &mut Ui, s: &mut State, wrong: bool) {
@@ -109,7 +121,7 @@ fn unlock(ui: &mut Ui, s: &mut State, wrong: bool) {
     // Portable use leaves nothing on the computer.
     if !s.portable {
         ui.add_space(6.0);
-        ui.checkbox(&mut s.remember_password, "Remember it on this computer");
+        check(ui, &mut s.remember_password, "Remember it on this computer");
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {

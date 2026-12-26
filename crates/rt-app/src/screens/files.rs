@@ -1,25 +1,24 @@
 //! Two-pane file browser.
-use super::{
-    overview,
-    shell::{card, icon_button, primary_button},
-};
+use super::shell::{icon_button, primary_button};
+use crate::widgets::glass::check;
 use crate::{
     dialogs::Dialog,
     format,
     pane::{Column, Listing, Side},
     state::{HIDDEN_KEY, Screen, State, advice, sentence},
-    theme::{RADIUS, ROW, Tokens, regular, semibold},
+    theme::{RADIUS, ROW, Tokens, display, regular, semibold},
     transfers::Start,
     widgets::{
         charts,
         file_table::{self, Dragged, Under, drop_target, under_id},
+        glass::{card, glass},
         option_form::input,
     },
 };
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CursorIcon, DragAndDrop, FocusDirection, Frame, Id, Key,
-    Label, Layout, Margin, Modifiers, Panel, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, containers::menu::MenuButton, pos2, vec2,
+    Label, Layout, Margin, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, containers::menu::MenuButton, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{export::Format, jobs::JobKind, location::Location, streams};
@@ -54,27 +53,12 @@ enum Act {
     Export,
 }
 
-/// From this width of the window on, there is room for the overview beside the panes.
-const WIDE: f32 = 1180.0;
-const GAP: f32 = 12.0;
+const GAP: f32 = 10.0;
 
 pub fn show(ui: &mut Ui, s: &mut State) {
-    if ui.ctx().content_rect().width() >= WIDE {
-        let around = Margin {
-            left: 0,
-            right: GAP as i8,
-            top: GAP as i8,
-            bottom: GAP as i8,
-        };
-        Panel::right("overview")
-            .exact_size(220.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().inner_margin(around))
-            .show(ui, |ui| overview::show(ui, s));
-    }
     // The panes keep their proportion when the window changes.
-    let rect = ui.available_rect_before_wrap().shrink(GAP);
+    let mut rect = ui.available_rect_before_wrap().shrink(GAP);
+    rect.min.y -= GAP;
     let room = rect.width() - GAP;
     let least = 280.0_f32.min(room / 2.0);
     let width = (room * s.split).clamp(least, room - least);
@@ -138,9 +122,9 @@ pub fn kind_name(s: &State, at: &Location) -> String {
 
 fn title(s: &State, at: Option<&Location>) -> String {
     match at {
-        None => "PLACES".into(),
-        Some(l) if l.is_local() => format!("LOCAL DRIVE ({})", l.root_name()),
-        Some(l) => kind_name(s, l).to_uppercase(),
+        None => "Places".into(),
+        Some(l) if l.is_local() => format!("Local drive ({})", l.root_name()),
+        Some(l) => kind_name(s, l),
     }
 }
 
@@ -270,7 +254,6 @@ pub fn keyboard(ctx: &egui::Context, s: &mut State) {
 }
 
 fn pane(ui: &mut Ui, s: &mut State, side: Side) {
-    let t = Tokens::of(ui);
     let mut todo = None;
     let whole = ui.available_rect_before_wrap();
     if ui.input(|i| {
@@ -280,17 +263,12 @@ fn pane(ui: &mut Ui, s: &mut State, side: Side) {
     {
         s.active = side;
     }
-    let border = if s.active == side {
-        t.accent.gamma_multiply(0.75)
-    } else {
-        t.line
-    };
     ui.push_id(side as usize, |ui| {
-        card(ui, border, |ui| {
+        card(ui, s.active == side, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let inside = Frame::new().inner_margin(Margin::symmetric(12, 0));
+            let inside = Frame::new().inner_margin(Margin::symmetric(16, 0));
             inside.show(ui, |ui| {
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 heading(ui, s, side, &mut todo);
                 ui.add_space(6.0);
                 tabs(ui, s, side, &mut todo);
@@ -336,7 +314,7 @@ impl Tool {
             .painter()
             .layout_no_wrap(text.to_owned(), regular(12.0), Color32::WHITE);
         let gap = if text.size().x > 0.0 { 5.0 } else { 0.0 };
-        text.size().x + gap + 14.0 + 12.0
+        text.size().x + gap + 14.0 + 18.0
     }
 
     /// Which size lets all of these fit into `room`. 2 is icons only.
@@ -353,18 +331,17 @@ impl Tool {
         } else {
             Sense::hover()
         };
-        let (rect, r) = ui.allocate_exact_size(vec2(self.width(ui, size), 26.0), sense);
+        let (rect, r) = ui.allocate_exact_size(vec2(self.width(ui, size), 28.0), sense);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.on, &self.tip));
         let over = self.on && (r.hovered() || r.has_focus());
-        let line = if over { t.muted } else { t.line };
         let p = ui.painter();
-        p.rect(rect, RADIUS, t.raised, (1.0, line), StrokeKind::Inside);
+        glass(p, t, rect, 14.0, if over { t.raised } else { t.panel });
         let color = if self.on {
             t.text
         } else {
             t.muted.gamma_multiply(0.6)
         };
-        let (left, y) = (rect.left() + 6.0, rect.center().y);
+        let (left, y) = (rect.left() + 9.0, rect.center().y);
         let align = Align2::LEFT_CENTER;
         p.text(pos2(left, y), align, self.glyph, regular(14.0), color);
         if let Some(text) = self.texts.get(size) {
@@ -410,7 +387,7 @@ fn heading(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 tools[1].texts[1] = "Sync".into();
                 let name =
                     ui.painter()
-                        .layout_no_wrap(title.clone(), semibold(13.0), Color32::WHITE);
+                        .layout_no_wrap(title.clone(), display(16.0), Color32::WHITE);
                 let size = Tool::size(ui, &tools, ui.available_width() - name.size().x - 4.0);
                 let acts = [
                     Act::Compare,
@@ -430,7 +407,7 @@ fn heading(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let title = RichText::new(title).font(semibold(13.0));
+                let title = RichText::new(title).font(display(16.0));
                 ui.add(Label::new(title).truncate());
             });
         });
@@ -459,14 +436,14 @@ fn more(ui: &mut Ui, s: &State, side: Side, todo: &mut Option<Act>) {
             *todo = Some(Act::NewTab);
         }
         let mut on = s.pane(side).tab().show_hidden;
-        if ui.checkbox(&mut on, "Show hidden files").changed() {
+        if check(ui, &mut on, "Show hidden files").changed() {
             *todo = Some(Act::Hidden(on));
             ui.close();
         }
         let Some(at) = &at else { return };
         if s.is_drive(at) {
             let mut on = at.is_shared_with_me();
-            if ui.checkbox(&mut on, "Shared with me").changed() {
+            if check(ui, &mut on, "Shared with me").changed() {
                 *todo = Some(Act::Open(Some(at.shared_with_me(on))));
                 ui.close();
             }
@@ -505,7 +482,7 @@ fn path_box(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     let (at, back) = (tab.at.clone(), tab.can_go_back());
     let space = tab.about.and_then(|a| a.free.zip(a.total));
     ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
+        ui.set_min_height(34.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if let Some((free, total)) = space {
@@ -516,21 +493,21 @@ fn path_box(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                     format::size(free),
                     format::size(total)
                 );
-                let r = charts::ring(ui, 32.0, 3.0, &[(part, t.up)], &tip);
+                let r = charts::ring(ui, 34.0, 3.0, &[(part, t.parts[0])], &tip);
                 let middle = Align2::CENTER_CENTER;
                 ui.painter()
                     .text(r.rect.center(), middle, text, regular(9.5), t.text);
             }
-            let size = vec2(ui.available_width(), 32.0);
+            let size = vec2(ui.available_width(), 34.0);
             let left = Layout::left_to_right(Align::Center);
             ui.allocate_ui_with_layout(size, left, |ui| {
                 let rect = ui.max_rect();
                 let p = ui.painter();
-                p.rect(rect, RADIUS, t.bg, (1.0, t.line), StrokeKind::Inside);
+                p.rect(rect, 17, t.bg, (1.0, t.line), StrokeKind::Inside);
                 ui.set_clip_rect(ui.clip_rect().intersect(rect));
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.spacing_mut().button_padding = vec2(6.0, 3.0);
-                ui.add_space(2.0);
+                ui.add_space(6.0);
                 if back && icon_button(ui, icon::ARROW_LEFT, "Back (Alt+Left)").clicked() {
                     *todo = Some(Act::Back);
                 }
@@ -953,7 +930,7 @@ fn pill(ui: &Ui, s: &State, side: Side, pane: Rect, todo: &mut Option<Act>) {
             Frame::new()
                 .fill(t.raised)
                 .stroke((1.0, t.line))
-                .corner_radius(17)
+                .corner_radius(18)
                 .inner_margin(Margin::symmetric(14, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {

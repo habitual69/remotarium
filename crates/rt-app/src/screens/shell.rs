@@ -1,104 +1,131 @@
-//! What is around every screen: navigation, status and the running transfer.
+//! What is around every screen: navigation, and the running transfer.
+use super::frame;
 use crate::{
     dialogs::fold,
-    format,
     state::{Screen, State, job_title},
-    theme::{RADIUS, ROUND, Tokens, regular, semibold},
-    widgets::{
-        charts::{self, part, percent},
-        job_row,
-    },
+    theme::{Tokens, display, regular, semibold, solid},
+    widgets::{glass::glass, job_row},
 };
 use eframe::egui::{
-    self, Align2, Button, Color32, CornerRadius, Frame, Id, Label, Margin, Panel, ProgressBar,
-    Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+    self, Align2, Button, Color32, Frame, Id, Label, Margin, Panel, ProgressBar, Rect, RichText,
+    Sense, Stroke, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::Job};
 
-type Nav = (Screen, &'static str, &'static str);
-const NAV: [(&str, &[Nav]); 2] = [
-    (
-        "EXPLORER",
-        &[
-            (Screen::Files, icon::FOLDER, "Files"),
-            (Screen::Remotes, icon::CLOUD, "Remotes"),
-            (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
-            (Screen::Mounts, icon::HARD_DRIVE, "Mounts"),
-        ],
-    ),
-    (
-        "SHARING & TOOLS",
-        &[
-            (Screen::Shares, icon::SHARE_NETWORK, "Shares"),
-            (Screen::Tasks, icon::LIST_CHECKS, "Tasks"),
-            (Screen::Tools, icon::TOOLBOX, "Tools"),
-            (Screen::Settings, icon::GEAR, "Settings"),
-        ],
-    ),
+const NAV: [(Screen, &str, &str); 9] = [
+    (Screen::Dashboard, icon::HOUSE, "Dashboard"),
+    (Screen::Files, icon::FOLDER, "Files"),
+    (Screen::Remotes, icon::CLOUD, "Remotes"),
+    (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
+    (Screen::Mounts, icon::HARD_DRIVE, "Mounts"),
+    (Screen::Shares, icon::SHARE_NETWORK, "Shares"),
+    (Screen::Tasks, icon::CALENDAR_CHECK, "Tasks"),
+    (Screen::Tools, icon::TOOLBOX, "Tools"),
+    (Screen::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
-/// How much room the picture of the storage needs below the list of screens.
-const STORAGE: f32 = 196.0;
+pub const RAIL: f32 = 66.0;
+/// One entry of the rail.
+const STEP: f32 = 44.0;
 
-pub fn sidebar(ui: &mut Ui, s: &mut State) {
+/// The rail at the left edge, from the top of the window to its bottom.
+pub fn rail(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
-    let active = s.active_jobs();
     let mounts = s.core().map(|c| c.mounts.list()).unwrap_or_default();
     let mounted = mounts.iter().filter(|m| m.state.is_on()).count();
-    let shared = s.shared();
     let news = s.newer_rclone.is_some() || s.newer_app.is_some();
-    Panel::left("sidebar")
-        .exact_size(188.0)
+    Panel::left("rail")
+        .exact_size(RAIL)
         .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(t.panel)
-                .inner_margin(Margin::symmetric(12, 10)),
-        )
+        .show_separator_line(false)
+        .frame(Frame::new())
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (section, screens) in NAV {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = 20.0;
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(section).font(semibold(11.5)).color(t.muted));
-                });
-                for (screen, glyph, label) in screens {
-                    let count = match screen {
-                        Screen::Remotes => s.places.remotes.len(),
-                        Screen::Transfers => active,
-                        Screen::Mounts => mounted,
-                        Screen::Shares => shared,
-                        Screen::Tools => s.commands(),
-                        _ => 0,
-                    };
-                    let count = match count {
-                        0 if *screen == Screen::Settings && news => "new".into(),
-                        0 => String::new(),
-                        n => n.to_string(),
-                    };
-                    nav_item(ui, &mut s.screen, *screen, glyph, label, &count);
+            let whole = ui.max_rect();
+            let mut rect = whole.shrink(10.0);
+            rect.max.x = whole.right();
+            glass(ui.painter(), t, rect, rect.width() / 2.0, t.panel);
+            let mut top = whole;
+            top.set_height(frame::HEIGHT);
+            frame::grip(ui, top, "rail", s.dialog.is_some());
+            let x = rect.center().x;
+            let at = pos2(x, rect.top() + 28.0);
+            frame::logo(ui, Rect::from_center_size(at, vec2(28.0, 28.0)));
+
+            let size = vec2(STEP, STEP);
+            let quit = Rect::from_center_size(pos2(x, rect.bottom() - 28.0), size);
+            let room = rect.top() + 54.0..=quit.top();
+            let height = NAV.len() as f32 * STEP;
+            let middle = (room.start() + room.end()) / 2.0;
+            let first = (middle - height / 2.0).max(*room.start());
+            for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
+                let count = match screen {
+                    Screen::Transfers => s.active_jobs(),
+                    Screen::Mounts => mounted,
+                    Screen::Shares => s.shared(),
+                    Screen::Tools => s.commands(),
+                    Screen::Settings => usize::from(news),
+                    _ => 0,
+                };
+                let at = pos2(x - STEP / 2.0, first + i as f32 * STEP);
+                let item = Rect::from_min_size(at, size);
+                let on = s.screen == screen;
+                let r = ui.interact(item, Id::unique(("rail", label)), Sense::click());
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+                entry(ui, &r, glyph, on);
+                if count > 0 {
+                    let note = (screen != Screen::Settings).then(|| count.to_string());
+                    badge(ui, item, note);
                 }
-                ui.add_space(8.0);
+                if r.clicked() {
+                    s.screen = screen;
+                }
+                r.on_hover_text(label);
             }
-            let room = ui.available_height();
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                if room >= STORAGE && storage(ui, s) {
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    let text = RichText::new(engine(s)).font(regular(12.0));
-                    ui.label(text.color(t.muted));
-                });
-            });
+            let label = "Quit Remotarium";
+            let r = ui.interact(quit, Id::unique(label), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            entry(ui, &r, icon::SIGN_OUT, false);
+            if r.on_hover_text(label).clicked() {
+                s.ask_quit();
+            }
         });
 }
 
+fn entry(ui: &Ui, r: &egui::Response, glyph: &str, on: bool) {
+    let t = Tokens::of(ui);
+    let over = r.hovered() || r.has_focus();
+    let (fill, color) = match (on, over) {
+        (true, _) => (t.fill, t.on_accent),
+        (_, true) => (t.raised, t.text),
+        _ => (Color32::TRANSPARENT, t.muted),
+    };
+    let back = r.rect.shrink(3.0);
+    ui.painter().rect_filled(back, 12, fill);
+    let font = if on { solid(19.0) } else { regular(19.0) };
+    let middle = Align2::CENTER_CENTER;
+    ui.painter().text(back.center(), middle, glyph, font, color);
+}
+
+/// How many things are on there, or only a dot.
+fn badge(ui: &Ui, item: Rect, text: Option<String>) {
+    let t = Tokens::of(ui);
+    let at = item.right_top() + vec2(-10.0, 10.0);
+    let p = ui.painter();
+    let Some(text) = text else {
+        p.circle(at, 4.5, t.parts[0], (2.0, t.panel));
+        return;
+    };
+    let text = p.layout_no_wrap(text, semibold(10.0), Color32::WHITE);
+    let size = vec2(text.size().x.max(6.0) + 9.0, 15.0);
+    let back = Rect::from_center_size(at, size);
+    let outside = egui::StrokeKind::Outside;
+    p.rect(back, 7, t.parts[0], (2.0, t.panel), outside);
+    p.galley(back.center() - text.size() / 2.0, text, Color32::WHITE);
+}
+
 /// What rclone is doing.
-fn engine(s: &State) -> String {
+pub fn engine(s: &State) -> String {
     match s.daemon_state() {
         Some(DaemonState::Ready { version }) => {
             format!("rclone {}", version.trim_start_matches('v'))
@@ -109,214 +136,46 @@ fn engine(s: &State) -> String {
     }
 }
 
-/// How full the drive in the active pane is. `false` if that is unknown.
-fn storage(ui: &mut Ui, s: &State) -> bool {
-    let t = Tokens::of(ui);
-    let about = s.pane(s.active).tab().about;
-    let Some((free, total)) = about.and_then(|a| a.free.zip(a.total)) else {
-        return false;
-    };
-    let [up, down] = s.speeds();
-    let size = vec2(ui.available_width(), STORAGE - 12.0);
-    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-        Frame::new()
-            .fill(t.raised.gamma_multiply(0.45))
-            .stroke((1.0, t.line))
-            .corner_radius(ROUND)
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_min_size(size - vec2(24.0, 20.0));
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.spacing_mut().interact_size.y = 16.0;
-                ui.vertical_centered(|ui| {
-                    let free_part = part(free, total);
-                    let text = percent(free_part);
-                    let tip = format!("{text} free");
-                    let r = charts::ring(ui, 72.0, 7.0, &[(free_part, t.up)], &tip);
-                    charts::in_ring(ui, r.rect, &text, "", 17.0);
-                    ui.add_space(2.0);
-                    let text = format!("{} free of {}", format::size(free), format::size(total));
-                    ui.label(RichText::new(text).font(regular(12.0)).color(t.muted));
-                });
-                for (glyph, tint, name, value) in [
-                    (icon::ARROW_UP, t.up, "Upload", up),
-                    (icon::ARROW_DOWN, t.down, "Download", down),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new(glyph).size(13.0).color(tint));
-                        ui.label(RichText::new(name).font(regular(12.0)).color(t.muted));
-                        let right = egui::Layout::right_to_left(egui::Align::Center);
-                        ui.with_layout(right, |ui| {
-                            ui.label(RichText::new(format::speed(value)).font(regular(12.0)));
-                        });
-                    });
-                }
-                let (line, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-                hline(ui, line, line.center().y);
-                ui.label(RichText::new(engine(s)).font(regular(12.0)).color(t.muted));
-            });
-    });
-    true
-}
-
-/// The rounded box that a screen or a pane is in. Fills all the room there is.
-pub fn card<R>(ui: &mut Ui, border: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = Tokens::of(ui);
-    let rect = ui.available_rect_before_wrap();
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(ROUND),
-        t.panel,
-        (1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    let inside = rect.shrink(1.0);
-    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(inside));
-        add(ui)
-    });
-    ui.advance_cursor_after_rect(rect);
-    r.inner
-}
-
-pub fn icon_text(ui: &mut Ui, glyph: &str, tint: Color32, text: &str) {
-    let t = Tokens::of(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 16.0;
-        ui.label(RichText::new(glyph).size(14.0).color(tint));
-        ui.label(RichText::new(text).size(13.0).color(t.muted));
-    });
-}
-
-/// One line at the bottom of the window: is everything all right?
-pub fn status_bar(ui: &mut Ui, s: &State) {
-    let t = Tokens::of(ui);
-    let (color, text) = match s.daemon_state() {
-        Some(DaemonState::Ready { .. }) => (t.up, "Connected to rclone".to_owned()),
-        Some(DaemonState::Failed(_)) => (t.danger, engine(s)),
-        _ => (t.warn, engine(s)),
-    };
-    let limit = s.core().and_then(|c| c.jobs.total_limit());
-    let limit = match limit {
-        Some(l) => format!("Speed limit: {} MB/s", l.trim_end_matches('M')),
-        None => "Speed limit: none".into(),
-    };
-    let jobs = s.core().map(|c| c.jobs.jobs()).unwrap_or_default();
-    let syncs = |j: &&rt_core::jobs::Job| j.spec.kind.is_sync() && !j.state.is_finished();
-    let sync = if jobs.iter().any(|j| syncs(&j)) {
-        "Sync: running"
-    } else {
-        "Sync: idle"
-    };
-    Panel::bottom("status")
-        .exact_size(26.0)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(t.panel)
-                .inner_margin(Margin::symmetric(16, 0)),
-        )
-        .show(ui, |ui| {
-            let band = ui.max_rect().expand2(vec2(16.0, 0.0));
-            hline(ui, band, band.top());
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4.0, color);
-                let jobs = format!("Active jobs: {}", s.active_jobs());
-                for (i, text) in [text, jobs, limit, sync.into()].into_iter().enumerate() {
-                    if i > 0 {
-                        let (gap, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
-                        ui.painter().rect_filled(gap, 0, t.line);
-                    }
-                    ui.label(RichText::new(text).font(regular(12.0)).color(t.muted));
-                }
-            });
-        });
-}
-
-/// Below every screen: the running transfer, and short ways to the screens used most.
-pub fn dock(ui: &mut Ui, s: &mut State) {
-    let job = running(s).filter(|_| s.screen != Screen::Transfers);
-    let window = ui.ctx().content_rect().size();
-    let small = window.y < 680.0 || window.x < 1080.0 && job.is_some();
-    if small && job.is_none() {
+/// Below every screen that does not show it anyway: the running transfer.
+pub fn transfer_bar(ui: &mut Ui, s: &State) {
+    if matches!(s.screen, Screen::Transfers | Screen::Dashboard) {
         return;
     }
-    Panel::bottom("dock")
-        .exact_size(54.0)
+    let Some((job, waiting)) = running(s) else {
+        return;
+    };
+    let t = Tokens::of(ui);
+    Panel::bottom("transfer_bar")
+        .exact_size(56.0)
         .resizable(false)
         .show_separator_line(false)
         .frame(Frame::new().inner_margin(Margin {
-            left: 14,
-            right: 14,
+            left: 10,
+            right: 10,
             top: 0,
             bottom: 10,
         }))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            let width = DOCK.len() as f32 * 40.0 + 8.0;
-            let Some((job, waiting)) = job else {
-                let middle = Rect::from_center_size(rect.center(), vec2(width, rect.height()));
-                return dock_items(ui, s, middle);
-            };
-            let mut left = rect;
-            if !small {
-                let mut right = rect;
-                right.set_left(rect.right() - width);
-                left.set_right(right.left() - 12.0);
-                dock_items(ui, s, right);
-            }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                let t = Tokens::of(ui);
-                card(ui, t.line, |ui| {
-                    let inside = Frame::new().inner_margin(Margin::symmetric(12, 0));
-                    inside.show(ui, |ui| transfer(ui, s, &job, waiting));
-                });
+            glass(ui.painter(), t, rect, rect.height() / 2.0, t.panel);
+            let inside = rect.shrink2(vec2(18.0, 0.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
+                transfer(ui, s, &job, waiting);
             });
         });
 }
 
-const DOCK: [(Screen, &str, &str); 6] = [
-    (Screen::Files, icon::SQUARES_FOUR, "Go to Files"),
-    (Screen::Tasks, icon::ARROWS_CLOCKWISE, "Go to Tasks"),
-    (Screen::Mounts, icon::FOLDER, "Go to Mounts"),
-    (Screen::Transfers, icon::PULSE, "Go to Transfers"),
-    (Screen::Settings, icon::GEAR, "Go to Settings"),
-    (Screen::Tools, icon::TERMINAL_WINDOW, "Go to Tools"),
-];
-
-fn dock_items(ui: &mut Ui, s: &mut State, rect: Rect) {
-    let t = Tokens::of(ui);
-    let round = CornerRadius::same(ROUND + 2);
-    let border = (1.0, t.line);
-    let inside = egui::StrokeKind::Inside;
-    ui.painter().rect(rect, round, t.panel, border, inside);
-    for (i, (screen, glyph, label)) in DOCK.into_iter().enumerate() {
-        let left = rect.left() + 4.0 + i as f32 * 40.0;
-        let item = Rect::from_min_size(pos2(left, rect.top()), vec2(40.0, rect.height()));
-        let on = s.screen == screen;
-        let r = ui.interact(item, Id::unique(label), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
-        let back = item.shrink2(vec2(3.0, 5.0));
-        let over = r.hovered() || r.has_focus();
-        if on || over {
-            let line = if on { t.accent } else { t.line };
-            let round = CornerRadius::same(RADIUS);
-            ui.painter()
-                .rect(back, round, t.raised, (1.0, line), inside);
-        }
-        let color = if on || over { t.text } else { t.muted };
-        let middle = Align2::CENTER_CENTER;
-        ui.painter()
-            .text(item.center(), middle, glyph, regular(19.0), color);
-        if r.on_hover_text(label).clicked() {
-            s.screen = screen;
-        }
-    }
+/// What a screen is about, with its buttons at the right.
+pub fn top(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            buttons(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(Label::new(RichText::new(title).font(display(17.0))).truncate());
+            });
+        });
+    });
+    ui.add_space(12.0);
 }
 
 /// One line of text inside `rect`, cut off where it does not fit. For rows that are a button as
@@ -327,55 +186,6 @@ pub fn line(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color: Color32)
     let text = ui.painter().layout_job(job);
     let at = pos2(rect.left(), rect.center().y - text.size().y / 2.0);
     ui.painter().galley(at, text, color);
-}
-
-fn nav_item(ui: &mut Ui, current: &mut Screen, screen: Screen, glyph: &str, label: &str, n: &str) {
-    let t = Tokens::of(ui);
-    let selected = *current == screen;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
-    let fill = if selected {
-        t.fill
-    } else if resp.hovered() || resp.has_focus() {
-        t.raised
-    } else {
-        Color32::TRANSPARENT
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    let (color, font) = if selected {
-        (t.on_accent, semibold(14.0))
-    } else {
-        (t.text, regular(14.0))
-    };
-    let y = rect.center().y;
-    let tint = if selected { t.on_accent } else { t.muted };
-    p.text(
-        pos2(rect.left() + 10.0, y),
-        Align2::LEFT_CENTER,
-        glyph,
-        regular(18.0),
-        tint,
-    );
-    p.text(
-        pos2(rect.left() + 38.0, y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        color,
-    );
-    if !n.is_empty() {
-        let n = p.layout_no_wrap(n.to_owned(), regular(12.0), tint);
-        let size = vec2(n.size().x.max(8.0) + 12.0, 18.0);
-        let at = Rect::from_center_size(pos2(rect.right() - 8.0 - size.x / 2.0, y), size);
-        if !selected {
-            p.rect_filled(at, CornerRadius::same(9), t.raised);
-        }
-        p.galley(at.center() - n.size() / 2.0, n, tint);
-    }
-    if resp.clicked() {
-        *current = screen;
-    }
 }
 
 /// The transfer that runs now, and how many wait behind it.
@@ -483,7 +293,7 @@ pub fn progress(ui: &mut Ui, value: f32, width: f32) {
             .desired_width(width)
             .desired_height(6.0)
             .corner_radius(3)
-            .fill(t.accent),
+            .fill(t.parts[0]),
     );
 }
 
@@ -509,7 +319,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 /// For actions that delete.
 pub fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
     let t = Tokens::of(ui);
-    filled(ui, text, t.danger, t.bg)
+    filled(ui, text, t.danger, t.panel)
 }
 
 fn filled(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> egui::Response {

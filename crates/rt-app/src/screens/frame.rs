@@ -1,11 +1,11 @@
 //! Our own window frame: title, buttons and edges, instead of the system's.
 use crate::{
     desktop::tray::picture,
-    theme::{Tokens, regular},
+    theme::{Tokens, display, regular},
 };
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CursorIcon, Frame, Id, Panel, Pos2, Rect,
-    ResizeDirection, Sense, TextureHandle, Ui, ViewportCommand, pos2, vec2,
+    self, Align2, Color32, ColorImage, Context, CursorIcon, Frame, Id, Panel, PointerButton, Pos2,
+    Rect, ResizeDirection, Sense, TextureHandle, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
@@ -13,7 +13,8 @@ use egui_phosphor::regular as icon;
 pub const OWN: bool = !cfg!(target_os = "macos");
 
 /// Width of the window's buttons.
-const BUTTON: f32 = 46.0;
+const BUTTON: f32 = 36.0;
+pub const HEIGHT: f32 = 62.0;
 /// How close to an edge the pointer changes the window's size.
 const EDGE: f32 = 5.0;
 const CORNER: f32 = 14.0;
@@ -33,93 +34,110 @@ pub fn logo(ui: &Ui, rect: Rect) {
         .image(texture.id(), rect, whole, Color32::WHITE);
 }
 
-/// `behind` a dialog nothing gets the pointer, but a window can still be moved and closed.
-pub fn title_bar(ui: &mut Ui, behind: bool) {
+/// Lets people move the window here. `behind` a dialog nothing gets the pointer, but a window
+/// can still be moved.
+pub fn grip(ui: &Ui, rect: Rect, name: &str, behind: bool) {
     if !OWN {
         return;
     }
-    let t = Tokens::of(ui);
+    let max = is_maximized(ui);
+    // The very top changes the size of a window that is not maximized.
+    let mut grip = rect;
+    grip.min.y += if max { 0.0 } else { EDGE };
+    let bar = ui.interact(grip, Id::unique(("grip", name)), Sense::click_and_drag());
+    let left = PointerButton::Primary;
+    let (inside, pressed, twice) = ui.input(|i| {
+        let p = &i.pointer;
+        let start = p.press_origin().or(p.interact_pos());
+        let inside = behind && start.is_some_and(|p| grip.contains(p));
+        (inside, p.primary_pressed(), p.button_double_clicked(left))
+    });
+    if bar.drag_started_by(left) || inside && pressed {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if bar.double_clicked() || inside && twice {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
+    }
+}
+
+fn is_maximized(ui: &Ui) -> bool {
+    ui.input(|i| i.viewport().maximized.unwrap_or(false))
+}
+
+/// The top of the window: what `add` draws, and the window's own buttons at the right.
+pub fn title_bar(ui: &mut Ui, behind: bool, add: impl FnOnce(&mut Ui)) {
     Panel::top("title_bar")
-        .exact_size(34.0)
+        .exact_size(HEIGHT)
         .resizable(false)
         .show_separator_line(false)
-        .frame(Frame::new().fill(t.title))
+        .frame(Frame::new())
         .show(ui, |ui| {
-            let rect = ui.max_rect();
-            let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            // The very top changes the size of a window that is not maximized.
-            let mut grip = rect;
-            grip.min.y += if max { 0.0 } else { EDGE };
-            let bar = ui.interact(grip, Id::unique("title"), Sense::click_and_drag());
-            let send = |c| ui.ctx().send_viewport_cmd(c);
-            let buttons =
-                Rect::from_x_y_ranges(rect.right() - 3.0 * BUTTON..=rect.right(), rect.y_range());
-            let (start, pressed, clicked, twice) = ui.input(|i| {
-                let p = &i.pointer;
-                let left = egui::PointerButton::Primary;
-                let start = p.press_origin().or(p.interact_pos());
-                (
-                    start.filter(|_| behind),
-                    p.primary_pressed(),
-                    p.primary_clicked(),
-                    p.button_double_clicked(left),
-                )
-            });
-            let on_bar = start.is_some_and(|p| grip.contains(p) && !buttons.contains(p));
-            if bar.drag_started_by(egui::PointerButton::Primary) || on_bar && pressed {
-                send(ViewportCommand::StartDrag);
+            let mut rect = ui.max_rect();
+            if OWN {
+                rect.max.x -= 3.0 * BUTTON + 10.0;
             }
-            if bar.double_clicked() || on_bar && twice {
-                send(ViewportCommand::Maximized(!max));
-            }
-            let y = rect.center().y;
-            let at = Rect::from_center_size(pos2(rect.left() + 21.0, y), vec2(18.0, 18.0));
-            logo(ui, at);
-            ui.painter().text(
-                pos2(at.right() + 9.0, y),
-                Align2::LEFT_CENTER,
-                "Remotarium",
-                regular(13.0),
-                t.text,
-            );
-            let (glyph, size) = if max {
-                (icon::COPY_SIMPLE, "Restore the window")
-            } else {
-                (icon::SQUARE, "Maximize")
-            };
-            for (i, glyph, label, command) in [
-                (0.0, icon::X, "Close window", ViewportCommand::Close),
-                (1.0, glyph, size, ViewportCommand::Maximized(!max)),
-                (
-                    2.0,
-                    icon::MINUS,
-                    "Minimize",
-                    ViewportCommand::Minimized(true),
-                ),
-            ] {
-                let right = rect.right() - i * BUTTON;
-                let rect = Rect::from_x_y_ranges(right - BUTTON..=right, rect.y_range());
-                let r = ui.interact(rect, Id::unique(label), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                let over = r.hovered() || r.has_focus();
-                let (fill, color) = match (over, i == 0.0) {
-                    (true, true) => (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE),
-                    (true, false) => (t.raised, t.text),
-                    _ => (Color32::TRANSPARENT, t.text),
-                };
-                ui.painter().rect_filled(rect, 0, fill);
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    glyph,
-                    regular(14.0),
-                    color,
-                );
-                if r.clicked() || clicked && start.is_some_and(|p| rect.contains(p)) {
-                    ui.ctx().send_viewport_cmd(command);
-                }
+            grip(ui, rect, "title", behind);
+            ui.scope_builder(UiBuilder::new().max_rect(rect), add);
+            if OWN {
+                buttons(ui, behind);
             }
         });
+}
+
+fn buttons(ui: &mut Ui, behind: bool) {
+    let t = Tokens::of(ui);
+    let (band, max) = (ui.max_rect(), is_maximized(ui));
+    let (glyph, size) = if max {
+        (icon::COPY_SIMPLE, "Restore the window")
+    } else {
+        (icon::SQUARE, "Maximize")
+    };
+    let clicked = ui.input(|i| {
+        let at = i.pointer.press_origin().or(i.pointer.interact_pos());
+        at.filter(|_| behind && i.pointer.primary_clicked())
+    });
+    for (i, glyph, label, command) in [
+        (0.0, icon::X, "Close window", ViewportCommand::Close),
+        (1.0, glyph, size, ViewportCommand::Maximized(!max)),
+        (
+            2.0,
+            icon::MINUS,
+            "Minimize",
+            ViewportCommand::Minimized(true),
+        ),
+    ] {
+        let right = band.right() - 10.0 - i * BUTTON;
+        // Up to the top edge, where a maximized window is easiest to hit.
+        let rect = Rect::from_x_y_ranges(right - BUTTON..=right, band.y_range());
+        let r = ui.interact(rect, Id::unique(label), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let over = r.hovered() || r.has_focus();
+        let (fill, color) = match (over, i == 0.0) {
+            (true, true) => (Color32::from_rgb(0xD6, 0x3B, 0x2E), Color32::WHITE),
+            (true, false) => (t.raised, t.text),
+            _ => (Color32::TRANSPARENT, t.muted),
+        };
+        let center = rect.center();
+        ui.painter().circle_filled(center, 15.0, fill);
+        let middle = Align2::CENTER_CENTER;
+        ui.painter()
+            .text(center, middle, glyph, regular(14.0), color);
+        if r.clicked() || clicked.is_some_and(|p| rect.contains(p)) {
+            ui.ctx().send_viewport_cmd(command);
+        }
+    }
+}
+
+/// The app's name, before there is anything else to show.
+pub fn name(ui: &mut Ui) {
+    let t = Tokens::of(ui);
+    let rect = ui.max_rect();
+    let at = Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(26.0, 26.0));
+    logo(ui, at);
+    let left = Align2::LEFT_CENTER;
+    let at = pos2(at.right() + 12.0, rect.center().y);
+    ui.painter()
+        .text(at, left, "Remotarium", display(18.0), t.text);
 }
 
 /// Which edge or corner of `window` is at `p`.

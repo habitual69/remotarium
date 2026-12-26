@@ -1,4 +1,5 @@
 //! One transfer in the list.
+use crate::widgets::glass::tile;
 use crate::{
     format,
     screens::shell::{icon_button, progress},
@@ -39,29 +40,20 @@ pub fn show(ui: &mut Ui, s: &mut State, job: &Job) {
     let (glyph, tint) = match job.state {
         JobState::Queued => (icon::CLOCK, t.muted),
         JobState::Starting | JobState::Running => (icon::ARROW_RIGHT, t.accent),
-        JobState::Succeeded => (icon::CHECK_CIRCLE, t.accent),
+        JobState::Succeeded => (icon::CHECK_CIRCLE, t.good),
         JobState::Failed => (icon::WARNING_CIRCLE, t.danger),
         JobState::Cancelled => (icon::PROHIBIT, t.muted),
         JobState::Interrupted => (icon::PLUG, t.warn),
     };
-    let fill = if running {
-        t.raised.gamma_multiply(0.6)
-    } else {
-        Color32::TRANSPARENT
-    };
     ui.push_id(job.id, |ui| {
-        Frame::new()
-            .fill(fill)
-            .corner_radius(RADIUS)
-            .inner_margin(Margin::symmetric(16, if running { 12 } else { 8 }))
-            .show(ui, |ui| {
-                title_line(ui, s, job, glyph, tint);
-                if running {
-                    details(ui, job, t);
-                } else {
-                    note(ui, s, job, tint, t);
-                }
-            });
+        tile(t).show(ui, |ui| {
+            title_line(ui, s, job, glyph, tint);
+            if running {
+                details(ui, job, t);
+            } else {
+                note(ui, s, job, tint, t);
+            }
+        });
     });
 }
 

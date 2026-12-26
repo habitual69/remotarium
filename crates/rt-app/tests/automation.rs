@@ -207,15 +207,21 @@ fn filters_show_what_they_match() {
 
 fn ask(url: &str, login: &str) -> String {
     let at = url.trim_start_matches("http://").trim_end_matches('/');
-    let mut s = TcpStream::connect(at).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(
-        s,
-        "GET /a.txt HTTP/1.1\r\nHost: x\r\n{login}Connection: close\r\n\r\n"
-    )
-    .unwrap();
     let mut reply = String::new();
-    let _ = s.read_to_string(&mut reply);
+    // Windows sometimes loses the end of a connection, and then all of a short reply.
+    for _ in 0..5 {
+        let mut s = TcpStream::connect(at).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "GET /a.txt HTTP/1.1\r\nHost: x\r\n{login}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let _ = s.read_to_string(&mut reply);
+        if !reply.is_empty() {
+            break;
+        }
+    }
     reply
 }
 

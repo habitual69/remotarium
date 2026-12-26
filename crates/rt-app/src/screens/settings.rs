@@ -1,9 +1,10 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
+use crate::widgets::glass::{check, segments};
 use crate::{
     dialogs::{Dialog, Encrypt},
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
-    theme::{Tokens, semibold},
+    theme::{Tokens, display},
     widgets::option_form::{error_text, input},
 };
 use eframe::egui::{Frame, Grid, Id, Margin, RichText, ScrollArea, ThemePreference, Ui};
@@ -25,7 +26,6 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             .inner_margin(Margin::symmetric(24, 18))
             .show(ui, |ui| {
                 ui.set_max_width(620.0);
-                ui.heading("Settings");
                 if let Some((version, page)) = &s.newer_app {
                     let version = version.trim_start_matches('v');
                     ui.horizontal(|ui| {
@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
-    ui.label(RichText::new(title).font(semibold(14.0)));
+    ui.label(RichText::new(title).font(display(17.0)));
 }
 fn hint(ui: &mut Ui, text: &str) {
     let muted = Tokens::of(ui).muted;
@@ -69,20 +69,19 @@ fn hint(ui: &mut Ui, text: &str) {
 
 fn appearance(ui: &mut Ui, s: &mut State) {
     let now = ui.ctx().options(|o| o.theme_preference);
-    ui.horizontal(|ui| {
-        for (choice, text, key) in [
-            (ThemePreference::System, "Same as system", "system"),
-            (ThemePreference::Light, "Light", "light"),
-            (ThemePreference::Dark, "Dark", "dark"),
-        ] {
-            if ui.radio(now == choice, text).clicked() {
-                ui.ctx().set_theme(choice);
-                if let Err(e) = s.store.set_setting(THEME_KEY, Some(key)) {
-                    s.notify(e.to_string());
-                }
-            }
+    let all = [
+        (ThemePreference::System, "system"),
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ];
+    let on = all.iter().position(|(choice, _)| *choice == now);
+    let texts = ["Same as system", "Light", "Dark"];
+    if let Some(i) = segments(ui, &texts, on.unwrap_or_default()) {
+        ui.ctx().set_theme(all[i].0);
+        if let Err(e) = s.store.set_setting(THEME_KEY, Some(all[i].1)) {
+            s.notify(e.to_string());
         }
-    });
+    }
 }
 
 fn background(ui: &mut Ui, s: &mut State) {
@@ -91,7 +90,7 @@ fn background(ui: &mut Ui, s: &mut State) {
         let id = Id::unique("starts_at_login");
         let known = ui.data(|d| d.get_temp(id));
         let mut on = known.unwrap_or_else(|| login.is_on());
-        let changed = ui.checkbox(&mut on, "Start when I sign in").changed();
+        let changed = check(ui, &mut on, "Start when I sign in").changed();
         let result = if changed { login.set(on) } else { Ok(()) };
         ui.data_mut(|d| d.insert_temp(id, on));
         if let Err(e) = result {
@@ -101,13 +100,13 @@ fn background(ui: &mut Ui, s: &mut State) {
     }
     let mut on = s.flag(NOTIFY_KEY, true);
     let text = "Tell me when transfers end while the window is not in front";
-    if ui.checkbox(&mut on, text).changed() {
+    if check(ui, &mut on, text).changed() {
         s.set_flag(NOTIFY_KEY, on);
     }
     if !on {
         let mut on = s.flag(SCHEDULE_KEY, true);
         let text = "Still tell me when a scheduled task fails";
-        if ui.checkbox(&mut on, text).changed() {
+        if check(ui, &mut on, text).changed() {
             s.set_flag(SCHEDULE_KEY, on);
         }
     }
@@ -177,7 +176,7 @@ fn rclone(ui: &mut Ui, s: &mut State) {
     if has_password && !s.portable {
         let mut on = s.remembers_password();
         let text = "Remember the password of my rclone settings on this computer";
-        if ui.checkbox(&mut on, text).changed() {
+        if check(ui, &mut on, text).changed() {
             s.keep_password(on);
         }
     }
@@ -187,7 +186,7 @@ fn rclone(ui: &mut Ui, s: &mut State) {
         None => "Ask downloads.rclone.org once a day for a newer version",
         Some(_) => "Ask downloads.rclone.org and github.com once a day for newer versions",
     };
-    if ui.checkbox(&mut on, text).changed() {
+    if check(ui, &mut on, text).changed() {
         s.set_flag(UPDATES_KEY, on);
     }
 }

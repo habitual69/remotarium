@@ -207,6 +207,7 @@ async fn open(code: &str, said: Said) -> Result<Remotes, HandoverError> {
     let Ok(open) = cipher.decrypt(&TO.into(), sealed.as_slice()) else {
         // Counts as a try even if the sender is gone already.
         let _ = stream.write_all(&[0; 17]).await;
+        heard(&mut stream).await;
         return Err(HandoverError::WrongCode);
     };
     let parcel: Parcel = serde_json::from_slice(&open).map_err(|_| HandoverError::Unknown)?;
@@ -216,8 +217,15 @@ async fn open(code: &str, said: Said) -> Result<Remotes, HandoverError> {
         .map_err(|_| HandoverError::Unknown)?;
     stream.write_all(&done).await?;
     // The sender may know already that it arrived.
-    let _ = stream.shutdown().await;
+    heard(&mut stream).await;
     Ok(parcel.remotes)
+}
+
+/// Waits a moment for the other side to hang up. Windows sometimes drops the answer if we do so
+/// first.
+async fn heard(stream: &mut TcpStream) {
+    let _ = stream.shutdown().await;
+    let _ = timeout(Duration::from_secs(1), stream.read(&mut [0])).await;
 }
 
 /// Each key is used for one message in each direction, because the salt is always new.

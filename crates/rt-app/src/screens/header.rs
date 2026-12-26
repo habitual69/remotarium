@@ -1,56 +1,55 @@
-//! The band above every screen: which settings are in use, numbers, search and messages.
-use super::{frame::logo, settings::pick_config, shell::icon_button};
+//! The band above every screen: its name, search, which settings are in use, and messages.
+use super::{settings::pick_config, shell::engine};
 use crate::{
     dialogs::{Dialog, transfer::Edit},
     format,
     screens::files,
     state::{Screen, State},
-    theme::{RADIUS, Tokens, regular, semibold},
+    theme::{Tokens, display, regular, semibold},
+    widgets::glass::{glass, round_button},
 };
 use eframe::egui::{
-    self, Align, Align2, Button, CornerRadius, Frame, Id, Layout, Margin, Panel, Popup, Rect,
-    RichText, ScrollArea, Sense, Ui, pos2, vec2,
+    self, Align, Align2, Button, Id, Layout, Popup, RichText, ScrollArea, Sense, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::JobKind};
 
+/// Of everything in this band.
+const TALL: f32 = 38.0;
+
 pub fn show(ui: &mut Ui, s: &mut State) {
-    let t = Tokens::of(ui);
     let window = ui.ctx().content_rect().width();
-    Panel::top("header")
-        .exact_size(56.0)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(t.panel)
-                .inner_margin(Margin::symmetric(16, 0)),
-        )
-        .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                bell(ui, s);
-                search(ui, s, window);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                    logo(ui, rect);
-                    ui.label(RichText::new("Remotarium").font(semibold(18.0)));
-                    ui.add_space(6.0);
-                    if window >= 1000.0 {
-                        workspace(ui, s);
-                        ui.add_space(6.0);
-                    }
-                    numbers(ui, s, window);
-                    ui.add_space(4.0);
-                    new_menu(ui, s);
-                });
-            });
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.add_space(4.0);
+        bell(ui, s);
+        workspace(ui, s);
+        new_menu(ui, s);
+        search(ui, s, window);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(14.0);
+            ui.label(RichText::new(title(s.screen)).font(display(24.0)));
         });
+    });
 }
 
-/// Which rclone settings, and so which remotes, are in use.
+fn title(screen: Screen) -> &'static str {
+    match screen {
+        Screen::Dashboard => "Dashboard",
+        Screen::Files => "Files",
+        Screen::Remotes => "Remotes",
+        Screen::Transfers => "Transfers",
+        Screen::Mounts => "Mounts",
+        Screen::Shares => "Shares",
+        Screen::Tasks => "Tasks",
+        Screen::Tools => "Tools",
+        Screen::Settings => "Settings",
+    }
+}
+
+/// Which rclone settings, and so which remotes, are in use, and how rclone is.
 fn workspace(ui: &mut Ui, s: &mut State) {
+    let t = Tokens::of(ui);
     let own = s.has_own_config();
     let config = s.core().and_then(|c| c.rclone.config.clone());
     let name = config.as_deref().and_then(|c| c.file_stem());
@@ -58,11 +57,37 @@ fn workspace(ui: &mut Ui, s: &mut State) {
         Some(n) if own => n.to_string_lossy().into_owned(),
         _ => "My remotes".into(),
     };
-    if name.chars().count() > 18 {
-        name = name.chars().take(17).chain(['…']).collect();
+    if name.chars().count() > 14 {
+        name = name.chars().take(13).chain(['…']).collect();
     }
-    let text = format!("{name}  {}", icon::CARET_DOWN);
-    let r = ui.menu_button(text, |ui| {
+    let color = match s.daemon_state() {
+        Some(DaemonState::Ready { .. }) => t.good,
+        Some(DaemonState::Failed(_)) => t.danger,
+        _ => t.warn,
+    };
+    let state = engine(s);
+    let (rect, r) = ui.allocate_exact_size(vec2(176.0, TALL), Sense::click());
+    let label = format!("{name}, {state}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let over = r.hovered() || r.has_focus();
+    let fill = if over { t.raised } else { t.panel };
+    glass(ui.painter(), t, rect, TALL / 2.0, fill);
+    let p = ui.painter();
+    let y = rect.center().y;
+    let round = pos2(rect.left() + 20.0, y);
+    p.circle_filled(round, 14.0, t.raised);
+    let middle = Align2::CENTER_CENTER;
+    p.text(round, middle, icon::CLOUD, regular(16.0), t.text);
+    // How rclone is, as a dot at the edge of the picture.
+    p.circle(round + vec2(10.0, 10.0), 4.5, color, (2.0, fill));
+    let x = rect.left() + 42.0;
+    let left = Align2::LEFT_CENTER;
+    p.text(pos2(x, y - 7.5), left, &name, semibold(12.5), t.text);
+    p.text(pos2(x, y + 8.0), left, &state, regular(11.0), t.muted);
+    let end = pos2(rect.right() - 18.0, y);
+    p.text(end, middle, icon::CARET_DOWN, regular(12.0), t.muted);
+    let r = r.on_hover_text("The rclone config file that holds your remotes");
+    Popup::menu(&r).show(|ui| {
         let busy = s.engine_in_use();
         ui.add_enabled_ui(!busy, |ui| {
             if ui.selectable_label(!own, "My remotes").clicked() && own {
@@ -82,50 +107,11 @@ fn workspace(ui: &mut Ui, s: &mut State) {
             ui.label("Not while something runs or is mounted.");
         }
     });
-    r.response
-        .on_hover_text("The rclone config file that holds your remotes");
-}
-
-fn numbers(ui: &mut Ui, s: &State, window: f32) {
-    let t = Tokens::of(ui);
-    let mut all = vec![];
-    if window >= 1100.0
-        && let Some(about) = s.pane(s.active).tab().about
-        && let (Some(free), Some(total)) = (about.free, about.total)
-    {
-        let text = format!("{} / {}", format::size(free), format::size(total));
-        all.push((text, "Storage free", 0.0));
-    }
-    if window >= 1200.0 {
-        let [up, down] = s.speeds();
-        // Wide enough for any speed, so that nothing moves while it changes.
-        all.push((format::speed(up), "Upload", 62.0));
-        all.push((format::speed(down), "Download", 62.0));
-    }
-    if window >= 1240.0
-        && let Some(DaemonState::Ready { version }) = s.daemon_state()
-    {
-        all.push((version, "rclone", 0.0));
-    }
-    for (value, name, least) in all {
-        let value = ui.painter().layout_no_wrap(value, semibold(13.5), t.text);
-        let name = ui
-            .painter()
-            .layout_no_wrap(name.into(), regular(11.5), t.muted);
-        let width = value.size().x.max(name.size().x).max(least);
-        let label = format!("{}: {}", name.text(), value.text());
-        let (rect, r) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        ui.painter().galley(rect.min, value, t.text);
-        let at = rect.left_bottom() - vec2(0.0, name.size().y);
-        ui.painter().galley(at, name, t.muted);
-        ui.add_space(4.0);
-    }
 }
 
 fn new_menu(ui: &mut Ui, s: &mut State) {
-    let text = format!("{}  New remote / transfer", icon::PLUS);
-    ui.menu_button(RichText::new(text).font(semibold(13.0)), |ui| {
+    let r = round_button(ui, icon::PLUS, TALL, "New remote or transfer");
+    Popup::menu(&r).show(|ui| {
         if ui.button("Add a remote…").clicked() {
             files::add_remote(s);
         }
@@ -150,50 +136,45 @@ fn new_menu(ui: &mut Ui, s: &mut State) {
 
 /// Looks like a text field, but opens the search over everything.
 fn search(ui: &mut Ui, s: &mut State, window: f32) {
-    let t = Tokens::of(ui);
     let tip = "Search everything (Ctrl+K)";
-    if window < 1100.0 {
-        if icon_button(ui, icon::MAGNIFYING_GLASS, tip).clicked() {
-            s.toggle_palette();
-        }
-        return;
-    }
-    let width = if window < 1400.0 { 150.0 } else { 220.0 };
-    let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    let line = if r.hovered() || r.has_focus() {
-        t.muted
+    let r = if window < 1000.0 {
+        round_button(ui, icon::MAGNIFYING_GLASS, TALL, tip)
     } else {
-        t.line
+        let width = if window < 1400.0 { 210.0 } else { 260.0 };
+        search_box(ui, width, "Search", tip)
     };
-    let p = ui.painter();
-    let round = CornerRadius::same(RADIUS);
-    p.rect(rect, round, t.bg, (1.0, line), egui::StrokeKind::Inside);
-    let y = rect.center().y;
-    for (x, align, text, size) in [
-        (
-            rect.left() + 10.0,
-            Align2::LEFT_CENTER,
-            icon::MAGNIFYING_GLASS,
-            15.0,
-        ),
-        (rect.left() + 32.0, Align2::LEFT_CENTER, "Search", 13.0),
-        (rect.right() - 10.0, Align2::RIGHT_CENTER, "Ctrl+K", 11.0),
-    ] {
-        p.text(pos2(x, y), align, text, regular(size), t.muted);
-    }
     if r.clicked() {
         s.toggle_palette();
     }
 }
 
+pub fn search_box(ui: &mut Ui, width: f32, text: &str, tip: &str) -> egui::Response {
+    let t = Tokens::of(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(width, TALL), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    let over = r.hovered() || r.has_focus();
+    let fill = if over { t.raised } else { t.panel };
+    glass(ui.painter(), t, rect, TALL / 2.0, fill);
+    let y = rect.center().y;
+    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
+    for (x, align, text, size) in [
+        (rect.left() + 14.0, left, icon::MAGNIFYING_GLASS, 15.0),
+        (rect.left() + 37.0, left, text, 13.0),
+        (rect.right() - 14.0, right, "Ctrl+K", 11.0),
+    ] {
+        ui.painter()
+            .text(pos2(x, y), align, text, regular(size), t.muted);
+    }
+    r
+}
+
 /// The messages of this session.
 fn bell(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
-    let r = icon_button(ui, icon::BELL, "Messages");
+    let r = round_button(ui, icon::BELL, TALL, "Messages");
     if s.unread {
-        let at = r.rect.center() + vec2(6.0, -7.0);
-        ui.painter().circle(at, 4.0, t.accent, (1.5, t.panel));
+        let at = r.rect.center() + vec2(5.0, -6.0);
+        ui.painter().circle(at, 4.0, t.parts[1], (1.5, t.panel));
     }
     if Popup::menu(&r).is_open() {
         s.unread = false;
@@ -216,8 +197,4 @@ fn bell(ui: &mut Ui, s: &mut State) {
             }
         });
     });
-    // Keeps the line under the band in one place, whatever is in it.
-    let band = ui.max_rect().expand2(vec2(16.0, 0.0));
-    let line = Rect::from_x_y_ranges(band.x_range(), band.y_range());
-    super::shell::hline(ui, line, line.bottom() - 0.5);
 }

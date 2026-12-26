@@ -9,8 +9,7 @@ use std::sync::Arc;
 pub struct Tokens {
     /// Behind everything, and inside text fields.
     pub bg: Color32,
-    pub title: Color32,
-    /// Sidebar, cards and dialogs.
+    /// Navigation, cards and dialogs.
     pub panel: Color32,
     pub raised: Color32,
     pub line: Color32,
@@ -24,12 +23,18 @@ pub struct Tokens {
     pub selection: Color32,
     pub warn: Color32,
     pub danger: Color32,
+    pub good: Color32,
     pub info: Color32,
     /// Sent and received, in charts. Checked for color blindness on `panel`.
     pub up: Color32,
     pub down: Color32,
+    /// Blue, orange, purple, green and yellow, for the parts of a chart. Blue next to purple and
+    /// orange next to yellow look the same to some people.
+    pub parts: [Color32; 5],
     /// The empty part of a ring.
     pub track: Color32,
+    /// Where light falls on the edge of a surface.
+    pub shine: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -38,42 +43,58 @@ const fn rgb(hex: u32) -> Color32 {
 
 impl Tokens {
     pub const DARK: Self = Self {
-        bg: rgb(0x0C1219),
-        title: rgb(0x1A1D20),
-        panel: rgb(0x141C26),
-        raised: rgb(0x1E2834),
-        line: rgb(0x2A3643),
-        text: rgb(0xE8EDF2),
-        muted: rgb(0x9AA7B5),
-        accent: rgb(0x34C3A1),
-        fill: rgb(0x08846C),
-        on_accent: rgb(0xFFFFFF),
-        selection: rgb(0x173B3A),
-        warn: rgb(0xE8B04A),
-        danger: rgb(0xF07F74),
-        info: rgb(0x63ABF0),
-        up: rgb(0x1FA886),
-        down: rgb(0x4A90E2),
-        track: rgb(0x34414F),
+        bg: rgb(0x080809),
+        panel: rgb(0x111113),
+        raised: rgb(0x1D1D20),
+        line: rgb(0x2B2B2F),
+        text: rgb(0xF3F3F5),
+        muted: rgb(0xA0A0A7),
+        accent: rgb(0x7DB0FA),
+        fill: rgb(0xF6F6F7),
+        on_accent: rgb(0x0B0B0D),
+        selection: rgb(0x1D2C47),
+        warn: rgb(0xF0B849),
+        danger: rgb(0xF2807A),
+        good: rgb(0x55C98A),
+        info: rgb(0x7DB0FA),
+        up: rgb(0x2FA36B),
+        down: rgb(0x4A86E8),
+        parts: [
+            rgb(0x4A86E8),
+            rgb(0xE8752A),
+            rgb(0x9A78F0),
+            rgb(0x2FA36B),
+            rgb(0xBD9200),
+        ],
+        track: rgb(0x2A2A2E),
+        shine: rgb(0x55555C),
     };
     pub const LIGHT: Self = Self {
-        bg: rgb(0xF1F4F7),
-        title: rgb(0xE4E9EE),
+        bg: rgb(0xEDEDF0),
         panel: rgb(0xFFFFFF),
-        raised: rgb(0xECF0F4),
-        line: rgb(0xD3DAE1),
-        text: rgb(0x1B2128),
-        muted: rgb(0x556270),
-        accent: rgb(0x0B7466),
-        fill: rgb(0x0B7466),
+        raised: rgb(0xF2F2F5),
+        line: rgb(0xD9D9DF),
+        text: rgb(0x17171A),
+        muted: rgb(0x5C5C65),
+        accent: rgb(0x2A62C9),
+        fill: rgb(0x18181B),
         on_accent: rgb(0xFFFFFF),
-        selection: rgb(0xD8EEEA),
+        selection: rgb(0xDCE7FB),
         warn: rgb(0x855A00),
         danger: rgb(0xB5362A),
-        info: rgb(0x1F62B0),
-        up: rgb(0x0E9A80),
+        good: rgb(0x157347),
+        info: rgb(0x2A62C9),
+        up: rgb(0x1C9A62),
         down: rgb(0x2F6FD0),
-        track: rgb(0xD3DAE1),
+        parts: [
+            rgb(0x2F6FD0),
+            rgb(0xD9600F),
+            rgb(0x7E5BD8),
+            rgb(0x1C9A62),
+            rgb(0xB98700),
+        ],
+        track: rgb(0xE0E0E6),
+        shine: rgb(0xD9D9DF),
     };
 
     pub fn of(ui: &egui::Ui) -> Self {
@@ -85,10 +106,12 @@ impl Tokens {
     }
 }
 
-pub const ROW: f32 = 28.0;
-pub const RADIUS: u8 = 6;
+pub const ROW: f32 = 30.0;
+/// Of rows and boxes inside cards. Buttons and text fields are round at their ends.
+pub const RADIUS: u8 = 10;
+pub const PILL: u8 = 15;
 /// Of cards.
-pub const ROUND: u8 = 10;
+pub const ROUND: u8 = 20;
 
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
@@ -96,6 +119,11 @@ pub fn regular(size: f32) -> FontId {
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// For titles and large numbers.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("display".into()))
 }
 
 /// Icons that are filled instead of drawn with lines.
@@ -109,7 +137,7 @@ pub fn install(ctx: &Context) {
     for (theme, t) in [(Theme::Dark, Tokens::DARK), (Theme::Light, Tokens::LIGHT)] {
         ctx.style_mut_of(theme, |s| {
             s.text_styles = [
-                (TextStyle::Heading, semibold(20.0)),
+                (TextStyle::Heading, display(21.0)),
                 (TextStyle::Body, regular(14.0)),
                 (TextStyle::Button, regular(14.0)),
                 (TextStyle::Small, regular(12.0)),
@@ -117,13 +145,15 @@ pub fn install(ctx: &Context) {
             ]
             .into();
             s.spacing.item_spacing = vec2(8.0, 6.0);
-            s.spacing.button_padding = vec2(12.0, 6.0);
+            s.spacing.button_padding = vec2(14.0, 6.0);
             s.spacing.interact_size.y = 30.0;
 
             let v = &mut s.visuals;
             v.panel_fill = t.bg;
             v.window_fill = t.panel;
             v.window_stroke = Stroke::new(1.0, t.line);
+            v.window_corner_radius = CornerRadius::same(RADIUS + 6);
+            v.menu_corner_radius = CornerRadius::same(RADIUS + 6);
             v.extreme_bg_color = t.bg;
             v.faint_bg_color = t.panel;
             v.weak_text_color = Some(t.muted);
@@ -144,7 +174,7 @@ pub fn install(ctx: &Context) {
                 state.weak_bg_fill = fill;
                 state.bg_stroke = Stroke::new(1.0, border);
                 state.fg_stroke = Stroke::new(1.0, t.text);
-                state.corner_radius = CornerRadius::same(RADIUS);
+                state.corner_radius = CornerRadius::same(PILL);
                 state.expansion = 0.0;
             }
         });
@@ -158,19 +188,24 @@ fn fonts() -> FontDefinitions {
     fonts.font_data.insert("solid".into(), Arc::new(solid));
     let family = FontFamily::Name("solid".into());
     fonts.families.insert(family, vec!["solid".into()]);
-    let bytes = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
-    for (name, weight) in [("plex", 400.0), ("plex-semibold", 600.0)] {
-        let mut data = FontData::from_static(bytes);
-        data.tweak.coords.push(b"wght", weight);
-        fonts.font_data.insert(name.into(), Arc::new(data));
-    }
+    let figtree = include_bytes!("../assets/fonts/figtree/Figtree.ttf");
+    // For Greek and Cyrillic, which the other one does not have.
+    let plex = include_bytes!("../assets/fonts/plex/IBMPlexSans.ttf");
     let base = fonts.families[&FontFamily::Proportional].clone();
-    for (family, first) in [
-        (FontFamily::Proportional, "plex"),
-        (FontFamily::Name("semibold".into()), "plex-semibold"),
-    ] {
-        let mut list = vec![first.to_owned()];
+    for (name, weight) in [("text", 400.0), ("semibold", 600.0), ("display", 500.0)] {
+        let mut list = vec![];
+        for (font, bytes) in [("figtree", &figtree[..]), ("plex", &plex[..])] {
+            let mut data = FontData::from_static(bytes);
+            data.tweak.coords.push(b"wght", weight);
+            let id = format!("{font}-{name}");
+            fonts.font_data.insert(id.clone(), Arc::new(data));
+            list.push(id);
+        }
         list.extend(base.iter().cloned());
+        let family = match name {
+            "text" => FontFamily::Proportional,
+            name => FontFamily::Name(name.into()),
+        };
         fonts.families.insert(family, list);
     }
     fonts

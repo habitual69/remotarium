@@ -1,11 +1,13 @@
 //! Running, waiting and finished transfers.
 use crate::{
     dialogs::limit_box,
+    format,
+    screens::shell::top,
     state::{State, sentence},
-    theme::{Tokens, semibold},
-    widgets::job_row,
+    theme::{Tokens, display, semibold},
+    widgets::{charts, glass::tile, job_row},
 };
-use eframe::egui::{Align, Frame, Layout, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{Frame, Margin, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as icon;
 use rt_core::jobs::{Job, JobState};
 
@@ -19,11 +21,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let (waiting, running): (Vec<_>, Vec<_>) =
         open.into_iter().partition(|j| j.state == JobState::Queued);
     Frame::new()
-        .inner_margin(Margin::symmetric(24, 18))
+        .inner_margin(Margin::symmetric(22, 18))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Transfers");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            top(ui, "Queue and history", |ui| {
                     let paused = jobs.is_paused();
                     let text = if paused {
                         format!("{}  Resume queue", icon::PLAY)
@@ -44,9 +44,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     };
                     let label = ui.label(RichText::new("Total speed limit").color(t.muted));
                     r.labelled_by(label.id);
-                });
             });
-            ui.add_space(8.0);
+            if !running.is_empty() || s.traffic.is_moving() {
+                speeds(ui, s);
+            }
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if all.is_empty() {
                     ui.add_space(40.0);
@@ -71,6 +72,30 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 }
             });
         });
+}
+
+/// How fast it went during the last minute.
+fn speeds(ui: &mut Ui, s: &State) {
+    let t = Tokens::of(ui);
+    let [up, down] = s.speeds();
+    tile(t).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(150.0);
+                for (glyph, tint, value, what) in [
+                    (icon::ARROW_UP, t.up, up, "Sending"),
+                    (icon::ARROW_DOWN, t.down, down, "Receiving"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(glyph).size(14.0).color(tint));
+                        ui.label(RichText::new(what).color(t.muted));
+                    });
+                    ui.label(RichText::new(format::speed(value)).font(display(18.0)));
+                }
+            });
+            charts::traffic(ui, &s.traffic.samples, 104.0);
+        });
+    });
 }
 
 fn section<'a>(ui: &mut Ui, s: &mut State, title: &str, jobs: impl Iterator<Item = &'a Job>) {

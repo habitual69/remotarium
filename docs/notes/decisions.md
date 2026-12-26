@@ -194,5 +194,17 @@ Postponed:
 - speeds come from the app's own transfers, by direction; what goes through mounted drives and shares is not in them — rclone gives one number for everything — cost if wrong: the chart shows less than the network does
 - a two-way sync counts in the direction it was started in — rclone does not say which way — cost if wrong: its speed shows at the wrong arrow
 - a Mac keeps the system's title bar — its buttons are on the other side — cost if wrong: one line in `frame.rs`
-- the dock leads to six screens, and steps aside while a transfer runs — it needs no room of its own then — cost if wrong: a layout change
-- the overview shows from a width of 1180, below that the panes need the room — cost if wrong: one number
+
+## Second redesign, with a dashboard
+
+- the rail at the left replaces the sidebar, the dock and the status bar; how rclone is shows next to the settings in use — the design has one place for navigation — cost if wrong: a layout change
+- the app starts with the dashboard; the overview column next to the files is gone, because the dashboard says the same — cost if wrong: one line in `App::new`
+- the design's assistant became "Right now", which says what goes on in sentences made from the app's own records, and its person became the rclone config in use — the app has no assistant and no accounts — cost if wrong: an addition
+- a table `days` counts what was transferred, so the charts stay right when the history is cleared; it has no new version number, because older versions of the app don't mind it — cost if wrong: none
+- a transfer counts on the day it ended, with all it moved — a day's bar is not when each byte moved — cost if wrong: a long transfer over midnight shows on the second day
+- a year is the last 12 calendar months, compared with the same months a year before up to the same day — cost if wrong: one function
+- remotes that wrap another one (crypt, alias, union, …) are not in the storage ring — their space would count twice — cost if wrong: a union of drives that are not remotes by themselves is missing
+- purple is never next to blue in the storage ring, unlike in the design — blue and purple look the same to some people — cost if wrong: none
+- the calendar shows each task once a day, however often it runs — cost if wrong: none
+- Figtree for text, IBM Plex Sans for Greek and Cyrillic, which Figtree lacks — cost if wrong: one file
+- whoever answers last on a connection of ours waits up to a second for the other side to hang up — Windows sometimes drops the answer otherwise, and a second start then said that the app does not answer — cost if wrong: a second of waiting for a program that is gone

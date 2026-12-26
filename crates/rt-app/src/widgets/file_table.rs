@@ -109,7 +109,8 @@ fn scroll_while_dragging(ui: &Ui) {
 fn header(ui: &mut Ui, tab: &mut Tab) {
     let t = Tokens::of(ui);
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    ui.painter().rect_filled(head, 0, t.raised);
+    ui.painter()
+        .rect_filled(head, 0, t.raised.gamma_multiply(0.6));
     hline(ui, head, head.top());
     let x = [
         head.left() + NAME_X,
@@ -184,14 +185,14 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     let bar = rect.shrink2(vec2(4.0, 1.0));
     let under = Stroke::new(1.0, t.line.gamma_multiply(0.55));
     ui.painter().hline(rect.x_range(), rect.bottom(), under);
-    ui.painter().rect_filled(bar, CornerRadius::same(4), fill);
+    ui.painter().rect_filled(bar, CornerRadius::same(8), fill);
     if tab.cursor == Some(position) && !selected {
         ui.painter()
-            .rect_stroke(bar, 4, (1.0, t.line), egui::StrokeKind::Inside);
+            .rect_stroke(bar, 8, (1.0, t.line), egui::StrokeKind::Inside);
     }
     let y = rect.center().y;
     let (glyph, tint) = if r.entry.is_dir {
-        (icon::FOLDER_SIMPLE, t.up)
+        (icon::FOLDER_SIMPLE, t.parts[0])
     } else {
         (file_icon(&r.entry.name), t.muted)
     };
@@ -207,10 +208,10 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     if let Some((text, color)) = badge(&r.entry.name, t).filter(|_| !r.entry.is_dir) {
         let p = ui.painter();
         let text = p.layout_no_wrap(text, semibold(10.0), color);
-        let size = text.size() + vec2(10.0, 4.0);
+        let size = text.size() + vec2(12.0, 4.0);
         let at = egui::Rect::from_min_size(pos2(right - size.x, y - size.y / 2.0), size);
         let (fill, line) = (color.gamma_multiply(0.14), color.gamma_multiply(0.45));
-        p.rect(at, 4, fill, (1.0, line), egui::StrokeKind::Inside);
+        p.rect(at, 7, fill, (1.0, line), egui::StrokeKind::Inside);
         p.galley(at.center() - text.size() / 2.0, text, color);
         right = at.left() - 6.0;
     }

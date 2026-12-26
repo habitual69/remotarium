@@ -5,11 +5,12 @@ use crate::{
     dialogs::{self, Dialog},
     leaving, palette,
     screens::{
-        files, frame, header, mounts, remotes, settings, setup, shares, shell, tasks, tools,
-        transfers,
+        dashboard, files, frame, header, mounts, remotes, settings, setup, shares, shell, tasks,
+        tools, transfers,
     },
     state::{Screen, State},
     theme::{self, Tokens},
+    widgets::glass::card,
 };
 use eframe::egui::{
     self, Align2, Area, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Order,
@@ -77,6 +78,7 @@ impl App {
         if let Some(i) = instance {
             i.serve(move || tasks.send(State::show_window));
         }
+        app.state.screen = Screen::Dashboard;
         app.state.locate();
         Ok(app)
     }
@@ -143,23 +145,30 @@ impl eframe::App for App {
         }
         let background = Frame::new().fill(Tokens::of(ui).bg);
         CentralPanel::default().frame(background).show(ui, |ui| {
-            frame::title_bar(ui, s.dialog.is_some());
-            if setup::show(ui, s) {
-                return;
+            let behind = s.dialog.is_some();
+            if setup::is_needed(s) {
+                frame::title_bar(ui, behind, frame::name);
+                return setup::show(ui, s);
             }
-            header::show(ui, s);
-            shell::sidebar(ui, s);
-            shell::status_bar(ui, s);
-            shell::dock(ui, s);
+            shell::rail(ui, s);
+            frame::title_bar(ui, behind, |ui| header::show(ui, s));
             shell::trouble(ui, s);
-            if s.screen == Screen::Files {
-                CentralPanel::no_frame().show(ui, |ui| files::show(ui, s));
+            shell::transfer_bar(ui, s);
+            let whole = match s.screen {
+                Screen::Files => Some(files::show as fn(&mut egui::Ui, &mut State)),
+                Screen::Dashboard => Some(dashboard::show as _),
+                _ => None,
+            };
+            if let Some(show) = whole {
+                CentralPanel::no_frame().show(ui, |ui| show(ui, s));
                 return;
             }
-            let line = Tokens::of(ui).line;
-            let around = Frame::new().inner_margin(Margin::same(12));
+            let around = Frame::new().inner_margin(Margin {
+                top: 0,
+                ..Margin::same(10)
+            });
             let screen = |ui: &mut egui::Ui| match s.screen {
-                Screen::Files => {}
+                Screen::Dashboard | Screen::Files => {}
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
                 Screen::Mounts => mounts::show(ui, s),
@@ -170,7 +179,7 @@ impl eframe::App for App {
             };
             CentralPanel::default()
                 .frame(around)
-                .show(ui, |ui| shell::card(ui, line, screen));
+                .show(ui, |ui| card(ui, false, screen));
         });
         let ctx = ui.ctx().clone();
         palette::show(&ctx, s);
@@ -193,14 +202,14 @@ fn notice(ctx: &Context, s: &mut State) {
     ctx.request_repaint_after(left);
     Area::new(Id::unique("notice"))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, [94.0, -140.0])
+        .anchor(Align2::CENTER_BOTTOM, [33.0, -132.0])
         .interactable(false)
         .show(ctx, |ui| {
             let t = Tokens::of(ui);
             Frame::new()
                 .fill(t.raised)
                 .stroke((1.0, t.line))
-                .corner_radius(theme::RADIUS)
+                .corner_radius(theme::PILL + 4)
                 .inner_margin(Margin::symmetric(16, 10))
                 .show(ui, |ui| ui.label(text));
         });

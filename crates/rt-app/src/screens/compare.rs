@@ -3,6 +3,7 @@ use super::{
     shell::{hline, primary_button},
     tools::View,
 };
+use crate::widgets::glass::{check, radio};
 use crate::{
     dialogs::{fold, waiting},
     format,
@@ -154,7 +155,7 @@ fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         for (kind, text) in KINDS {
-            ui.radio_value(&mut f.kind, kind, text);
+            radio(ui, &mut f.kind, kind, text);
         }
     });
     ui.add_space(6.0);
@@ -174,7 +175,7 @@ fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
     match f.kind {
         Kind::Files => {
             let text = "Download everything and compare the contents (slow)";
-            ui.checkbox(&mut f.download, text);
+            check(ui, &mut f.download, text);
         }
         Kind::Sums => {
             ui.horizontal(|ui| {
@@ -196,7 +197,8 @@ fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
         }
         Kind::Crypt => {}
     }
-    ui.checkbox(
+    check(
+        ui,
         &mut f.one_way,
         "Leave out files that are only in the second",
     );

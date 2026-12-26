@@ -131,6 +131,9 @@ async fn interrupted_download_keeps_previous_binary() {
             s.write_all(format!("{head}{body}").as_bytes())
                 .await
                 .unwrap();
+            // Windows sometimes drops the answer if we hang up first.
+            let _ = s.shutdown().await;
+            let _ = s.read(&mut b).await;
         }
     });
     let d = with_previous();

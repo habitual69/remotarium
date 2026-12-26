@@ -1,5 +1,6 @@
 //! rclone's options for one transfer: fields for the common ones, text for all others.
 use super::option_form::input;
+use crate::widgets::glass::check;
 use crate::{
     dialogs::{list, problem, waiting},
     format,
@@ -225,7 +226,7 @@ impl Draft {
         if kind == JobKind::Sync || self.delete_excluded {
             ui.label("");
             let text = "Delete skipped files at the destination";
-            ui.checkbox(&mut self.delete_excluded, text);
+            check(ui, &mut self.delete_excluded, text);
             ui.end_row();
         }
         line(ui, "Other rclone options", &mut |ui| {

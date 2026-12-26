@@ -532,6 +532,10 @@ fn serve(server: &std::net::TcpListener) {
             c,
             "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{sent}"
         );
+        // Windows sometimes drops the answer if we hang up first.
+        let _ = c.shutdown(std::net::Shutdown::Write);
+        let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+        let _ = c.read(&mut buf);
     }
 }
 

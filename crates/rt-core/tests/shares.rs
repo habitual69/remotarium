@@ -68,8 +68,6 @@ impl Setup {
 
 /// The status of one plain HTTP request.
 fn ask(port: u16, method: &str, path: &str, login: &str, body: &str) -> u16 {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let login = match login {
         // "me:secret" and "me:wrong"
         "good" => "Authorization: Basic bWU6c2VjcmV0\r\n",
@@ -77,9 +75,17 @@ fn ask(port: u16, method: &str, path: &str, login: &str, body: &str) -> u16 {
         _ => "",
     };
     let len = body.len();
-    write!(s, "{method} {path} HTTP/1.1\r\nHost: x\r\n{login}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}").unwrap();
     let mut reply = vec![];
-    let _ = s.read_to_end(&mut reply);
+    // Windows sometimes loses the end of a connection, and then all of a short reply.
+    for _ in 0..5 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(s, "{method} {path} HTTP/1.1\r\nHost: x\r\n{login}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}").unwrap();
+        let _ = s.read_to_end(&mut reply);
+        if !reply.is_empty() {
+            break;
+        }
+    }
     String::from_utf8_lossy(&reply)[9..12].parse().unwrap()
 }
 

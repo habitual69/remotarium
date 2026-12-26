@@ -1,5 +1,6 @@
 //! The form for a share.
 use super::{Done, buttons, choose, title};
+use crate::widgets::glass::{check, radio};
 use crate::{
     screens::shell::primary_button,
     theme::{Tokens, semibold},
@@ -131,7 +132,7 @@ fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
             (Reach::ThisComputer, "Programs on this computer"),
             (Reach::Network, "Every device in my network"),
         ] {
-            ui.radio_value(&mut d.spec.reach, reach, text);
+            radio(ui, &mut d.spec.reach, reach, text);
         }
         ui.add_space(4.0);
         let (name, secret) = match kind {
@@ -152,18 +153,18 @@ fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
     }
     if d.is_open() {
         let text = "Everyone in my network may use it without a password";
-        ui.checkbox(&mut d.open, RichText::new(text).color(t.warn));
+        check(ui, &mut d.open, RichText::new(text).color(t.warn));
     }
     if kind != Kind::Dlna {
         field(ui, "Port", &mut d.port, "Any that is free", false);
     }
     if !kind.only_reads() && !kind.always_writes() {
-        ui.checkbox(&mut d.spec.read_only, "Read only");
+        check(ui, &mut d.spec.read_only, "Read only");
     } else {
         // Otherwise a choice that is no longer shown would refuse to work.
         d.spec.read_only = kind.only_reads();
     }
-    ui.checkbox(&mut d.spec.at_start, "Share when Remotarium starts");
+    check(ui, &mut d.spec.at_start, "Share when Remotarium starts");
     if d.on {
         let text = "It is shared now. Saving changes ends it for a moment, and whoever uses it is cut off.";
         ui.label(RichText::new(text).color(t.muted));

@@ -1,5 +1,6 @@
 //! A form for any rclone command, made from its help, and what the command prints.
 use super::option_form::{error_text, help_text, input, labelled};
+use crate::widgets::glass::check;
 use crate::{
     format,
     screens::shell::{danger_button, primary_button},
@@ -323,7 +324,7 @@ fn control(ui: &mut Ui, flag: &Flag, flags: &mut BTreeMap<String, String>, none:
             let usual = flag.default == "true";
             let mut on = value == "true" || (usual && value.is_empty());
             let t = Tokens::of(ui);
-            if ui.checkbox(&mut on, &label).changed() {
+            if check(ui, &mut on, &label).changed() {
                 value = if on == usual {
                     String::new()
                 } else {

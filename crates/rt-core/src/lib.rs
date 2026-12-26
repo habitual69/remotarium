@@ -28,6 +28,7 @@ pub mod secrets;
 pub mod shares;
 pub mod store;
 pub mod streams;
+pub mod tally;
 pub mod tasks;
 pub mod two_way;
 pub mod usage;

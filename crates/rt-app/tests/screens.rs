@@ -30,9 +30,17 @@ use rt_core::{
     safety::Item,
     schedule::Schedule,
     shares::{Kind, Reach, ShareSpec},
+    tally::Day,
     tasks::{LastRun, Task},
     usage::Tree,
 };
+
+/// An hour of a day in December. The same picture in every time zone.
+fn at(day: i8, hour: i8) -> u64 {
+    let at = jiff::civil::date(2026, 12, day).at(hour, 30, 0, 0);
+    let at = jiff::tz::TimeZone::system().to_timestamp(at).unwrap();
+    at.as_second() as u64
+}
 
 fn job(
     id: i64,
@@ -76,7 +84,7 @@ fn job(
             .collect(),
         error: error.map(Into::into),
         left: vec![],
-        finished_at: None,
+        finished_at: Some(at(24, 10) + id as u64 * 3600),
         tries: 0,
         again: false,
     }
@@ -294,11 +302,8 @@ fn tasks(h: &mut Ui) {
     };
     let last = |state, error: Option<&str>| {
         let error = error.map(Into::into);
-        // The same picture in every time zone.
-        let at = jiff::civil::date(2026, 12, 24).at(18, 30, 0, 0);
-        let at = jiff::tz::TimeZone::system().to_timestamp(at).unwrap();
         Some(LastRun {
-            at: at.as_second() as u64,
+            at: at(24, 18),
             state,
             error,
         })
@@ -333,6 +338,105 @@ fn tasks(h: &mut Ui) {
     }
     s.load_tasks();
     s.screen = Screen::Tasks;
+}
+
+/// Days with transfers, of which some went wrong.
+fn days(s: &mut State) {
+    let gb = |n: f64| (n * 1_073_741_824.0) as i64;
+    let add = |month: i8, day: i8, sent: f64, received: f64, failed: i64| {
+        let date = jiff::civil::date(2026, month, day);
+        let day = Day {
+            date,
+            bytes: gb(sent + received),
+            sent: gb(sent),
+            received: gb(received),
+            files: 40,
+            done: 3,
+            failed,
+        };
+        s.store.add_day(&day).unwrap();
+    };
+    for (day, sent, received, failed) in [
+        (2, 3.0, 1.0, 0),
+        (9, 9.5, 2.0, 1),
+        (14, 6.0, 0.4, 0),
+        (17, 8.0, 4.1, 0),
+        (19, 2.0, 4.5, 0),
+        (20, 7.0, 3.2, 0),
+        (22, 1.5, 0.4, 2),
+        (23, 11.0, 2.4, 0),
+        (24, 4.0, 3.9, 0),
+        (25, 6.5, 2.8, 0),
+    ] {
+        add(12, day, sent, received, failed);
+    }
+    for (month, n) in [(4, 40.0), (6, 75.0), (7, 20.0), (9, 96.0), (11, 62.0)] {
+        add(month, 11, n * 0.7, n * 0.3, 0);
+    }
+}
+
+fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
+    let s = &mut h.state_mut().state;
+    days(s);
+    s.pretend_now = Some(noon());
+    s.screen = Screen::Dashboard;
+    until(h, "storage", |h| {
+        h.state().state.dashboard.spaces.len() == 4
+    });
+    shot(h, "dashboard");
+    h.get_by_label("Year").click();
+    h.get_by_label("Free").click();
+    h.get_by_label("22 December").click();
+    h.run_steps(3);
+    // The smallest window there can be.
+    h.set_size(egui::vec2(900.0, 560.0));
+    shot(h, "dashboard_small");
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.run_steps(4);
+}
+
+#[test]
+fn the_dashboard_answers_what_is_asked() {
+    let mut h = app(Theme::Dark);
+    let s = &mut h.state_mut().state;
+    s.core().unwrap().clock.stop();
+    days(s);
+    s.pretend_now = Some(noon());
+    h.get_by_label("Dashboard").click();
+    until(&mut h, "storage", |h| {
+        h.query_by_label_contains("Used space").is_some()
+    });
+    // What wraps another remote would count twice.
+    let names = |h: &Ui| -> Vec<String> {
+        let spaces = &h.state().state.dashboard.spaces;
+        spaces.iter().map(|s| s.at.root_name().to_owned()).collect()
+    };
+    assert_eq!(names(&h).len(), 4);
+    assert!(!names(&h).contains(&"vault".to_owned()));
+    assert!(h.query_by_label("Transferred: 49.2 GB in all").is_some());
+    h.get_by_label("Choose what counts").click();
+    h.run_steps(3);
+    h.get_by_label("Received").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Received: 17.2 GB in all").is_some());
+    h.get_by_label("Month").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Received: 24.7 GB in all").is_some());
+
+    h.get_by_label("The month before").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("30 November").is_some());
+    assert!(h.query_by_label("31 November").is_none());
+
+    // The fields and tiles lead to other screens.
+    h.get_by_label("Find anything").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Search everything").is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Open transfers").click();
+    h.run_steps(3);
+    assert!(h.state().state.screen == Screen::Transfers);
 }
 
 fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
@@ -557,6 +661,7 @@ fn screens_match_their_pictures() {
         // Not whichever one this computer has.
         h.state_mut().state.use_player("vlc".as_ref());
         shot(&mut h, "settings");
+        dashboard(&mut h, &mut shot);
 
         let mut h = fake(
             theme,
@@ -702,7 +807,7 @@ fn a_list_scrolls_while_files_are_dragged_to_its_end() {
     let mut h = huge();
     let name = "photo 00003.jpg";
     let from = h.get_all_by_label(name).next().unwrap().rect().center();
-    let end = egui::pos2(from.x, 702.0);
+    let end = egui::pos2(from.x, 775.0);
     h.drag_at(from);
     h.step();
     for i in 1..=5 {

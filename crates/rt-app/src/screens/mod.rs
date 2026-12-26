@@ -1,9 +1,9 @@
 pub mod compare;
+pub mod dashboard;
 pub mod files;
 pub mod frame;
 pub mod header;
 pub mod mounts;
-pub mod overview;
 pub mod remotes;
 pub mod settings;
 pub mod setup;

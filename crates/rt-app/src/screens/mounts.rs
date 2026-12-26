@@ -1,5 +1,6 @@
 //! Remotes that are shown as drives.
-use super::shell::{icon_button, primary_button};
+use super::shell::{icon_button, primary_button, top};
+use crate::widgets::glass::tile;
 use crate::{
     dialogs::{Dialog, mounts::Form},
     format,
@@ -141,11 +142,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let all = s.core().map(|c| c.mounts.list()).unwrap_or_default();
     let mut todo = None;
     Frame::new()
-        .inner_margin(Margin::symmetric(24, 18))
+        .inner_margin(Margin::symmetric(22, 18))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Mounts");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            top(ui, "Remotes that work like drives", |ui| {
                     if primary_button(ui, "Mount a folder").clicked() {
                         let nowhere = Location {
                             fs: String::new(),
@@ -153,9 +152,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                         };
                         s.ask_mount(nowhere);
                     }
-                });
             });
-            ui.add_space(8.0);
             if let Some((name, page)) = mounts::missing_driver() {
                 driver(ui, s, name, page);
             }
@@ -221,59 +218,57 @@ fn row(ui: &mut Ui, m: &Mount) -> Option<Act> {
     let mut todo = None;
     let mut set = |act| todo = Some(act);
     let (text, color) = status(&m.state, t);
-    Frame::new()
-        .inner_margin(Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let size = vec2(ui.available_width(), 30.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let off = matches!(m.state, MountState::Off | MountState::Failed(_));
-                if off && icon_button(ui, icon::TRASH, "Remove").clicked() {
-                    set(Act::Remove);
-                }
-                if icon_button(ui, icon::PENCIL_SIMPLE, "Edit").clicked() {
-                    set(Act::Edit);
-                }
-                match &m.state {
-                    MountState::Off | MountState::Failed(_) => {
-                        if ui.button("Mount").clicked() {
-                            set(Act::Mount);
-                        }
-                    }
-                    MountState::Mounting => {
-                        ui.spinner();
-                    }
-                    MountState::On { at, .. } => {
-                        if ui.button("Unmount").clicked() {
-                            set(Act::Unmount);
-                        }
-                        if ui.button("Open").clicked() {
-                            set(Act::Open(at.clone()));
-                        }
-                    }
-                    MountState::Unmounting { .. } => {
-                        if ui.button("Unmount now").clicked() {
-                            set(Act::UnmountNow);
-                        }
+    tile(t).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let size = vec2(ui.available_width(), 30.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            let off = matches!(m.state, MountState::Off | MountState::Failed(_));
+            if off && icon_button(ui, icon::TRASH, "Remove").clicked() {
+                set(Act::Remove);
+            }
+            if icon_button(ui, icon::PENCIL_SIMPLE, "Edit").clicked() {
+                set(Act::Edit);
+            }
+            match &m.state {
+                MountState::Off | MountState::Failed(_) => {
+                    if ui.button("Mount").clicked() {
+                        set(Act::Mount);
                     }
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let tint = if m.state.is_on() { t.accent } else { t.muted };
-                    ui.label(RichText::new(icon::HARD_DRIVES).size(18.0).color(tint));
-                    if let Some(at) = m.state.at() {
-                        ui.label(RichText::new(at).font(semibold(14.0)));
+                MountState::Mounting => {
+                    ui.spinner();
+                }
+                MountState::On { at, .. } => {
+                    if ui.button("Unmount").clicked() {
+                        set(Act::Unmount);
                     }
-                    let from = RichText::new(m.spec.from.display()).font(semibold(14.0));
-                    ui.add(Label::new(from).truncate());
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 18.0;
-                ui.add_space(27.0);
-                let text = RichText::new(text).font(regular(13.0)).color(color);
-                ui.add(Label::new(text).wrap());
+                    if ui.button("Open").clicked() {
+                        set(Act::Open(at.clone()));
+                    }
+                }
+                MountState::Unmounting { .. } => {
+                    if ui.button("Unmount now").clicked() {
+                        set(Act::UnmountNow);
+                    }
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let tint = if m.state.is_on() { t.accent } else { t.muted };
+                ui.label(RichText::new(icon::HARD_DRIVES).size(18.0).color(tint));
+                if let Some(at) = m.state.at() {
+                    ui.label(RichText::new(at).font(semibold(14.0)));
+                }
+                let from = RichText::new(m.spec.from.display()).font(semibold(14.0));
+                ui.add(Label::new(from).truncate());
             });
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.add_space(27.0);
+            let text = RichText::new(text).font(regular(13.0)).color(color);
+            ui.add(Label::new(text).wrap());
+        });
+    });
     todo
 }
 

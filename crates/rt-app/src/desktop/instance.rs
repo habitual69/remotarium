@@ -67,6 +67,8 @@ impl Instance {
                 if self.is_ours(&stream).unwrap_or(false) {
                     show();
                     let _ = (&stream).write_all(ANSWER);
+                    // Windows sometimes drops the answer if we hang up first.
+                    let _ = (&stream).read(&mut [0]);
                 }
             }
         });

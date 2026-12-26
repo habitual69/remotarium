@@ -55,8 +55,9 @@ def main(output, android):
             by_text.setdefault(t, set()).add(name)
         if not found:
             missing.append(f"{name}: {p['license'] or 'see its page'} {p['repository'] or ''}")
-    for t in texts(root / "crates" / "rt-app" / "assets"):
-        by_text.setdefault(t, set()).add("IBM Plex Sans")
+    for folder, font in (("plex", "IBM Plex Sans"), ("figtree", "Figtree")):
+        for t in texts(root / "crates" / "rt-app" / "assets" / "fonts" / folder):
+            by_text.setdefault(t, set()).add(font)
 
     if android:
         by_text.setdefault((root / "LICENSE-APACHE").read_text(encoding="utf-8").strip(), set()).add("the Android libraries")

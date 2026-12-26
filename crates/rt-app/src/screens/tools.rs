@@ -333,8 +333,6 @@ fn list(ui: &mut Ui, s: &mut State) {
             bottom: 8,
         }))
         .show(ui, |ui| {
-            ui.heading("Tools");
-            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let clear = !s.tools.search.is_empty();
                 let room = if clear { 38.0 } else { 0.0 };

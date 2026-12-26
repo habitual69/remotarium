@@ -5,6 +5,7 @@ A native desktop app for [rclone](https://rclone.org), built in Rust with egui, 
 **Status:** early, and tested on Windows only. It can
 
 - find rclone, or download and check the official build
+- show on a dashboard what was transferred, what is planned, how full your storage is and what went wrong
 - add, edit and remove remotes, and unlock an encrypted config
 - browse remotes and this computer side by side, with tabs, sorting and filtering
 - copy, move, rename and delete, showing what would be replaced or deleted first
@@ -90,4 +91,4 @@ Update screen snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p rt-app`.
 
 Pushing a tag such as `v0.2.0` builds all of them on GitHub and puts them in a draft release. The version is in `Cargo.toml` and `Packager.toml`. Packages are not signed, so Windows and macOS warn before they open them.
 
-Licensed under MIT or Apache-2.0. The bundled IBM Plex Sans font uses the SIL Open Font License. Remotarium is not affiliated with the rclone project.
+Licensed under MIT or Apache-2.0. The bundled fonts, Figtree and IBM Plex Sans, use the SIL Open Font License. Remotarium is not affiliated with the rclone project.

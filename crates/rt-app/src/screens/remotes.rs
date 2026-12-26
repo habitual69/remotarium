@@ -1,5 +1,6 @@
 //! Remotes: the list, and adding or editing one.
-use super::shell::{icon_button, primary_button};
+use super::shell::{icon_button, primary_button, top};
+use crate::widgets::glass::tile;
 use crate::{
     dialogs::{Dialog, fold},
     state::{Screen, State, advice, sentence},
@@ -394,21 +395,16 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 fn list(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     Frame::new()
-        .inner_margin(Margin::symmetric(24, 18))
+        .inner_margin(Margin::symmetric(22, 18))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Remotes");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "Add a remote").clicked() {
-                        s.add_remote();
-                    }
-                    if !s.places.remotes.is_empty() && ui.button("Send to a TV or phone…").clicked()
-                    {
-                        s.ask_handover();
-                    }
-                });
+            top(ui, "Your cloud storage", |ui| {
+                if primary_button(ui, "Add a remote").clicked() {
+                    s.add_remote();
+                }
+                if !s.places.remotes.is_empty() && ui.button("Send to a TV or phone…").clicked() {
+                    s.ask_handover();
+                }
             });
-            ui.add_space(8.0);
             if let Some(e) = &s.places.error {
                 error_text(ui, &sentence(e));
             } else if s.places.remotes.is_empty() {
@@ -422,50 +418,46 @@ fn list(ui: &mut Ui, s: &mut State) {
                 .show(ui, |ui| {
                     for r in s.places.remotes.clone() {
                         ui.push_id(&r.name, |ui| {
-                            Frame::new()
-                                .inner_margin(Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    let row = vec2(ui.available_width(), 30.0);
-                                    ui.allocate_ui_with_layout(
-                                        row,
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            if icon_button(ui, icon::TRASH, "Remove").clicked() {
-                                                s.show(Dialog::RemoveRemote {
-                                                    name: r.name.clone(),
-                                                });
-                                            }
-                                            if icon_button(ui, icon::PENCIL_SIMPLE, "Edit")
-                                                .clicked()
-                                            {
-                                                s.edit_remote(r.name.clone());
-                                            }
-                                            if ui.button("Open").clicked() {
-                                                s.screen = Screen::Files;
-                                                s.open(s.active, Some(Location::remote(&r.name)));
-                                            }
-                                            ui.with_layout(
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(icon::CLOUD)
-                                                            .size(18.0)
-                                                            .color(t.accent),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(&r.name).font(semibold(14.0)),
-                                                    );
-                                                    ui.add(
-                                                        Label::new(
-                                                            RichText::new(&r.kind).color(t.muted),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                },
-                                            );
-                                        },
-                                    );
-                                });
+                            tile(t).show(ui, |ui| {
+                                let row = vec2(ui.available_width(), 30.0);
+                                ui.allocate_ui_with_layout(
+                                    row,
+                                    Layout::right_to_left(Align::Center),
+                                    |ui| {
+                                        if icon_button(ui, icon::TRASH, "Remove").clicked() {
+                                            s.show(Dialog::RemoveRemote {
+                                                name: r.name.clone(),
+                                            });
+                                        }
+                                        if icon_button(ui, icon::PENCIL_SIMPLE, "Edit").clicked() {
+                                            s.edit_remote(r.name.clone());
+                                        }
+                                        if ui.button("Open").clicked() {
+                                            s.screen = Screen::Files;
+                                            s.open(s.active, Some(Location::remote(&r.name)));
+                                        }
+                                        ui.with_layout(
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(icon::CLOUD)
+                                                        .size(18.0)
+                                                        .color(t.accent),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&r.name).font(semibold(14.0)),
+                                                );
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(&r.kind).color(t.muted),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            });
                         });
                     }
                 });

@@ -1,4 +1,5 @@
 //! Questions and messages shown above the app.
+use crate::widgets::glass::{check, radio};
 use crate::{
     format,
     screens::shell::{danger_button, primary_button},
@@ -236,7 +237,7 @@ pub fn show(ctx: &Context, s: &mut State) {
     let frame = Frame::new()
         .fill(t.panel)
         .stroke((1.0, t.line))
-        .corner_radius(RADIUS + 4)
+        .corner_radius(RADIUS + 10)
         .inner_margin(Margin::same(22));
     let now = s.pretend_now.clone().unwrap_or_else(ZonedDateTime::now);
     let modal = Modal::new(Id::unique("modal"))
@@ -476,10 +477,10 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
             format,
         } => {
             title(ui, &format!("Export the list of files in {}", at.name()));
-            ui.radio_value(format, Format::Csv, "Table with sizes and dates (CSV)");
-            ui.radio_value(format, Format::Text, "Only the paths (text)");
+            radio(ui, format, Format::Csv, "Table with sizes and dates (CSV)");
+            radio(ui, format, Format::Text, "Only the paths (text)");
             ui.add_space(6.0);
-            ui.checkbox(subfolders, "Include everything in subfolders");
+            check(ui, subfolders, "Include everything in subfolders");
             let done = buttons(ui, |ui| primary_button(ui, "Export…").clicked());
             choose(done, Done::Export)
         }

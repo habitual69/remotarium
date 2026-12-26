@@ -1,5 +1,6 @@
 //! Saved tasks: the list, and what can be done with one.
-use super::shell::primary_button;
+use super::shell::{primary_button, top};
+use crate::widgets::glass::tile;
 use crate::{
     backend::ready,
     dialogs::{Dialog, schedule::Plan, transfer::Edit},
@@ -25,6 +26,7 @@ use rt_core::{
 
 impl State {
     pub fn load_tasks(&mut self) {
+        self.forget_runs();
         match self.store.tasks() {
             Ok(t) => self.saved = t,
             Err(e) => self.notify(e.to_string()),
@@ -266,20 +268,16 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let now = s.now();
     let mut todo = None;
     Frame::new()
-        .inner_margin(Margin::symmetric(24, 18))
+        .inner_margin(Margin::symmetric(22, 18))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Tasks");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            top(ui, "Transfers to run again", |ui| {
                     if primary_button(ui, "New task").clicked() {
                         s.show(Dialog::Task(Box::new(Edit::blank())));
                     }
                     if ui.button("Import from RcloneBrowser…").clicked() {
                         s.find_import();
                     }
-                });
             });
-            ui.add_space(8.0);
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -327,60 +325,56 @@ fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<A
         JobKind::Sync => icon::ARROWS_CLOCKWISE,
         JobKind::TwoWay => icon::ARROWS_LEFT_RIGHT,
     };
-    Frame::new()
-        .inner_margin(Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let size = vec2(ui.available_width(), 30.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                let dots = RichText::new(icon::DOTS_THREE_VERTICAL)
-                    .size(17.0)
-                    .color(t.muted);
-                let dots = Button::new(dots)
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                let menu = egui::containers::menu::MenuButton::from_button(dots);
-                let (more, _) = menu.ui(ui, |ui| {
-                    let mut item = |ui: &mut Ui, text: &str, act: Act| {
-                        if ui.button(text).clicked() {
-                            todo = Some(act);
-                        }
-                    };
-                    item(ui, "Preview", Act::Run(true));
-                    item(ui, "Edit or rename…", Act::Edit);
-                    item(ui, "Schedule…", Act::Schedule);
-                    item(ui, "Copy as command", Act::Command);
-                    ui.separator();
-                    item(ui, "Delete…", Act::Remove);
-                });
-                let name = format!("More actions for {}", task.name);
-                more.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str())
-                });
-                let run = ui.add_enabled(!running, Button::new("Run"));
-                if run.clicked() {
-                    todo = Some(Act::Run(false));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(glyph).size(18.0).color(t.accent));
-                    ui.label(RichText::new(&task.name).font(semibold(14.0)));
-                    let (from, to) = (task.spec.from.display(), task.spec.to.display());
-                    let route = RichText::new(format!("{from}  to  {to}"))
-                        .font(regular(13.0))
-                        .color(t.muted);
-                    ui.add(Label::new(route).truncate());
-                });
+    tile(t).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let size = vec2(ui.available_width(), 30.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            let dots = RichText::new(icon::DOTS_THREE_VERTICAL)
+                .size(17.0)
+                .color(t.muted);
+            let dots = Button::new(dots)
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+            let menu = egui::containers::menu::MenuButton::from_button(dots);
+            let (more, _) = menu.ui(ui, |ui| {
+                let mut item = |ui: &mut Ui, text: &str, act: Act| {
+                    if ui.button(text).clicked() {
+                        todo = Some(act);
+                    }
+                };
+                item(ui, "Preview", Act::Run(true));
+                item(ui, "Edit or rename…", Act::Edit);
+                item(ui, "Schedule…", Act::Schedule);
+                item(ui, "Copy as command", Act::Command);
+                ui.separator();
+                item(ui, "Delete…", Act::Remove);
             });
-            let times = [Some(last_run(task, running, t)), next_run(task, now, t)];
-            for (text, color) in times.into_iter().flatten() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().interact_size.y = 18.0;
-                    ui.add_space(27.0);
-                    let text = RichText::new(text).font(regular(13.0)).color(color);
-                    ui.add(Label::new(text).truncate());
-                });
+            let name = format!("More actions for {}", task.name);
+            more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
+            let run = ui.add_enabled(!running, Button::new("Run"));
+            if run.clicked() {
+                todo = Some(Act::Run(false));
             }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(glyph).size(18.0).color(t.accent));
+                ui.label(RichText::new(&task.name).font(semibold(14.0)));
+                let (from, to) = (task.spec.from.display(), task.spec.to.display());
+                let route = RichText::new(format!("{from}  to  {to}"))
+                    .font(regular(13.0))
+                    .color(t.muted);
+                ui.add(Label::new(route).truncate());
+            });
         });
+        let times = [Some(last_run(task, running, t)), next_run(task, now, t)];
+        for (text, color) in times.into_iter().flatten() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.add_space(27.0);
+                let text = RichText::new(text).font(regular(13.0)).color(color);
+                ui.add(Label::new(text).truncate());
+            });
+        }
+    });
     todo
 }
 
