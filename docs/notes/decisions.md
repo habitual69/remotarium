@@ -213,3 +213,12 @@ Postponed:
 - the bar below a command shows the whole command as it is so far, with “…” for what is missing, and copies it when clicked — cost if wrong: none, running still refuses what is incomplete
 - buttons, text fields and lists to choose from are 38 high with round corners; a choice of a few things is a row of boxes, and in Settings and commands a switch replaces a tick box — cost if wrong: theme.rs and glass.rs
 - in Settings the cards of a row are as high as the higher one; its height is known only after drawing it, so a change draws the frame twice — cost if wrong: layout only
+
+## Live reads, and choosing places
+
+- what is played, opened on a mounted drive or read from a share comes from the stats group `global_stats` of rclone, asked every second while something moves and every three otherwise; the app's own jobs have groups of their own, so nothing counts twice — cost if wrong: `activity.rs`
+- pieces of a file add up to one line, by place and name; two people who read the same file at once are one line too — rclone lists running pieces by name — cost if wrong: one line less
+- the dashboard counts what goes over the internet by default; copies between own drives, or inside one cloud, are under "All copies" — "downloads and uploads" would be wrong for them — cost if wrong: the default in `Show`
+- such traffic is in a table `traffic` of its own, without a new version number, as with `days` — cost if wrong: none
+- the lines about files in use are kept until the app closes, 50 at most; only the sums are saved — a list of what was opened is private — cost if wrong: an addition
+- if a folder is mounted, shared and played from at the same time, its files are just "Read" — rclone does not say who reads — cost if wrong: a word

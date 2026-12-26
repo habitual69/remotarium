@@ -5,11 +5,14 @@ use crate::{
     screens::shell::top,
     state::{State, sentence},
     theme::{Tokens, display, semibold},
-    widgets::{charts, glass::tile, job_row},
+    widgets::{charts, glass::tile, job_row, use_row},
 };
 use eframe::egui::{Frame, Margin, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as icon;
-use rt_core::jobs::{Job, JobState};
+use rt_core::{
+    activity::Use,
+    jobs::{Job, JobState},
+};
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let Some(jobs) = s.core().map(|c| c.jobs.clone()) else {
@@ -49,7 +52,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 speeds(ui, s);
             }
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if all.is_empty() {
+                let uses = s.uses();
+                if all.is_empty() && uses.is_empty() {
                     ui.add_space(40.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("No transfers yet").font(semibold(16.0)));
@@ -61,6 +65,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 }
                 section(ui, s, "Running", running.iter().rev().copied());
                 section(ui, s, "Waiting", waiting.iter().rev().copied());
+                let (now, before): (Vec<_>, Vec<_>) = uses.iter().partition(|u| u.active);
+                files(ui, s, "In use now", &now);
+                files(ui, s, "Played and opened", &before);
                 section(ui, s, "Finished", done.iter().copied());
                 if !done.is_empty() {
                     ui.add_space(8.0);
@@ -96,6 +103,36 @@ fn speeds(ui: &mut Ui, s: &State) {
             charts::traffic(ui, &s.traffic.samples, 104.0);
         });
     });
+}
+
+/// Files that are played, opened or saved on a drive. Many at once would hide the transfers.
+fn files(ui: &mut Ui, s: &State, title: &str, uses: &[&Use]) {
+    const FEW: usize = 4;
+    let t = Tokens::of(ui);
+    if uses.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label(RichText::new(title).font(semibold(13.0)).color(t.muted));
+    ui.add_space(2.0);
+    let id = ui.scope_id().with(("all", title));
+    let whole = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    tile(t).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let n = if whole { uses.len() } else { FEW };
+        for u in uses.iter().take(n) {
+            use_row::show(ui, &s.use_line(u, t));
+        }
+    });
+    if uses.len() > FEW {
+        let text = match whole {
+            true => "Show fewer".to_owned(),
+            false => format!("Show all {}", uses.len()),
+        };
+        if ui.button(text).clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !whole));
+        }
+    }
 }
 
 fn section<'a>(ui: &mut Ui, s: &mut State, title: &str, jobs: impl Iterator<Item = &'a Job>) {

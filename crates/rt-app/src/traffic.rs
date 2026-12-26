@@ -1,5 +1,6 @@
 //! How fast transfers went during the last minute, for the chart above the transfers.
 use crate::state::State;
+use rt_core::activity::{Use, Way};
 use rt_core::jobs::{JobSpec, JobState};
 use std::{
     collections::VecDeque,
@@ -19,6 +20,8 @@ pub struct Traffic {
     last: Option<Instant>,
     /// For pictures of the app, which must not change by themselves.
     pub frozen: bool,
+    /// For them too: files in use, and the bytes sent and received that are not saved yet.
+    pub pretend: Option<(Vec<Use>, [i64; 2])>,
 }
 
 impl Traffic {
@@ -59,7 +62,34 @@ impl State {
     pub fn speeds(&self) -> Speeds {
         let jobs = self.core().map(|c| c.jobs.jobs()).unwrap_or_default();
         let running = jobs.iter().filter(|j| j.state == JobState::Running);
-        speeds(running.map(|j| (&j.spec, j.stats.speed)))
+        let jobs = speeds(running.map(|j| (&j.spec, j.stats.speed)));
+        let other = match &self.traffic.pretend {
+            Some((uses, _)) => uses.iter().fold([0.0; 2], |sum, u| match u.way {
+                Way::Sent => [sum[0] + u.speed, sum[1]],
+                Way::Received => [sum[0], sum[1] + u.speed],
+                Way::Local => sum,
+            }),
+            None => self.core().map(|c| c.activity.speeds()).unwrap_or_default(),
+        };
+        [jobs[0] + other[0], jobs[1] + other[1]]
+    }
+
+    /// Files that are played, opened or saved on a drive now, then those that were.
+    pub fn uses(&self) -> Vec<Use> {
+        match &self.traffic.pretend {
+            Some((uses, _)) => uses.clone(),
+            None => self.core().map(|c| c.activity.list()).unwrap_or_default(),
+        }
+    }
+    /// How often such traffic was saved, and what was sent and received since then.
+    pub(crate) fn unsaved(&self) -> (u64, [i64; 2]) {
+        match &self.traffic.pretend {
+            Some((_, new)) => (0, *new),
+            None => self
+                .core()
+                .map(|c| c.activity.unsaved())
+                .unwrap_or_default(),
+        }
     }
 }
 

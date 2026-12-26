@@ -3,9 +3,20 @@ mod common;
 use common::{Fake, Real, Ui, fake, ready, until};
 use eframe::egui::Theme;
 use egui_kittest::kittest::Queryable;
-use remotarium_app::pane::{Listing, Side};
-use rt_core::{export::Format, location::Location, mounts::folder};
-use std::path::Path;
+use remotarium_app::{
+    pane::{Listing, Side},
+    state::{Screen, State},
+};
+use rt_core::{
+    export::Format,
+    jobs::{Consent, JobKind, JobSpec},
+    location::Location,
+    mounts::folder,
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn sees(h: &Ui, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
@@ -140,6 +151,102 @@ fn a_list_of_files_is_saved() {
 }
 
 #[test]
+fn what_is_played_counts_on_the_dashboard() {
+    let env = alias();
+    // rclone knows an alias by its folder, which is on this computer.
+    let config = env
+        .config()
+        .replace("[al]\ntype = alias", "[box]\ntype = chunker");
+    std::fs::write(env.path("rclone.conf"), config).unwrap();
+    env.file("cloud/film.mkv", &"x".repeat(300_000));
+    let mut h = env.app();
+    open(&mut h, Location::remote("box"));
+    let streams = h.state().state.core().unwrap().streams.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state().state.tasks.run(async move {
+        let url = streams.url(&Location::remote("box"), "film.mkv").await;
+        let _ = tx.send(url.unwrap());
+        |_: &mut State| {}
+    });
+    let url = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    let got = get(&url);
+    assert!(got > 300_000, "{got}");
+    h.state_mut().state.screen = Screen::Dashboard;
+    // 293 KB, once, before and after they are saved.
+    until(&mut h, "the bytes", |h| {
+        sees(h, "Down: 293 KB") && sees(h, "Playing from box:, 293 KB")
+    });
+    assert!(sees(&h, "Downloads and uploads: 293 KB in all"));
+    let core = h.state().state.core().unwrap().activity.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state().state.tasks.run(async move {
+        core.flush().await;
+        let _ = tx.send(());
+        |_: &mut State| {}
+    });
+    rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    until(&mut h, "the end", |h| sees(h, "Played"));
+    assert!(sees(&h, "Down: 293 KB") && !sees(&h, "Playing"));
+}
+
+#[test]
+fn a_running_download_counts_and_only_once() {
+    const SIZE: usize = 3 << 20;
+    let env = alias();
+    env.file("cloud/big.bin", &"x".repeat(SIZE));
+    let mut h = env.app();
+    open(&mut h, Location::remote("al"));
+    let jobs = h.state().state.core().unwrap().jobs.clone();
+    let (slow, (tx, rx)) = (jobs.clone(), std::sync::mpsc::channel());
+    h.state().state.tasks.run(async move {
+        let _ = tx.send(slow.set_total_limit(Some("1M")).await.is_ok());
+        |_: &mut State| {}
+    });
+    assert!(rx.recv_timeout(Duration::from_secs(15)).unwrap());
+    let item = rt_core::safety::Item {
+        name: "big.bin".into(),
+        is_dir: false,
+        size: SIZE as i64,
+    };
+    let to = Location::local(&env.path("to"));
+    let spec = JobSpec::new(JobKind::Copy, Location::remote("al"), vec![item], to);
+    let id = jobs.submit(spec, Consent::Unchecked).unwrap();
+    let mut seen = vec![];
+    let start = Instant::now();
+    let mut after = 0;
+    while after < 20 {
+        assert!(start.elapsed() < Duration::from_secs(30), "{seen:?}");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+        let days = h.state_mut().state.days();
+        seen.push(days.iter().map(|d| d.received).sum::<i64>());
+        let all = jobs.jobs();
+        let job = all.iter().find(|j| j.id == id).unwrap();
+        after += usize::from(job.state.is_finished());
+    }
+    assert!(seen.is_sorted(), "{seen:?}");
+    assert!(
+        seen.iter().any(|n| (1..SIZE as i64).contains(n)),
+        "{seen:?}"
+    );
+    assert_eq!(*seen.last().unwrap(), SIZE as i64);
+}
+
+/// Reads all of a page as a player does.
+fn get(url: &str) -> usize {
+    use std::io::{Read, Write};
+    let (host, path) = url["http://".len()..].split_once('/').unwrap();
+    let host = host.rsplit('@').next().unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    let ask = format!("GET /{path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    stream.write_all(ask.as_bytes()).unwrap();
+    let mut all = vec![];
+    // The end of a connection may look like an error here.
+    let _ = stream.read_to_end(&mut all);
+    all.len()
+}
+
+#[test]
 fn films_open_in_the_player() {
     let env = alias();
     env.file("cloud/film.mkv", "x");
@@ -157,7 +264,7 @@ fn films_open_in_the_player() {
         let (streams, tx) = (streams.clone(), tx.clone());
         h.state().state.tasks.run(async move {
             let _ = tx.send(streams.is_empty().await);
-            |_: &mut remotarium_app::state::State| {}
+            |_: &mut State| {}
         });
         rx.try_iter().any(|empty| !empty)
     });

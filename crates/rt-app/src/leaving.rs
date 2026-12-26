@@ -174,6 +174,7 @@ pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
     core.shares.stop_all().await;
     // A drive that does not go by itself goes with rclone.
     core.mounts.unmount_all().await;
+    let _ = timeout(Duration::from_secs(3), core.activity.flush()).await;
     if let Some(d) = core.daemon {
         d.shutdown().await;
     }

@@ -187,6 +187,7 @@ const SIDEBAR_KEY: &str = "sidebar";
 impl State {
     pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
         let wide = matches!(store.setting(SIDEBAR_KEY), Ok(Some(_)));
+        let dashboard = Dashboard::saved(&store);
         Self {
             tasks,
             store,
@@ -213,7 +214,7 @@ impl State {
             started_hidden: false,
             in_front: true,
             traffic: Traffic::default(),
-            dashboard: Dashboard::default(),
+            dashboard,
             recent: VecDeque::new(),
             unread: false,
             desktop: Desktop::default(),
@@ -646,6 +647,11 @@ impl State {
     pub fn is_unlocking(&self) -> bool {
         let waiting = |a: &watch::Receiver<_>| !a.has_changed().unwrap_or(true);
         self.unlocking.as_ref().is_some_and(waiting)
+    }
+
+    /// Not known to have ended when this frame began.
+    pub(crate) fn is_open(&self, id: JobId) -> bool {
+        self.seen_jobs.get(&id).is_some_and(|s| !s.is_finished())
     }
 
     /// Reacts to changes in the engine. Called once per frame, before drawing.

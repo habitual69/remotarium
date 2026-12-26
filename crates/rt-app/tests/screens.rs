@@ -15,6 +15,7 @@ use remotarium_app::{
     widgets::command_form::Form,
 };
 use rt_core::{
+    activity::{Use, Way},
     commands::{Command, Help},
     compare::{Comparison, What},
     daemon::DaemonState,
@@ -195,6 +196,31 @@ fn noon() -> jiff::ZonedDateTime {
         .unwrap()
 }
 
+/// A film that plays, a file that a mounted drive uploads, and a document that was read.
+fn in_use() -> Vec<Use> {
+    let of = |name: &str, way, bytes, speed| Use {
+        at: Location::remote("gdrive"),
+        name: name.into(),
+        way,
+        bytes,
+        size: bytes * 2,
+        speed,
+        active: speed > 0.0,
+        last: at(25, 11) as i64,
+        ..Use::default()
+    };
+    vec![
+        of(
+            "Goa trip/beach-walk.mov",
+            Way::Received,
+            1_288_490_188,
+            3_565_158.0,
+        ),
+        of("Scans/lease.pdf", Way::Sent, 2_097_152, 1_153_433.0),
+        of("tax receipt.pdf", Way::Received, 4_299_161, 0.0),
+    ]
+}
+
 /// The preview of a two-way sync that did not run before, or did.
 fn two_way(h: &mut Ui) {
     let s = &mut h.state_mut().state;
@@ -353,6 +379,8 @@ fn days(s: &mut State) {
             files: 40,
             done: 3,
             failed,
+            // Films and documents.
+            opened: gb(received / 2.0),
         };
         s.store.add_day(&day).unwrap();
     };
@@ -384,6 +412,27 @@ fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
         h.state().state.dashboard.spaces.len() == 4
     });
     shot(h, "dashboard");
+    let traffic = &mut h.state_mut().state.traffic;
+    traffic.pretend = Some((in_use(), [0, 0]));
+    traffic.pretend.as_mut().unwrap().0[0].at = Location::remote("gdrive").join("Films");
+    traffic.samples.clear();
+    // Up and down, as they go for a minute.
+    for i in 0..60 {
+        let wave = |a: f64, b: f64| (1.0 + (f64::from(i) / a).sin() * b).max(0.0);
+        let sample = [1.1e6 * wave(4.0, 0.5), 3.4e6 * wave(7.0, 0.3)];
+        traffic.samples.push_back(sample);
+    }
+    h.get_by_label("Live").click();
+    h.run_steps(3);
+    shot(h, "dashboard_live");
+    h.state_mut().state.screen = Screen::Transfers;
+    shot(h, "transfers_in_use");
+    let s = &mut h.state_mut().state;
+    s.traffic.pretend = None;
+    s.traffic.samples.clear();
+    s.screen = Screen::Dashboard;
+    h.run_steps(3);
+    h.get_by_label("Week").click();
     h.state_mut().state.widen(true);
     h.run_steps(20);
     shot(h, "sidebar");
@@ -439,15 +488,31 @@ fn the_dashboard_answers_what_is_asked() {
     };
     assert_eq!(names(&h).len(), 4);
     assert!(!names(&h).contains(&"vault".to_owned()));
-    assert!(h.query_by_label("Transferred: 49.2 GB in all").is_some());
+    let sees = |h: &Ui, label: &str| h.query_by_label(label).is_some();
+    assert!(sees(&h, "Downloads and uploads: 49.2 GB in all"));
+    assert!(sees(&h, "Down: 17.2 GB") && sees(&h, "Up: 32.0 GB"));
     h.get_by_label("Choose what counts").click();
     h.run_steps(3);
-    h.get_by_label("Received").click();
+    h.get_by_label("Only downloads").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Received: 17.2 GB in all").is_some());
+    assert!(sees(&h, "Downloads: 17.2 GB in all") && !sees(&h, "Up: 32.0 GB"));
     h.get_by_label("Month").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Received: 24.7 GB in all").is_some());
+    assert!(sees(&h, "Downloads: 24.7 GB in all"));
+
+    // What is played now counts at once, and shows with its speed.
+    h.state_mut().state.traffic.pretend = Some((in_use(), [1 << 30, 3 << 30]));
+    h.run_steps(3);
+    assert!(sees(&h, "Downloads: 27.7 GB in all"));
+    let film = "beach-walk.mov, Read from gdrive:Goa trip, 1.2 GB, 3.4 MB/s";
+    assert!(sees(&h, film));
+    h.get_by_label("Live").click();
+    h.run_steps(3);
+    assert!(sees(&h, "Down: 3.4 MB/s") && sees(&h, "Up: 1.1 MB/s"));
+    assert!(!sees(&h, "Choose what counts"));
+    h.state_mut().state.traffic.pretend = None;
+    h.get_by_label("Month").click();
+    h.run_steps(3);
 
     h.get_by_label("The month before").click();
     h.run_steps(3);
@@ -455,11 +520,6 @@ fn the_dashboard_answers_what_is_asked() {
     assert!(h.query_by_label("31 November").is_none());
 
     // The fields and tiles lead to other screens.
-    h.get_by_label("Find anything").click();
-    h.run_steps(3);
-    assert!(h.query_by_label("Search everything").is_some());
-    h.key_press(Key::Escape);
-    h.run_steps(3);
     h.get_by_label("Open transfers").click();
     h.run_steps(3);
     assert!(h.state().state.screen == Screen::Transfers);

@@ -12,6 +12,8 @@ pub struct Day {
     /// Parts of `bytes` that left this computer or came to it. Both, from one cloud to another.
     pub sent: i64,
     pub received: i64,
+    /// Part of `received` that was played or opened, and not copied.
+    pub opened: i64,
     pub files: i64,
     pub done: i64,
     pub failed: i64,
@@ -23,6 +25,7 @@ impl Day {
         self.bytes += other.bytes;
         self.sent += other.sent;
         self.received += other.received;
+        self.opened += other.opened;
         self.files += other.files;
         self.done += other.done;
         self.failed += other.failed;
@@ -34,19 +37,32 @@ impl Day {
             return None;
         }
         let at = Timestamp::from_second(job.finished_at? as i64).ok()?;
-        let bytes = job.stats.bytes.max(0);
-        let [up, down] = job.spec.directions();
         // One that is soon tried again has not failed yet.
         let failed = matches!(job.state, JobState::Failed | JobState::Interrupted) && !job.again;
         Some(Self {
             date: at.to_zoned_datetime(zone.clone()).date(),
-            bytes,
-            sent: if up { bytes } else { 0 },
-            received: if down { bytes } else { 0 },
             files: job.stats.transfers.max(0),
             done: i64::from(job.state == JobState::Succeeded),
             failed: i64::from(failed),
+            ..Self::so_far(job)
         })
+    }
+
+    /// The bytes of a job, which may still run.
+    pub fn so_far(job: &Job) -> Self {
+        let bytes = job.stats.bytes.max(0);
+        let [up, down] = job.spec.directions();
+        Self {
+            bytes,
+            sent: if up { bytes } else { 0 },
+            received: if down { bytes } else { 0 },
+            ..Self::default()
+        }
+    }
+
+    /// Everything that happened, over the internet or not.
+    pub fn moved(&self) -> i64 {
+        (self.sent + self.received).max(self.bytes)
     }
 }
 
@@ -167,5 +183,25 @@ mod tests {
         let days = store.days(on).unwrap();
         assert_eq!((days.len(), days[0].bytes, days[0].done), (1, 200, 2));
         assert_eq!(store.days(on.tomorrow().unwrap()).unwrap(), []);
+    }
+
+    #[test]
+    fn what_was_opened_is_added_to_the_copies() {
+        let store = Store::in_memory().unwrap();
+        let (one, two) = (date(2026, 12, 25), date(2026, 12, 26));
+        let done = job("a", "disk", JobState::Succeeded, 100);
+        let mut day = Day::of(&done, &TimeZone::UTC).unwrap();
+        store.add_day(&day).unwrap();
+        store.add_traffic(one, 5, 20).unwrap();
+        store.add_traffic(one, 0, 3).unwrap();
+        store.add_traffic(two, 0, 7).unwrap();
+        (day.sent, day.received, day.opened) = (5, 123, 23);
+        let next = Day {
+            date: two,
+            received: 7,
+            opened: 7,
+            ..Day::default()
+        };
+        assert_eq!(store.days(one).unwrap(), [day, next]);
     }
 }

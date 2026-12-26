@@ -2,6 +2,7 @@
 use crate::state::State;
 use eframe::egui::{Context, OpenUrl, ViewportCommand, ViewportId};
 use rt_core::{
+    activity::Activity,
     cli::Rclone,
     commands::Commands,
     daemon::{Daemon, DaemonState},
@@ -142,6 +143,7 @@ pub struct Core {
     pub remotes: Remotes,
     pub mounts: Mounts,
     pub streams: Streams,
+    pub activity: Activity,
     pub shares: Shares,
     pub commands: Commands,
     /// Starts scheduled tasks.
@@ -193,11 +195,13 @@ impl Core {
         let jobs = JobManager::new(client.clone(), rclone.clone(), d, saved)?;
         let clock = tasks
             .handle
-            .spawn(Scheduler::new(store, jobs.clone()).run());
+            .spawn(Scheduler::new(store.clone(), jobs.clone()).run());
         tasks.repaint_on(daemon_state.clone());
         tasks.repaint_on(jobs.changes());
         tasks.repaint_on(mounts.changes());
         tasks.repaint_on(shares.changes());
+        let activity = Activity::new(client.clone(), daemon_state.clone(), store.clone());
+        tasks.repaint_on(activity.changes());
         let remotes = Remotes::new(client.clone(), rclone.clone(), data.join("backups"));
         let commands = Commands::new(rclone.clone(), remotes.clone());
         tasks.repaint_on(commands.changes());
@@ -206,6 +210,7 @@ impl Core {
             remotes,
             commands,
             streams: Streams::new(client.clone()),
+            activity,
             mounts,
             shares,
             clock: Arc::new(Clock(clock.abort_handle())),

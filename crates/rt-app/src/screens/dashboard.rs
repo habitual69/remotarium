@@ -1,5 +1,5 @@
 //! The first screen: what was transferred, what is planned, and how full everything is.
-use super::{files::add_remote, header::search_box, shell::progress};
+use super::files::add_remote;
 use crate::widgets::glass::within;
 use crate::{
     dashboard::{
@@ -14,6 +14,7 @@ use crate::{
         charts::{self, part, percent},
         glass::{card, chip, glass, hatch, round_button, segments},
         job_row,
+        use_row::{self, Line},
     },
 };
 use eframe::egui::{
@@ -23,6 +24,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use jiff::{ToSpan, civil::Date};
 use rt_core::{
+    activity::Way,
     jobs::{Job, JobState},
     mounts::MountState,
     tally::Day,
@@ -102,43 +104,53 @@ fn small(text: impl Into<String>) -> RichText {
 fn transferred(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
     let t = Tokens::of(ui);
     let (range, show) = (s.dashboard.range, s.dashboard.show);
+    let live = range == Range::Live;
     let today = s.now().date();
     let p = period(days, today, range, show);
     let title = match show {
-        Show::Everything => "Transferred",
-        Show::Sent => "Sent to the cloud",
-        Show::Received => "Received",
+        _ if live => "Live",
+        Show::Both => "Downloads and uploads",
+        Show::Received => "Downloads",
+        Show::Sent => "Uploads",
+        Show::Copies => "Copied, moved and synced",
     };
     let left = within(ui, rect, |ui| {
         head(ui, title, |ui| {
-            let r = round_button(ui, icon::FUNNEL_SIMPLE, 32.0, "Choose what counts");
-            Popup::menu(&r).show(|ui| {
-                for (what, text) in [
-                    (Show::Everything, "Everything"),
-                    (Show::Sent, "Sent to the cloud"),
-                    (Show::Received, "Received"),
-                ] {
-                    if ui.selectable_label(what == show, text).clicked() {
-                        s.dashboard.show = what;
-                    }
-                }
-            });
-            let all = [Range::Week, Range::Month, Range::Year];
+            if !live {
+                what_counts(ui, s);
+            }
+            let all = [Range::Live, Range::Week, Range::Month, Range::Year];
             let on = all.iter().position(|r| *r == range).unwrap_or_default();
-            if let Some(i) = segments(ui, &["Week", "Month", "Year"], on) {
-                s.dashboard.range = all[i];
+            if let Some(i) = segments(ui, &["Live", "Week", "Month", "Year"], on) {
+                s.look_at(all[i], show);
             }
         });
-        total(ui, &p, range);
+        if live {
+            let [up, down] = s.speeds();
+            let both = [(true, format::speed(down)), (false, format::speed(up))];
+            numbers(ui, &both, |_| {});
+        } else {
+            total(ui, &p, range, show);
+        }
         ui.available_rect_before_wrap()
     });
     let mut plot = left;
     plot.max = rect.max;
     plot.min.y += 6.0;
+    if live {
+        within(ui, plot, |ui| {
+            charts::traffic(ui, &s.traffic.samples, plot.height());
+        });
+        return;
+    }
     if p.total == 0 {
-        let text = match days {
-            [] => "Nothing was transferred yet. In Files, drag something to another drive.",
-            _ => "Nothing was transferred in this time.",
+        let text = match (days, show) {
+            ([], _) => "Nothing yet. In Files, open a film or drag something to another drive.",
+            (_, Show::Both) if p.sum.bytes > 0 => {
+                "Nothing went over the internet in this time. Copies between your own drives are \
+                 under “All copies”."
+            }
+            _ => "There was nothing in this time.",
         };
         let middle = Align2::CENTER_CENTER;
         ui.painter()
@@ -147,12 +159,52 @@ fn transferred(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
     }
     let bar = |b: &crate::dashboard::Bar| charts::Bar {
         name: b.name.clone(),
-        value: show.of(&b.sum),
-        tip: [b.full.clone(), format::size(show.of(&b.sum)), ended(&b.sum)],
+        parts: show.parts(&b.sum),
+        tip: [b.full.clone(), much(&b.sum, show), details(&b.sum, show)],
     };
     let bars: Vec<_> = p.bars.iter().map(bar).collect();
     let label = format!("{title}: {} in all", format::size(p.total));
-    charts::bars(ui, plot, &bars, &label);
+    let colors = match show {
+        Show::Copies => [t.parts[2]; 2],
+        _ => [t.down, t.up],
+    };
+    charts::bars(ui, plot, &bars, colors, &label);
+}
+
+fn what_counts(ui: &mut Ui, s: &mut State) {
+    let (range, show) = (s.dashboard.range, s.dashboard.show);
+    let r = round_button(ui, icon::FUNNEL_SIMPLE, 32.0, "Choose what counts");
+    Popup::menu(&r).show(|ui| {
+        for (what, text) in [
+            (Show::Both, "Downloads and uploads"),
+            (Show::Received, "Only downloads"),
+            (Show::Sent, "Only uploads"),
+            (Show::Copies, "All copies, also between your own drives"),
+        ] {
+            if ui.selectable_label(what == show, text).clicked() {
+                s.look_at(range, what);
+            }
+        }
+    });
+}
+
+fn much(day: &Day, show: Show) -> String {
+    match show {
+        Show::Both => {
+            let (down, up) = (format::size(day.received), format::size(day.sent));
+            format!("{down} down, {up} up")
+        }
+        _ => format::size(show.of(day)),
+    }
+}
+
+/// Where the bytes of a day come from, and how its transfers ended.
+fn details(day: &Day, show: Show) -> String {
+    let opened = day.opened > 0 && matches!(show, Show::Both | Show::Received);
+    let opened = opened.then(|| format!("{} of it played or opened", format::size(day.opened)));
+    let ended = Some(ended(day)).filter(|t| !t.is_empty());
+    let all: Vec<_> = opened.into_iter().chain(ended).collect();
+    all.join("\n")
 }
 
 /// How the transfers of a day ended, in words.
@@ -163,11 +215,41 @@ fn ended(day: &Day) -> String {
     all.join(", ")
 }
 
-fn total(ui: &mut Ui, p: &Period, range: Range) {
+/// Large numbers for what came and what went. `beside` is drawn after them.
+fn numbers(ui: &mut Ui, all: &[(bool, String)], beside: impl FnOnce(&mut Ui)) {
     let t = Tokens::of(ui);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.label(RichText::new(format::size(p.total)).font(display(34.0)));
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (down, text) in all {
+            let (glyph, tint, what) = match down {
+                true => (icon::ARROW_DOWN, t.down, "Down"),
+                false => (icon::ARROW_UP, t.up, "Up"),
+            };
+            let number = ui
+                .painter()
+                .layout_no_wrap(text.clone(), display(28.0), t.text);
+            let size = vec2(number.size().x + 34.0, 40.0);
+            let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+            let label = format!("{what}: {text}");
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+            let p = ui.painter();
+            let at = rect.left_center() + vec2(12.0, 0.0);
+            p.circle_filled(at, 12.0, tint.gamma_multiply(0.2));
+            let middle = Align2::CENTER_CENTER;
+            p.text(at, middle, glyph, regular(15.0), tint);
+            let at = pos2(rect.left() + 32.0, rect.center().y - number.size().y / 2.0);
+            p.galley(at, number, t.text);
+            r.on_hover_text(if *down { "Downloaded" } else { "Uploaded" });
+            ui.add_space(8.0);
+        }
+        beside(ui);
+    });
+}
+
+fn total(ui: &mut Ui, p: &Period, range: Range, show: Show) {
+    let t = Tokens::of(ui);
+    let (down, up) = (format::size(p.sum.received), format::size(p.sum.sent));
+    let compare = |ui: &mut Ui| {
         let Some(more) = change(p.total, p.before) else {
             return;
         };
@@ -187,13 +269,26 @@ fn total(ui: &mut Ui, p: &Period, range: Range) {
         let at = rect.center() - text.size() / 2.0;
         ui.painter().galley(at, text, t.panel);
         let before = match range {
+            Range::Live => return,
             Range::Week => "the 7 days before",
             Range::Month => "the 30 days before",
             Range::Year => "a year earlier",
         };
         let text = format!("{} {before}", format::size(p.before));
         ui.add(Label::new(small(text).color(t.muted)).truncate());
-    });
+    };
+    match show {
+        Show::Both => numbers(ui, &[(true, down), (false, up)], compare),
+        Show::Received => numbers(ui, &[(true, down)], compare),
+        Show::Sent => numbers(ui, &[(false, up)], compare),
+        Show::Copies => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(format::size(p.total)).font(display(28.0)));
+                compare(ui);
+            });
+        }
+    }
 }
 
 // The calendar
@@ -331,7 +426,7 @@ fn of_day(
             let more = next.unwrap_or_else(|| ended(d));
             let note = [name, more].into_iter().filter(|t| !t.is_empty());
             let note = note.collect::<Vec<_>>().join(": ");
-            (icon::CHART_BAR, format::size(d.bytes), note)
+            (icon::CHART_BAR, format::size(d.moved()), note)
         }
         (None, Some(next)) => {
             let n = format::count(runs.map_or(0, Vec::len), "task");
@@ -349,22 +444,30 @@ fn now(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
     let jobs = s.core().map(|c| c.jobs.jobs()).unwrap_or_default();
     let paused = s.core().is_some_and(|c| c.jobs.is_paused());
     let time = s.now();
-    let mut find = rect;
-    find.min.y = find.bottom() - 38.0;
     let mut tiles = rect;
-    tiles.max.y = find.top() - 10.0;
     tiles.min.y = tiles.bottom() - 72.0;
     let mut text = rect;
     text.max.y = tiles.top() - 6.0;
     within(ui, text, |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(text));
+        let [up, down] = s.speeds();
         head(ui, "Right now", |ui| {
             let tip = "Open transfers";
             if round_button(ui, icon::ARROW_UP_RIGHT, 32.0, tip).clicked() {
                 s.screen = Screen::Transfers;
             }
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (glyph, tint, speed) in
+                [(icon::ARROW_UP, t.up, up), (icon::ARROW_DOWN, t.down, down)]
+            {
+                if speed >= 1.0 {
+                    ui.add_space(4.0);
+                    ui.label(small(format::speed(speed)));
+                    ui.label(small(glyph).color(tint));
+                }
+            }
         });
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
         if s.places.remotes.is_empty() {
             let text = "Add your cloud storage to browse it, copy files and more.";
             ui.add(Label::new(small(text).color(t.muted)).wrap());
@@ -374,16 +477,28 @@ fn now(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
             }
             return;
         }
-        if let Some(job) = jobs.iter().rev().find(|j| j.state == JobState::Running) {
-            ui.add_space(2.0);
-            let width = ui.available_width();
-            progress(ui, job_row::fraction(job), width);
-            ui.add_space(2.0);
+        let going = going(s, &jobs, t);
+        let failed = recent_failures(&jobs, &time) > 0;
+        if going.is_empty() {
+            let all = news(&jobs, paused, next_run(&s.saved, &time), &time);
+            ui.add(Label::new(small(all.join(" ")).color(t.muted)).wrap());
+        } else {
+            let room = text.bottom() - ui.cursor().top() + 2.0;
+            let mut fit = (room / (use_row::HEIGHT + 2.0)) as usize;
+            // Room to say how many there are besides.
+            if fit < going.len() && room - fit as f32 * (use_row::HEIGHT + 2.0) < 16.0 {
+                fit -= 1;
+            }
+            for l in going.iter().take(fit.max(1)) {
+                use_row::show(ui, l);
+            }
+            let left = going.len().saturating_sub(fit.max(1));
+            if left > 0 {
+                ui.label(small(format!("And {left} more.")).color(t.muted));
+            }
         }
-        let all = news(&jobs, paused, next_run(&s.saved, &time), &time);
-        let words = small(all.join(" ")).color(t.muted);
-        ui.add(Label::new(words).wrap());
-        if recent_failures(&jobs, &time) > 0 && ui.link(small("See what went wrong")).clicked() {
+        let room = text.bottom() - ui.cursor().top() >= 16.0;
+        if failed && room && ui.link(small("See what went wrong")).clicked() {
             s.screen = Screen::Transfers;
         }
     });
@@ -444,14 +559,33 @@ fn now(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
             s.screen = to;
         }
     }
-    let text = "Find a remote, task or command";
-    if within(ui, find, |ui| {
-        search_box(ui, find.width(), text, "Find anything")
-    })
-    .clicked()
-    {
-        s.toggle_palette();
-    }
+}
+
+/// Transfers that run and files in use, one line for each.
+fn going(s: &State, jobs: &[Job], t: Tokens) -> Vec<Line> {
+    let running = jobs.iter().rev().filter(|j| j.state == JobState::Running);
+    let jobs = running.map(|job| {
+        let (glyph, tint) = match job.spec.directions() {
+            [true, false] => (icon::ARROW_UP, t.up),
+            [false, true] => (icon::ARROW_DOWN, t.down),
+            _ => (icon::ARROW_RIGHT, t.accent),
+        };
+        let left = job.stats.eta.map(|e| format!(", {}", format::eta(e)));
+        Line {
+            glyph,
+            tint,
+            name: job_title(&job.spec),
+            note: format!("to {}{}", job.spec.to.display(), left.unwrap_or_default()),
+            much: job_row::percent(job_row::fraction(job)),
+            more: match job.stats.speed {
+                1.0.. => format::speed(job.stats.speed),
+                _ => format::size(job.stats.bytes),
+            },
+        }
+    });
+    let uses = s.uses();
+    let uses = uses.iter().filter(|u| u.active).map(|u| s.use_line(u, t));
+    jobs.chain(uses).collect()
 }
 
 fn waiting(state: &MountState) -> u64 {
@@ -638,7 +772,7 @@ fn latest(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
     let jobs = s.core().map(|c| c.jobs.jobs()).unwrap_or_default();
     let now = s.now();
     within(ui, rect, |ui| {
-        head(ui, "Latest transfers", |ui| {
+        head(ui, "Latest", |ui| {
             if round_button(ui, icon::PLUS, 32.0, "Create a task").clicked() {
                 s.show(Dialog::Task(Box::new(Edit::blank())));
             }
@@ -663,9 +797,11 @@ fn latest(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
             charts::meter(ui, bars, good, t.parts[4]);
             r.on_hover_text(label);
         }
-        if jobs.is_empty() {
+        let all = past(s, &jobs, now.date(), t);
+        if all.is_empty() {
             ui.add_space(16.0);
-            let text = "There are none yet. In Files, select something and press F5 to copy it.";
+            let text = "There is nothing yet. In Files, open a film, or select something and press \
+                        F5 to copy it.";
             ui.add(Label::new(small(text).color(t.muted)).wrap());
             return;
         }
@@ -673,8 +809,8 @@ fn latest(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
         ui.add_space(4.0);
         let room = rect.bottom() - 28.0 - ui.cursor().top();
         let n = ((room / 40.0) as usize).max(1);
-        for job in jobs.iter().take(n) {
-            row(ui, job, now.date());
+        for past in all.iter().take(n) {
+            row(ui, past);
         }
     });
     let mut foot = rect;
@@ -693,32 +829,81 @@ fn latest(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
     }
 }
 
-fn row(ui: &mut Ui, job: &Job, today: Date) {
+struct Past {
+    /// To sort by. Those that still run come first.
+    at: i64,
+    day: String,
+    time: String,
+    word: &'static str,
+    color: Color32,
+    title: String,
+    size: i64,
+}
+
+/// Transfers, and files that were played and opened, the newest first.
+fn past(s: &State, jobs: &[Job], today: Date, t: Tokens) -> Vec<Past> {
+    let jobs = jobs.iter().map(|job| {
+        let (word, color) = match job.state {
+            JobState::Queued => ("Waiting", t.muted),
+            JobState::Starting | JobState::Running => ("Running", t.parts[0]),
+            JobState::Succeeded => ("Finished", t.good),
+            JobState::Failed => ("Failed", t.danger),
+            JobState::Cancelled => ("Stopped", t.muted),
+            JobState::Interrupted => ("Cut off", t.warn),
+        };
+        let (day, time) = match job.finished_at {
+            Some(at) => format::day_and_time(at as i64, today),
+            None if job.state.is_finished() => Default::default(),
+            None => ("Now".into(), job_row::percent(job_row::fraction(job))),
+        };
+        Past {
+            at: job.finished_at.map_or(i64::MAX, |at| at as i64),
+            day,
+            time,
+            word,
+            color,
+            title: job_title(&job.spec),
+            size: job.stats.bytes,
+        }
+    });
+    let uses = s.uses().into_iter().map(|u| {
+        let (day, time) = match u.active {
+            true => ("Now".into(), String::new()),
+            false => format::day_and_time(u.last, today),
+        };
+        Past {
+            at: if u.active { i64::MAX } else { u.last },
+            day,
+            time,
+            word: s.about_use(&u).1,
+            color: match u.way {
+                _ if u.failed => t.danger,
+                Way::Sent => t.up,
+                _ => t.down,
+            },
+            title: u.name.rsplit('/').next().unwrap_or_default().to_owned(),
+            size: u.bytes,
+        }
+    });
+    let mut all: Vec<_> = jobs.chain(uses).collect();
+    all.sort_by_key(|p| std::cmp::Reverse(p.at));
+    all
+}
+
+fn row(ui: &mut Ui, past: &Past) {
     let t = Tokens::of(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     let faint = Stroke::new(1.0, t.line.gamma_multiply(0.7));
     ui.painter().hline(rect.x_range(), rect.bottom(), faint);
-    let (word, color) = match job.state {
-        JobState::Queued => ("Waiting", t.muted),
-        JobState::Starting | JobState::Running => ("Running", t.parts[0]),
-        JobState::Succeeded => ("Finished", t.good),
-        JobState::Failed => ("Failed", t.danger),
-        JobState::Cancelled => ("Stopped", t.muted),
-        JobState::Interrupted => ("Cut off", t.warn),
-    };
-    let (day, time) = match job.finished_at {
-        Some(at) => format::day_and_time(at as i64, today),
-        None if job.state.is_finished() => Default::default(),
-        None => ("Now".into(), job_row::percent(job_row::fraction(job))),
-    };
     let mut left = rect;
     left.set_width(50.0);
     let (mut upper, mut lower) = (left, left);
     upper.max.y = rect.center().y + 1.0;
     lower.min.y = rect.center().y - 1.0;
-    line(ui, upper, &day, regular(12.0), t.text);
-    line(ui, lower, &time, regular(11.0), t.muted);
-    let size = format::size(job.stats.bytes);
+    let day = if past.time.is_empty() { left } else { upper };
+    line(ui, day, &past.day, regular(12.0), t.text);
+    line(ui, lower, &past.time, regular(11.0), t.muted);
+    let size = format::size(past.size);
     let end = ui.painter().text(
         rect.right_center(),
         Align2::RIGHT_CENTER,
@@ -730,10 +915,10 @@ fn row(ui: &mut Ui, job: &Job, today: Date) {
     rest.min.x = left.right() + 4.0;
     rest.max.x = end.left() - 8.0;
     let at = Rect::from_min_max(rest.min + vec2(0.0, 9.0), rest.max);
-    let state = within(ui, at, |ui| chip(ui, color, word));
+    let state = within(ui, at, |ui| chip(ui, past.color, past.word));
     rest.min.x = state.rect.right() + 10.0;
     if rest.width() > 30.0 {
-        line(ui, rest, &job_title(&job.spec), regular(12.5), t.text);
+        line(ui, rest, &past.title, regular(12.5), t.text);
     }
     // What was put inside moved the next row up.
     ui.advance_cursor_after_rect(rect);

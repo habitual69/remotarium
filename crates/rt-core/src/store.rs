@@ -96,8 +96,12 @@ impl Store {
         Ok(this)
     }
 
-    /// Without a new version number, because older versions work well beside this table.
+    /// Without a new version number, because older versions work well beside these tables.
     fn prepare_days(&self) -> Result<(), StoreError> {
+        self.db().execute_batch(
+            "CREATE TABLE IF NOT EXISTS traffic (day TEXT PRIMARY KEY, sent INTEGER NOT NULL,
+                received INTEGER NOT NULL);",
+        )?;
         let sql = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'days'";
         if self.db().query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
             return Ok(());
@@ -118,6 +122,14 @@ impl Store {
         Ok(())
     }
 
+    /// Counts what was read and written without a job.
+    pub fn add_traffic(&self, day: Date, sent: i64, received: i64) -> Result<(), StoreError> {
+        let sql = "INSERT INTO traffic VALUES (?1, ?2, ?3) ON CONFLICT (day)
+                   DO UPDATE SET sent = sent + ?2, received = received + ?3";
+        let values = params![day.to_string(), sent, received];
+        self.db().execute(sql, values)?;
+        Ok(())
+    }
     pub fn add_day(&self, day: &Day) -> Result<(), StoreError> {
         add_day(&self.db(), day)
     }
@@ -125,8 +137,11 @@ impl Store {
     pub fn days(&self, from: Date) -> Result<Vec<Day>, StoreError> {
         let db = self.db();
         let mut q = db.prepare(
-            "SELECT day, bytes, sent, received, files, done, failed FROM days
-             WHERE day >= ?1 ORDER BY day",
+            "SELECT day, sum(bytes), sum(sent), sum(received), sum(files), sum(done),
+                    sum(failed), sum(opened)
+             FROM (SELECT *, 0 AS opened FROM days
+                   UNION ALL SELECT day, 0, sent, received, 0, 0, 0, received FROM traffic)
+             WHERE day >= ?1 GROUP BY day ORDER BY day",
         )?;
         let rows = q.query_map([from.to_string()], |r| {
             let date = r.get::<_, String>(0)?;
@@ -139,6 +154,7 @@ impl Store {
                     files: r.get(4)?,
                     done: r.get(5)?,
                     failed: r.get(6)?,
+                    opened: r.get(7)?,
                 })
             }))
         })?;

@@ -452,6 +452,7 @@ impl JobManager {
         self.forget_old(&mut s);
         drop(s);
         self.saved(&job);
+        self.touch();
     }
 
     /// A schedule adds a job every few minutes, for months.
@@ -502,6 +503,7 @@ impl JobManager {
             s.consents.remove(&id);
             drop(s);
             self.saved(&job);
+            self.touch();
         }
     }
 
@@ -545,7 +547,6 @@ impl JobManager {
         note_run(&self.0.store, job);
         // Every job gets here once after it ended.
         let _ = self.0.store.count(job);
-        self.touch();
     }
 
     fn update(&self, id: JobId, f: impl FnOnce(&mut Job)) {
@@ -555,13 +556,12 @@ impl JobManager {
         };
         let before = job.state;
         f(job);
-        let job = job.clone();
-        drop(s);
-        if job.state == before {
-            self.touch();
-        } else {
-            self.saved(&job);
+        if job.state != before {
+            // Before anyone sees that it ended, or its bytes would be missing for a moment.
+            self.saved(job);
         }
+        drop(s);
+        self.touch();
     }
 
     fn pump(&self) {

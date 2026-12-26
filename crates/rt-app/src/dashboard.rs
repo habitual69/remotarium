@@ -13,6 +13,7 @@ use rt_core::{
     jobs::{Job, JobState},
     location::Location,
     rc::types::About,
+    store::Store,
     tally::Day,
     tasks::Task,
 };
@@ -24,6 +25,8 @@ use std::{
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Range {
+    /// The last minute.
+    Live,
     #[default]
     Week,
     Month,
@@ -32,18 +35,29 @@ pub enum Range {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Show {
+    /// Downloads and uploads.
     #[default]
-    Everything,
-    Sent,
+    Both,
     Received,
+    Sent,
+    /// What was copied, moved and synced, also without the internet.
+    Copies,
 }
 
 impl Show {
     pub fn of(self, day: &Day) -> i64 {
         match self {
-            Self::Everything => day.bytes,
-            Self::Sent => day.sent,
-            Self::Received => day.received,
+            Self::Copies => day.bytes,
+            _ => self.parts(day).iter().sum(),
+        }
+    }
+    /// The lower and the upper part of a bar.
+    pub fn parts(self, day: &Day) -> [i64; 2] {
+        match self {
+            Self::Both => [day.received, day.sent],
+            Self::Received => [day.received, 0],
+            Self::Sent => [0, day.sent],
+            Self::Copies => [day.bytes, 0],
         }
     }
 }
@@ -66,8 +80,8 @@ pub struct Dashboard {
     pub unknown: usize,
     asked: Option<Instant>,
     pub asking: bool,
-    /// Read again after a transfer ended.
-    pub(crate) days: Option<Vec<Day>>,
+    /// Read again after a transfer ended, or when more was saved.
+    pub(crate) days: Option<(u64, Vec<Day>)>,
     /// The runs of a month, and the minute they were looked up in.
     runs: Option<(Date, i64, Runs)>,
 }
@@ -114,6 +128,8 @@ pub struct Bar {
 
 pub struct Period {
     pub bars: Vec<Bar>,
+    /// All bars together.
+    pub sum: Day,
     pub total: i64,
     /// The same length of time before that.
     pub before: i64,
@@ -169,7 +185,10 @@ pub fn period(days: &[Day], today: Date, range: Range, show: Show) -> Period {
         Range::Year => sum(month(2 * n - 1), tomorrow.saturating_sub(n.months())),
         _ => sum(day(2 * n - 1), day(n - 1)),
     };
+    let mut all = Day::default();
+    bars.iter().for_each(|b| all.add(&b.sum));
     Period {
+        sum: all,
         total: bars.iter().map(|b| show.of(&b.sum)).sum(),
         before: show.of(&before),
         bars,
@@ -299,17 +318,74 @@ pub fn recent_failures(jobs: &[Job], now: &ZonedDateTime) -> usize {
 const WRAPPERS: [&str; 9] = [
     "alias", "cache", "chunker", "combine", "compress", "crypt", "hasher", "union", "memory",
 ];
+const VIEW_KEY: &str = "dashboard_view";
+
+impl Dashboard {
+    /// As it was left.
+    pub fn saved(store: &Store) -> Self {
+        let text = store.setting(VIEW_KEY).ok().flatten().unwrap_or_default();
+        let mut parts = text.split(' ').map(str::parse::<usize>);
+        let mut next = || parts.next().and_then(Result::ok);
+        let ranges = [Range::Live, Range::Week, Range::Month, Range::Year];
+        let shows = [Show::Both, Show::Received, Show::Sent, Show::Copies];
+        let range = next().and_then(|i| ranges.get(i).copied());
+        let show = next().and_then(|i| shows.get(i).copied());
+        Self {
+            range: range.unwrap_or_default(),
+            show: show.unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+}
+
 /// How long an answer about free space is good enough.
 const FRESH: Duration = Duration::from_secs(15 * 60);
 
 impl State {
     /// Days with transfers, for as long as the charts reach back.
+    /// With today as far as it got.
     pub fn days(&mut self) -> Vec<Day> {
-        if self.dashboard.days.is_none() {
-            let from = month_of(self.now().date()).saturating_sub(24.months());
-            self.dashboard.days = Some(self.store.days(from).unwrap_or_default());
+        let today = self.now().date();
+        let (saves, [sent, received]) = self.unsaved();
+        let known = self.dashboard.days.take();
+        let known = known.filter(|(n, _)| *n == saves);
+        let (_, mut days) = self
+            .dashboard
+            .days
+            .insert(known.unwrap_or_else(|| {
+                let from = month_of(today).saturating_sub(24.months());
+                (saves, self.store.days(from).unwrap_or_default())
+            }))
+            .clone();
+        let mut now = Day {
+            date: today,
+            sent,
+            received,
+            opened: received,
+            ..Day::default()
+        };
+        for job in self.core().map(|c| c.jobs.jobs()).unwrap_or_default() {
+            // One that ended in this moment is in the saved days from the next frame on.
+            if self.is_open(job.id) && !job.spec.dry_run {
+                now.add(&Day::so_far(&job));
+            }
         }
-        self.dashboard.days.clone().unwrap_or_default()
+        if now.moved() > 0 {
+            match days.iter_mut().find(|d| d.date == today) {
+                Some(d) => d.add(&now),
+                None => days.push(now),
+            }
+        }
+        days
+    }
+
+    /// Remembers what the large chart shows.
+    pub fn look_at(&mut self, range: Range, show: Show) {
+        (self.dashboard.range, self.dashboard.show) = (range, show);
+        let text = format!("{} {}", range as u8, show as u8);
+        if let Err(e) = self.store.set_setting(VIEW_KEY, Some(&text)) {
+            self.notify(e.to_string());
+        }
     }
 
     /// Scheduled runs of a month. Looking them up for every frame would be slow.
@@ -401,6 +477,22 @@ mod tests {
 
     const TODAY: Date = date(2026, 12, 26);
 
+    #[test]
+    fn the_chart_stays_as_it_was_left() {
+        let store = Store::in_memory().unwrap();
+        let view = |s: &Store| (Dashboard::saved(s).range, Dashboard::saved(s).show);
+        assert_eq!(view(&store), (Range::Week, Show::Both));
+        let all = [Range::Live, Range::Week, Range::Month, Range::Year];
+        let shows = [Show::Both, Show::Received, Show::Sent, Show::Copies];
+        for (range, show) in all.into_iter().zip(shows) {
+            let text = format!("{} {}", range as u8, show as u8);
+            store.set_setting(VIEW_KEY, Some(&text)).unwrap();
+            assert_eq!(view(&store), (range, show));
+        }
+        store.set_setting(VIEW_KEY, Some("9 x")).unwrap();
+        assert_eq!(view(&store), (Range::Week, Show::Both));
+    }
+
     fn day(date: Date, bytes: i64) -> Day {
         Day {
             date,
@@ -446,7 +538,7 @@ mod tests {
             day(date(2026, 12, 20), 8),
             day(TODAY, 100),
         ];
-        let p = period(&days, TODAY, Range::Week, Show::Everything);
+        let p = period(&days, TODAY, Range::Week, Show::Copies);
         let names: Vec<_> = p.bars.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
         assert_eq!((p.bars[0].sum.bytes, p.bars[6].sum.bytes), (8, 100));
@@ -466,10 +558,10 @@ mod tests {
             day(date(2026, 11, 26), 600_000),
             day(date(2026, 11, 27), 7_000_000),
         ];
-        let p = period(&days, TODAY, Range::Year, Show::Everything);
+        let p = period(&days, TODAY, Range::Year, Show::Copies);
         assert_eq!((p.bars.len(), &p.bars[0].name[..]), (12, "Jan"));
         assert_eq!((p.total, p.before), (7_650_000, 320));
-        let p = period(&days, TODAY, Range::Month, Show::Everything);
+        let p = period(&days, TODAY, Range::Month, Show::Copies);
         assert_eq!((p.bars.len(), p.total), (30, 7_000_000));
         assert_eq!(p.before, 600_000);
         assert_eq!(p.bars[29].name, "26 Dec");

@@ -6,8 +6,8 @@ use crate::{
     traffic::{KEPT, Speeds},
 };
 use eframe::egui::{
-    self, Align2, Color32, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, epaint::PathShape,
-    pos2, vec2,
+    self, Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
+    epaint::PathShape, pos2, vec2,
 };
 use std::{collections::VecDeque, f32::consts::TAU};
 
@@ -165,17 +165,60 @@ fn step(most: i64) -> i64 {
 /// One bar: the text below it, its value, and what is said about it under the pointer.
 pub struct Bar {
     pub name: String,
-    pub value: i64,
+    /// The lower and the upper part.
+    pub parts: [i64; 2],
     pub tip: [String; 3],
 }
 
-/// Values over time. The one under the pointer stands out, or else the newest.
-pub fn bars(ui: &Ui, rect: Rect, all: &[Bar], label: &str) {
+impl Bar {
+    fn value(&self) -> i64 {
+        self.parts.iter().sum()
+    }
+}
+
+/// Cuts a bar into its parts, with a small gap between them. Only the outer corners are round.
+fn pieces(
+    bar: Rect,
+    parts: [i64; 2],
+    radius: f32,
+    colors: [Color32; 2],
+) -> Vec<(Rect, CornerRadius, Color32)> {
+    let r = radius as u8;
+    let sum = parts.iter().sum::<i64>().max(1);
+    if let Some(i) = parts.iter().position(|p| *p == sum) {
+        return vec![(bar, CornerRadius::same(r), colors[i])];
+    }
+    // Neither of them so low that it can't be seen.
+    let room = bar.height() - 2.0;
+    let least = 3.0_f32.min(room / 2.0);
+    let low = (parts[0] as f32 / sum as f32 * room).clamp(least, room - least);
+    let (mut lower, mut upper) = (bar, bar);
+    lower.min.y = bar.bottom() - low;
+    upper.max.y = lower.top() - 2.0;
+    let (below, above) = (
+        CornerRadius {
+            sw: r,
+            se: r,
+            nw: 2,
+            ne: 2,
+        },
+        CornerRadius {
+            nw: r,
+            ne: r,
+            sw: 2,
+            se: 2,
+        },
+    );
+    vec![(lower, below, colors[0]), (upper, above, colors[1])]
+}
+
+/// Values over time, each in two parts. The one under the pointer stands out, or else the newest.
+pub fn bars(ui: &Ui, rect: Rect, all: &[Bar], colors: [Color32; 2], label: &str) {
     let t = Tokens::of(ui);
     let resp = ui.interact(rect, ui.scope_id().with("bars"), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
     let p = ui.painter();
-    let step = step(all.iter().map(|b| b.value).max().unwrap_or(0));
+    let step = step(all.iter().map(Bar::value).max().unwrap_or(0));
     let plot = Rect::from_min_max(rect.min + vec2(56.0, 8.0), rect.max - vec2(0.0, 24.0));
     for i in 0..=4 {
         let y = plot.bottom() - plot.height() * i as f32 / 4.0;
@@ -189,7 +232,7 @@ pub fn bars(ui: &Ui, rect: Rect, all: &[Bar], label: &str) {
     let gap = (slot * 0.14).clamp(2.0, 14.0);
     let over = resp.hover_pos().filter(|q| q.x >= plot.left());
     let over = over.map(|q| (((q.x - plot.left()) / slot) as usize).min(all.len() - 1));
-    let newest = all.iter().rposition(|b| b.value > 0);
+    let newest = all.iter().rposition(|b| b.value() > 0);
     for (i, bar) in all.iter().enumerate() {
         let column = Rect::from_min_size(
             pos2(plot.left() + i as f32 * slot, plot.top()),
@@ -206,37 +249,40 @@ pub fn bars(ui: &Ui, rect: Rect, all: &[Bar], label: &str) {
             regular(12.0),
             color,
         );
-        if bar.value <= 0 {
+        if bar.value() <= 0 {
             continue;
         }
-        let part = bar.value as f32 / (step * 4) as f32;
+        let part = bar.value() as f32 / (step * 4) as f32;
         let mut shape = column.shrink2(vec2(gap / 2.0, 0.0));
         shape.set_width(shape.width().min(72.0));
         shape = shape.translate(vec2(middle - shape.center().x, 0.0));
         // Never so low that it can't be seen.
         shape.min.y = plot.bottom() - (part * plot.height()).max(4.0);
         let radius = (shape.width() * 0.32).min(12.0);
-        if !on {
-            p.rect_filled(shape, radius, t.raised);
-            hatch(p, shape.shrink(1.0), radius, 7.0, (1.0, t.line));
-            let inside = egui::StrokeKind::Inside;
-            p.rect_stroke(shape, radius, (1.0, t.shine.gamma_multiply(0.7)), inside);
-            if shape.height() > 20.0 && shape.width() > 16.0 {
-                let half = shape.width() * 0.24;
-                let cap = middle - half..=middle + half;
-                p.hline(cap, shape.top() + 8.0, Stroke::new(2.5, t.muted));
+        for (piece, round, color) in pieces(shape, bar.parts, radius, colors) {
+            if on {
+                p.rect_filled(piece, round, color);
+                continue;
             }
+            p.rect_filled(piece, round, color.gamma_multiply(0.16));
+            let inner = piece.shrink(1.0);
+            let line = (1.0, color.gamma_multiply(0.28));
+            hatch(
+                &p.with_clip_rect(inner),
+                shape.shrink(1.0),
+                radius,
+                7.0,
+                line,
+            );
+            let inside = egui::StrokeKind::Inside;
+            p.rect_stroke(piece, round, (1.0, color.gamma_multiply(0.55)), inside);
+        }
+        if !on {
             continue;
         }
-        p.rect_filled(shape, radius, t.parts[0]);
-        let value = p.layout_no_wrap(format::size(bar.value), semibold(11.5), t.text);
-        let fits = value.size().x + 6.0 < shape.width() && shape.height() > 30.0;
-        let y = if fits {
-            shape.bottom() - 13.0
-        } else {
-            shape.top() - 10.0
-        };
-        let color = if fits { Color32::WHITE } else { t.text };
+        let value = p.layout_no_wrap(format::size(bar.value()), semibold(11.5), t.text);
+        let y = shape.top() - 10.0;
+        let color = t.text;
         let half = value.size().x / 2.0;
         let x = middle.clamp(plot.left() + half, plot.right() - half);
         let at = pos2(x, y.max(rect.top() + 6.0)) - value.size() / 2.0;

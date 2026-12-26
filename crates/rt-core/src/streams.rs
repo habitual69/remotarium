@@ -107,6 +107,11 @@ impl Streams {
         self.0.old.lock().await.extend(old);
     }
 
+    /// The folders that something plays from. `None` while that changes.
+    pub fn folders(&self) -> Option<Vec<Location>> {
+        Some(self.0.servers.try_lock().ok()?.keys().cloned().collect())
+    }
+
     pub async fn is_empty(&self) -> bool {
         self.0.servers.lock().await.is_empty() && self.0.old.lock().await.is_empty()
     }

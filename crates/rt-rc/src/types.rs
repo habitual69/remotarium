@@ -69,6 +69,11 @@ pub struct Transferring {
     pub bytes: i64,
     pub size: i64,
     pub speed_avg: f64,
+    /// Where it comes from and goes to. Empty for what is only read or written.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub src_fs: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dst_fs: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +81,16 @@ pub struct Transferred {
     pub name: String,
     #[serde(default)]
     pub error: String,
+    #[serde(default)]
+    pub bytes: i64,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default, rename = "srcFs")]
+    pub src_fs: String,
+    #[serde(default, rename = "dstFs")]
+    pub dst_fs: String,
+    #[serde(default)]
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]

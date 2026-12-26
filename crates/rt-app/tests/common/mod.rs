@@ -157,6 +157,8 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
         "serve/start" => json!({ "id": "web-1", "addr": "127.0.0.1:47611" }),
         "job/batch" => json!({ "jobid": 1, "executeId": "x" }),
         "job/status" => json!({ "finished": false, "executeId": "x" }),
+        // Nobody plays anything, except where a picture pretends it.
+        "core/stats" if body["group"] == "global_stats" => json!({}),
         "core/stats" => json!({
             "bytes": 3_543_348_019_i64, "totalBytes": 5_153_960_755_i64, "transfers": 61,
             "totalTransfers": 94, "speed": 13_002_342.4, "eta": 118,
