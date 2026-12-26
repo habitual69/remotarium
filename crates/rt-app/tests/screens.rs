@@ -794,6 +794,15 @@ fn screens_match_their_pictures() {
             h.query_by_label("Client ID (optional)").is_some()
         });
         shot(&mut h, "add_remote");
+        h.get_by_label("Encrypt/Decrypt a remote").click();
+        h.run_steps(4);
+        h.get_by_label("Show places").click();
+        until(&mut h, "the remotes", |h| {
+            h.query_by_label("vault:").is_some()
+        });
+        shot(&mut h, "add_crypt");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
 
         tools(&mut h, &mut shot);
 

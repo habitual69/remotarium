@@ -1,4 +1,7 @@
-use crate::{Field, FieldKind, Form, Values};
+use crate::{
+    Field, FieldKind, Form, Values,
+    places::{parts_problem, place_problem},
+};
 
 impl Form {
     /// Problems by option name, in the order the fields are shown.
@@ -19,6 +22,11 @@ impl Field {
                 .option
                 .required
                 .then(|| format!("Enter {}", article(&self.label())));
+        }
+        match self.kind {
+            FieldKind::Place => return place_problem(v),
+            FieldKind::Places { named } => return parts_problem(v, named),
+            _ => {}
         }
         let ok = match self.kind {
             FieldKind::Number => v.parse::<i64>().is_ok(),

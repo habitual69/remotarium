@@ -17,6 +17,12 @@ pub enum FieldKind {
     Size,
     /// `true`, `false` or `unset`.
     Tristate,
+    /// A remote or a folder.
+    Place,
+    /// Several of them, each with a name or a way to use it.
+    Places {
+        named: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +81,7 @@ impl Form {
         // 2 is rclone's flag for "not in the configurator".
         let shown = p.options.iter().filter(|o| o.hide & 2 == 0);
         Self {
-            fields: shown.cloned().map(question).collect(),
+            fields: shown.map(|o| field_of(&p.name, o)).collect(),
         }
     }
 
@@ -101,6 +107,27 @@ impl Form {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     }
+}
+
+fn field_of(provider: &str, o: &ProviderOption) -> Field {
+    let mut field = question(o.clone());
+    // Those that are built on other remotes all call it one of these.
+    match o.name.as_str() {
+        "remote" => field.kind = FieldKind::Place,
+        "upstreams" => {
+            let named = provider == "combine";
+            field.kind = FieldKind::Places { named };
+            // rclone explains how to write them in one line, which nobody has to do here.
+            field.summary = match named {
+                true => "Each of them becomes a folder in the new remote.",
+                false => "Their contents are shown together, as one.",
+            }
+            .into();
+            field.details.clear();
+        }
+        _ => {}
+    }
+    field
 }
 
 /// A single option as a field. Also used for rclone's follow-up questions.

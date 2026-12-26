@@ -1,5 +1,9 @@
 //! Draws an rclone option as the control that suits it.
-use crate::theme::{CONTROL, FIELD, Tokens, regular, semibold};
+use super::place_field::{Want, place, several};
+use crate::{
+    folders::Folders,
+    theme::{CONTROL, FIELD, Tokens, regular, semibold},
+};
 use eframe::egui::{self, Align2, AsIdSalt, ComboBox, Response, RichText, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rt_forms::{Field, FieldKind, Values};
@@ -18,7 +22,14 @@ pub fn dropdown<'a>(id: impl AsIdSalt, chosen: impl Into<String>) -> ComboBox<'a
 
 /// Draws a field with its label, help and problem.
 /// `stored` marks a saved password, which is never shown.
-pub fn field(ui: &mut Ui, f: &Field, values: &mut Values, problem: Option<&str>, stored: bool) {
+pub fn field(
+    ui: &mut Ui,
+    f: &Field,
+    values: &mut Values,
+    problem: Option<&str>,
+    stored: bool,
+    from: &Folders,
+) {
     let mut label = f.label();
     if !f.option.required && !matches!(f.kind, FieldKind::Toggle) {
         label.push_str(" (optional)");
@@ -30,7 +41,7 @@ pub fn field(ui: &mut Ui, f: &Field, values: &mut Values, problem: Option<&str>,
     };
     ui.push_id(&f.option.name, |ui| {
         labelled(ui, &label, &f.summary, &f.details, problem, |ui| {
-            control(ui, f, values, &hint)
+            control(ui, f, values, &hint, from)
         });
     });
 }
@@ -90,8 +101,21 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, password: bool) -> Res
     )
 }
 
-fn control(ui: &mut Ui, f: &Field, values: &mut Values, hint: &str) -> Response {
+fn control(ui: &mut Ui, f: &Field, values: &mut Values, hint: &str, from: &Folders) -> Response {
     let name = &f.option.name;
+    if matches!(f.kind, FieldKind::Place | FieldKind::Places { .. }) {
+        let mut text = values.get(name).cloned().unwrap_or_default();
+        let before = text.clone();
+        let r = match f.kind {
+            FieldKind::Places { named } => several(ui, name, &mut text, named, from),
+            _ => place(ui, name, &mut text, Want::Folder, from),
+        };
+        // An untouched field is not sent.
+        if text != before {
+            values.insert(name.clone(), text);
+        }
+        return r;
+    }
     let current = f.value(values).to_owned();
     let mut chosen = None;
     let choices: Vec<_> = match f.kind {

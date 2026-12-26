@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     dialogs::{Dialog, fold},
+    folders::Folders,
     state::{Screen, State, advice, sentence},
     theme::{CONTROL, EDGE, FIELD, Tokens, regular, semibold},
     widgets::{
@@ -22,7 +23,7 @@ use rt_core::{
     rc::types::Provider,
     remotes::{RemoteError, RemoteWizard, Step},
 };
-use rt_forms::{Field, FieldKind, Form, Values, question};
+use rt_forms::{Field, FieldKind, Form, Values, parts_of, question};
 use std::sync::Arc;
 use tokio::task::AbortHandle;
 
@@ -113,6 +114,25 @@ impl Editor {
     fn problems(&self) -> Vec<(String, String)> {
         let mut all = self.form.validate(&self.values);
         all.retain(|(name, _)| !self.keeps(name));
+        for f in &self.form.fields {
+            let value = f.value(&self.values);
+            let places = match f.kind {
+                FieldKind::Place => vec![value.to_owned()],
+                FieldKind::Places { named } => {
+                    let parts = parts_of(value, named).into_iter();
+                    parts.map(|p| p.place).collect()
+                }
+                _ => continue,
+            };
+            let own = |p: &String| {
+                Location::parse(p)
+                    .is_some_and(|l| !l.is_local() && l.root_name() == self.name.trim())
+            };
+            if places.iter().any(own) {
+                let text = "A remote can't be built on itself. Choose another one.";
+                all.push((f.option.name.clone(), text.into()));
+            }
+        }
         all
     }
     fn keeps(&self, name: &str) -> bool {
@@ -480,6 +500,7 @@ enum Act {
 fn editor(ui: &mut Ui, s: &mut State) {
     let providers = s.providers.clone();
     let taken: Vec<_> = s.places.remotes.iter().map(|r| r.name.clone()).collect();
+    let from = &s.folders;
     let Some(e) = &mut s.editor else { return };
     let mut todo = None;
     let main = if e.stored.is_none() {
@@ -517,7 +538,7 @@ fn editor(ui: &mut Ui, s: &mut State) {
             });
         page(ui, "wizard", |ui| match (&e.provider, providers.as_ref()) {
             (None, Some(all)) => popular(ui, e, all, &taken),
-            _ => stage(ui, e, &mut todo),
+            _ => stage(ui, e, from, &mut todo),
         });
     });
     match todo {
@@ -654,7 +675,7 @@ fn popular(ui: &mut Ui, e: &mut Editor, all: &[Provider], taken: &[String]) {
     }
 }
 
-fn stage(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+fn stage(ui: &mut Ui, e: &mut Editor, from: &Folders, todo: &mut Option<Act>) {
     let Some(p) = &e.provider else { return };
     let title = match &e.stored {
         Some(_) => format!("Edit {}", e.name),
@@ -664,10 +685,10 @@ fn stage(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
     block(ui, |ui| {
         heading(ui, icon::CLOUD, &title, &about, |_| {});
     });
-    block(ui, |ui| step(ui, e, todo));
+    block(ui, |ui| step(ui, e, from, todo));
 }
 
-fn step(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+fn step(ui: &mut Ui, e: &mut Editor, from: &Folders, todo: &mut Option<Act>) {
     let t = Tokens::of(ui);
     if let Some(err) = &e.error {
         let text = advice(err).map_or_else(|| sentence(err), str::to_owned);
@@ -714,14 +735,14 @@ fn step(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
             // This question is the whole page, so do not hide part of it.
             shown.summary = format!("{}\n{}", shown.summary, std::mem::take(&mut shown.details));
             ui.push_id(&field.option.name, |ui| {
-                option_form::field(ui, &shown, values, problem.as_deref(), false);
+                option_form::field(ui, &shown, values, problem.as_deref(), false, from);
             });
         }
-        Stage::Form => form(ui, e),
+        Stage::Form => form(ui, e, from),
     }
 }
 
-fn form(ui: &mut Ui, e: &mut Editor) {
+fn form(ui: &mut Ui, e: &mut Editor, from: &Folders) {
     if e.stored.is_none() {
         let help = "Shown in Remotarium and used by rclone.";
         let before = e.name.clone();
@@ -742,7 +763,7 @@ fn form(ui: &mut Ui, e: &mut Editor) {
             let name = &fields[i].option.name;
             let problem = problems.iter().find(|p| p.0 == *name).map(|p| p.1.as_str());
             let stored = e.keeps(name);
-            option_form::field(ui, &fields[i], &mut e.values, problem, stored);
+            option_form::field(ui, &fields[i], &mut e.values, problem, stored, from);
         });
     };
     draw(ui, e, false);

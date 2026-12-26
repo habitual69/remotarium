@@ -227,3 +227,5 @@ Postponed:
 - folders are read when a list shows them and kept for a minute — cost if wrong: a new folder appears a little later
 - a command that only reads starts with the folder open in Files, or with the only remote; one that changes files starts empty, because a deletion must not begin with a guess — cost if wrong: one line in `open_form`
 - special commands and storage classes come from what rclone tells about the type of storage; Azure's four classes are written down here, since rclone has no list of them — cost if wrong: typing still works
+- a storage type is built on others if rclone calls its option `remote` or `upstreams`; a test holds this against the descriptions of all types — cost if wrong: a plain text field
+- a place without a colon or a slash is refused there, because rclone would silently use a folder of that name next to itself — cost if wrong: `./name` has to be typed for such a folder

@@ -231,6 +231,106 @@ fn a_folder_that_cannot_be_read_can_be_tried_again() {
     until(&mut h, "the folder", |h| sees(h, "notes.txt"));
 }
 
+/// The empty form for a new remote of this type.
+fn new_remote(h: &mut Ui, kind: &str) {
+    h.state_mut().state.screen = Screen::Remotes;
+    h.run_steps(3);
+    press(h, "Add a remote");
+    until(h, "all types", |h| h.query_by_label(kind).is_some());
+    press(h, kind);
+}
+fn added(h: &mut Ui) {
+    press(h, "Add remote");
+    until(h, "its files", |h| {
+        let s = &h.state().state;
+        s.screen == Screen::Files && s.pane(Side::Left).tab().listing == Listing::Ready
+    });
+}
+fn names(h: &Ui) -> Vec<String> {
+    let t = h.state().state.pane(Side::Left).tab();
+    let name = |&i: &usize| t.rows[i].entry.name.clone();
+    t.shown.iter().map(name).collect()
+}
+
+#[test]
+fn a_remote_that_encrypts_another_offers_the_others() {
+    let env = cloud();
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    new_remote(&mut h, "Encrypt/Decrypt a remote");
+    list_places(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "Photos");
+    press(&mut h, "Use this folder");
+    fill(&mut h, "Password", "secret");
+    added(&mut h);
+    assert!(env.config().contains("remote = box:Photos"));
+
+    // One that is built on itself would never answer.
+    h.state_mut().state.screen = Screen::Remotes;
+    h.state_mut().state.edit_remote("vault".into());
+    until(&mut h, "the form", |h| h.query_by_label("Save").is_some());
+    h.get_by_label("Remote").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    fill(&mut h, "Remote", "vault:x");
+    press(&mut h, "Save");
+    assert!(sees(&h, "can't be built on itself"));
+}
+
+#[test]
+fn remotes_made_of_several_are_put_together_from_lists() {
+    let env = cloud();
+    env.file("cloud/My films/film.mkv", "x");
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    let last = |h: &mut Ui| {
+        h.get_all_by_label("Show places").last().unwrap().click();
+        h.run_steps(4);
+    };
+    let another = |h: &mut Ui| {
+        h.get_by_label_contains("Add another folder")
+            .click_accesskit();
+        h.run_steps(6);
+    };
+    new_remote(&mut h, "Union merges the contents of several upstream fs");
+    last(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "Photos");
+    press(&mut h, "Use this folder");
+    another(&mut h);
+    last(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "My films");
+    press(&mut h, "Use this folder");
+    h.get_all_by_label("Allowed").last().unwrap().click();
+    h.run_steps(4);
+    choose(&mut h, "Read only");
+    added(&mut h);
+    let line = r#"upstreams = box:Photos "box:My films:ro""#;
+    assert!(env.config().contains(line), "{}", env.config());
+    assert_eq!(names(&h), ["2025", "2026", "film.mkv"]);
+
+    // Here each has a name, which is that of the folder unless another is typed.
+    new_remote(&mut h, "Combine several remotes into one");
+    last(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "Photos");
+    press(&mut h, "Use this folder");
+    another(&mut h);
+    last(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "My films");
+    press(&mut h, "Use this folder");
+    fill(&mut h, "Shown as", "Cinema");
+    another(&mut h);
+    press(&mut h, "Remove");
+    added(&mut h);
+    let line = r#"upstreams = Photos=box:Photos "Cinema=box:My films""#;
+    assert!(env.config().contains(line), "{}", env.config());
+    assert_eq!(names(&h), ["Cinema", "Photos"]);
+}
+
 #[test]
 fn fields_offer_what_fits() {
     let env = cloud();

@@ -1,4 +1,4 @@
-use rt_forms::{FieldKind, Form, Values};
+use rt_forms::{FieldKind, Form, Part, Values, parts_of, write_parts};
 use rt_rc::types::Provider;
 
 fn providers() -> Vec<Provider> {
@@ -81,6 +81,94 @@ fn password_fields_are_masked() {
         let field = f.fields.iter().find(|f| f.option.name == option).unwrap();
         assert_eq!(field.kind, want, "{kind} {option}");
     }
+}
+
+#[test]
+fn remotes_built_on_others_ask_for_places() {
+    for p in &providers() {
+        for f in Form::from_provider(p).fields {
+            let help = f.option.help.to_lowercase();
+            // How rclone describes such an option, whatever its name is.
+            let other = f.option.name == "remote" || help.contains("remote:path");
+            let want = match (p.name.as_str(), other) {
+                ("combine", true) => FieldKind::Places { named: true },
+                ("union", _) if f.option.name == "upstreams" => FieldKind::Places { named: false },
+                (_, true) => FieldKind::Place,
+                (_, false) => continue,
+            };
+            assert_eq!(f.kind, want, "{} {}", p.name, f.option.name);
+        }
+    }
+}
+
+#[test]
+fn places_are_checked() {
+    let one = |kind: &str, name: &str, v: &str| {
+        let f = form(kind);
+        let field = f.fields.iter().find(|f| f.option.name == name).unwrap();
+        field.problem(&values(&[(name, v)])).unwrap_or_default()
+    };
+    for good in ["gdrive:", "gdrive:a b", "/srv", "D:\\a", ":s3,env_auth:b"] {
+        assert_eq!(one("crypt", "remote", good), "", "{good}");
+    }
+    // rclone would make a folder of this name next to itself.
+    assert!(one("crypt", "remote", "gdrive").contains("“gdrive:”"));
+    assert!(one("union", "upstreams", "a: gdrive").contains("“gdrive:”"));
+    assert!(one("union", "upstreams", "").starts_with("Enter the"));
+    assert_eq!(one("combine", "upstreams", "a=x: b=x:"), "");
+    assert!(one("combine", "upstreams", "a=x: a=y:").contains("two folders"));
+    assert!(one("combine", "upstreams", "a=").contains("for “a”"));
+}
+
+#[test]
+fn several_places_are_read_and_written() {
+    let part = |name: &str, place: &str, mode: &str| Part {
+        name: name.into(),
+        place: place.into(),
+        mode: mode.into(),
+    };
+    for (named, text, parts) in [
+        (false, "", vec![]),
+        (
+            false,
+            "a: b:c",
+            vec![part("", "a:", ""), part("", "b:c", "")],
+        ),
+        (
+            false,
+            r#""a:b c:ro" D:\x:nc b::writeback"#,
+            vec![
+                part("", "a:b c", "ro"),
+                part("", "D:\\x", "nc"),
+                part("", "b:", "writeback"),
+            ],
+        ),
+        (false, "a:ro", vec![part("", "a:ro", "")]),
+        (
+            true,
+            r#""my x=a:b c" y=b,z=true:"#,
+            vec![part("my x", "a:b c", ""), part("y", "b,z=true:", "")],
+        ),
+        (
+            false,
+            r#""a,url=""http://b"":c""#,
+            vec![part("", r#"a,url="http://b":c"#, "")],
+        ),
+    ] {
+        assert_eq!(parts_of(text, named), parts, "{text}");
+        assert_eq!(write_parts(&parts, named), text);
+    }
+    // More room than needed, and a name that was left out.
+    assert_eq!(parts_of(" a:   b: ", false).len(), 2);
+    let all = [
+        part("", "gdrive:", ""),
+        part("", "a:Photos/2026/", ""),
+        part("", "", ""),
+    ];
+    assert_eq!(
+        write_parts(&all, true),
+        "gdrive=gdrive: 2026=a:Photos/2026/"
+    );
 }
 
 #[test]

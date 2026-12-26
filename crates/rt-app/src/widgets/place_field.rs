@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use rt_core::location::Location;
+use rt_forms::{Part, parts_of, write_parts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Want {
@@ -475,6 +476,85 @@ fn entry(ui: &mut Ui, item: &Item, marked: bool) -> bool {
     }
     line(ui, room, &item.name, regular(13.5), t.text);
     r.clicked()
+}
+
+/// How rclone may use a folder that is one of several.
+const MODES: [(&str, &str); 4] = [
+    ("", "Read and write"),
+    ("ro", "Read only"),
+    ("nc", "No new files"),
+    ("writeback", "Also save here what is read"),
+];
+
+/// Several folders in one value, below each other. Each has a name, or a way to use it.
+pub fn several(ui: &mut Ui, id: &str, value: &mut String, named: bool, from: &Folders) -> Response {
+    ui.push_id(id, |ui| {
+        let t = Tokens::of(ui);
+        let key = ui.scope_id().with("parts");
+        // Kept as they are on screen, also the empty ones, as long as they mean the same.
+        let kept: Option<Vec<Part>> = ui.data(|d| d.get_temp(key));
+        let kept = kept.filter(|k| write_parts(k, named) == *value);
+        let mut parts = kept.unwrap_or_else(|| parts_of(value, named));
+        if parts.is_empty() {
+            parts.push(Part::default());
+        }
+        let many = parts.len() > 1;
+        let mut gone = None;
+        let mut first: Option<Response> = None;
+        for (i, part) in parts.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    let end = if many { 38.0 } else { 0.0 };
+                    let size = vec2(ui.available_width() - end, CONTROL);
+                    let field = |ui: &mut Ui| place(ui, "at", &mut part.place, Want::Folder, from);
+                    let r = ui.allocate_ui(size, field).inner;
+                    first.get_or_insert(r);
+                    if many && glass::round_button(ui, icon::X, 30.0, "Remove").clicked() {
+                        gone = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let label = if named { "Shown as" } else { "Allowed" };
+                    let label = RichText::new(label).font(regular(13.0));
+                    let label = ui.label(label.color(t.muted));
+                    if named {
+                        let hint = Part {
+                            name: String::new(),
+                            ..part.clone()
+                        };
+                        let hint = hint.called().to_owned();
+                        super::option_form::input(ui, &mut part.name, &hint, false)
+                            .labelled_by(label.id);
+                        return;
+                    }
+                    let now = MODES.iter().find(|(m, _)| *m == part.mode);
+                    let list = dropdown("mode", now.map_or("", |(_, text)| *text));
+                    let list = list.width(ui.available_width()).show_ui(ui, |ui| {
+                        for (mode, text) in MODES {
+                            if ui.selectable_label(mode == part.mode, text).clicked() {
+                                part.mode = mode.into();
+                            }
+                        }
+                    });
+                    list.response.labelled_by(label.id);
+                });
+                ui.add_space(8.0);
+            });
+        }
+        if let Some(i) = gone {
+            parts.remove(i);
+        }
+        if ui
+            .button(format!("{}  Add another folder", icon::PLUS))
+            .clicked()
+        {
+            parts.push(Part::default());
+        }
+        *value = write_parts(&parts, named);
+        ui.data_mut(|d| d.insert_temp(key, parts));
+        first.expect("there is always one")
+    })
+    .inner
 }
 
 /// A folder, and the name of a file that will be in it.
