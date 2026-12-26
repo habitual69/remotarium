@@ -4,7 +4,7 @@ use crate::widgets::glass::tile;
 use crate::{
     dialogs::{Dialog, shares::Form},
     state::{Screen, State, sentence},
-    theme::{Tokens, regular, semibold},
+    theme::{CONTROL, Tokens, regular, semibold},
 };
 use eframe::egui::{Align, Color32, Frame, Label, Layout, Margin, RichText, ScrollArea, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -201,7 +201,7 @@ fn row(ui: &mut Ui, m: &Share) -> Option<Act> {
     let (text, color) = status(m, t);
     tile(t).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let size = vec2(ui.available_width(), 30.0);
+        let size = vec2(ui.available_width(), CONTROL);
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             let off = matches!(m.state, ShareState::Off | ShareState::Failed(_));
             if off && icon_button(ui, icon::TRASH, "Remove").clicked() {

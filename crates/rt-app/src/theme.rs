@@ -1,7 +1,7 @@
 //! Every color, size and font used by the app.
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke,
-    TextStyle, Theme, vec2,
+    self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin,
+    Stroke, TextStyle, Theme, vec2,
 };
 use std::sync::Arc;
 
@@ -107,8 +107,14 @@ impl Tokens {
 }
 
 pub const ROW: f32 = 30.0;
-/// Of rows and boxes inside cards. Buttons and text fields are round at their ends.
+/// The height of buttons and text fields.
+pub const CONTROL: f32 = 38.0;
+/// Between the edge of a text field and its text.
+pub const FIELD: Margin = Margin::symmetric(14, 10);
+/// Of rows and boxes inside cards.
 pub const RADIUS: u8 = 10;
+/// Of buttons, text fields and choices.
+pub const EDGE: u8 = 12;
 pub const PILL: u8 = 15;
 /// Of cards.
 pub const ROUND: u8 = 20;
@@ -145,8 +151,12 @@ pub fn install(ctx: &Context) {
             ]
             .into();
             s.spacing.item_spacing = vec2(8.0, 6.0);
-            s.spacing.button_padding = vec2(14.0, 6.0);
-            s.spacing.interact_size.y = 30.0;
+            s.spacing.button_padding = vec2(16.0, 9.0);
+            s.spacing.interact_size.y = CONTROL;
+            s.spacing.icon_width = 18.0;
+            s.spacing.icon_width_inner = 11.0;
+            s.spacing.icon_spacing = 9.0;
+            s.spacing.combo_height = 320.0;
 
             let v = &mut s.visuals;
             v.panel_fill = t.bg;
@@ -174,7 +184,7 @@ pub fn install(ctx: &Context) {
                 state.weak_bg_fill = fill;
                 state.bg_stroke = Stroke::new(1.0, border);
                 state.fg_stroke = Stroke::new(1.0, t.text);
-                state.corner_radius = CornerRadius::same(PILL);
+                state.corner_radius = CornerRadius::same(EDGE);
                 state.expansion = 0.0;
             }
         });

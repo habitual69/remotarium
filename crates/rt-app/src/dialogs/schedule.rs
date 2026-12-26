@@ -5,9 +5,9 @@ use crate::{
     format,
     screens::shell::primary_button,
     theme::{Tokens, semibold},
-    widgets::option_form::{error_text, input},
+    widgets::option_form::{dropdown, error_text, input},
 };
-use eframe::egui::{ComboBox, RichText, Ui};
+use eframe::egui::{RichText, Ui};
 use jiff::ZonedDateTime;
 use rt_core::{
     jobs::{Existing, JobKind},
@@ -187,7 +187,7 @@ impl Plan {
 
 pub(super) fn show(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) -> Done {
     title(ui, &format!("Schedule {}", d.task.name));
-    transfer::scrolled(ui, 60.0, |ui| fields(ui, d, now));
+    transfer::scrolled(ui, 30.0, |ui| fields(ui, d, now));
     let ready = d.is_ready(now);
     if let Some(e) = &d.error {
         error_text(ui, e);
@@ -214,9 +214,8 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
     ui.horizontal(|ui| {
         let label = ui.label("How often");
         let name = |s: Shape| Shape::ALL.iter().find(|(x, _)| *x == s).map_or("", |x| x.1);
-        ComboBox::from_id_salt("shape")
-            .width(220.0)
-            .selected_text(name(d.shape))
+        dropdown("shape", name(d.shape))
+            .width(240.0)
             .show_ui(ui, |ui| {
                 for (shape, text) in Shape::ALL {
                     ui.selectable_value(&mut d.shape, shape, text);
@@ -228,8 +227,7 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
     let number = |ui: &mut Ui, id: &str, value: &mut u8, all: &[u8], unit: &str| {
         ui.horizontal(|ui| {
             let label = ui.label("Every");
-            ComboBox::from_id_salt(id)
-                .selected_text(format!("{value} {unit}"))
+            dropdown(id, format!("{value} {unit}"))
                 .show_ui(ui, |ui| {
                     for n in all {
                         ui.selectable_value(value, *n, format!("{n} {unit}"));
@@ -257,8 +255,7 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
                     Some(n) => format!("day {n}"),
                     None => "the last day".into(),
                 };
-                ComboBox::from_id_salt("day")
-                    .selected_text(name(d.day))
+                dropdown("day", name(d.day))
                     .show_ui(ui, |ui| {
                         // Later days don't exist in every month.
                         for day in (1..=28).map(Some).chain([None]) {

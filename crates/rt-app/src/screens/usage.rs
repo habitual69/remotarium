@@ -1,21 +1,22 @@
 //! What takes up space, folder by folder.
 use super::{
     shell::{line, primary_button},
-    tools::View,
+    tools::{Tool, View, page, tools},
 };
 use crate::{
     dialogs::waiting,
     format,
     state::{Screen, State, sentence},
-    theme::{RADIUS, Tokens, regular, semibold},
+    theme::{CONTROL, RADIUS, Tokens, regular, semibold},
     widgets::{
         command_form::place,
-        option_form::{error_text, labelled},
+        glass::{GAP, block, card, heading},
+        option_form::error_text,
     },
 };
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Sense, Ui,
-    pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{
@@ -70,14 +71,36 @@ enum Act {
 pub fn show(ui: &mut Ui, s: &mut State) {
     let open = s.open_places();
     let mut act = None;
-    egui::CentralPanel::no_frame().show(ui, |ui| {
-        Frame::new()
-            .inner_margin(Margin::symmetric(24, 18))
-            .show(ui, |ui| {
-                ui.set_max_width(760.0);
-                act = body(ui, &mut s.tools.usage, &open);
-            });
-    });
+    let u = &mut s.tools.usage;
+    ui.spacing_mut().item_spacing.y = GAP;
+    block(ui, |ui| ask(ui, u, &open, &mut act));
+    if u.live.is_some() {
+        card(ui, false, |ui| {
+            let inside = Frame::new().inner_margin(Margin::symmetric(20, 16));
+            inside.show(ui, |ui| found(ui, u, &mut act));
+        });
+    } else {
+        // Whole remotes and drives, ready to be looked at.
+        let remotes = s.places.remotes.iter().map(|r| Location::remote(&r.name));
+        let all = remotes.zip(std::iter::repeat(icon::CLOUD));
+        let local = s.places.local.iter().cloned();
+        let all: Vec<_> = all
+            .chain(local.zip(std::iter::repeat(icon::HARD_DRIVES)))
+            .collect();
+        let names: Vec<_> = all.iter().map(|(at, _)| at.display()).collect();
+        let chosen = page(ui, "places", |ui| {
+            tools(ui, all.len(), |i| Tool {
+                glyph: all[i].1,
+                name: &names[i],
+                say: format!("Add up {}", names[i]),
+                about: "Add up everything in it.".into(),
+            })
+        });
+        if let Some(i) = chosen {
+            u.place = all[i].0.full();
+            act = Some(Act::Start);
+        }
+    }
     match act {
         None => {}
         Some(Act::Start) => s.start_usage(),
@@ -94,28 +117,41 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
 }
 
-fn body(ui: &mut Ui, u: &mut Form, open: &[(String, String)]) -> Option<Act> {
-    let t = Tokens::of(ui);
-    let mut act = None;
-    ui.label(RichText::new("What takes up space").font(semibold(18.0)));
-    ui.add_space(8.0);
-    labelled(ui, "Folder", "", "", None, |ui| {
-        place(ui, "place", &mut u.place, "gdrive:Photos", open)
-    });
-    let running = |l: &Live<Tree>| !l.get().done && l.is_running();
-    let running = u.live.as_ref().is_some_and(running);
-    ui.horizontal(|ui| {
+/// `Live` still adds up.
+fn is_running(u: &Form) -> bool {
+    u.live
+        .as_ref()
+        .is_some_and(|l| !l.get().done && l.is_running())
+}
+
+fn ask(ui: &mut Ui, u: &mut Form, open: &[(String, String)], act: &mut Option<Act>) {
+    let running = is_running(u);
+    let about = "Adds up the sizes, folder by folder. Nothing is changed.";
+    let glyph = icon::CHART_PIE_SLICE;
+    heading(ui, glyph, "What takes up space", about, |_| {});
+    ui.add_space(12.0);
+    let label = ui.label(RichText::new("Folder").font(semibold(13.5)));
+    let size = vec2(ui.available_width(), CONTROL);
+    let from_right = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(size, from_right, |ui| {
         if running {
             if ui.button("Stop").clicked() {
-                act = Some(Act::Stop);
+                *act = Some(Act::Stop);
             }
         } else if primary_button(ui, "Add up the sizes").clicked() {
-            act = Some(Act::Start);
+            *act = Some(Act::Start);
         }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            place(ui, "place", &mut u.place, "gdrive:Photos", open).labelled_by(label.id);
+        });
     });
-    let Some(live) = &u.live else { return act };
+}
+
+fn found(ui: &mut Ui, u: &Form, act: &mut Option<Act>) {
+    let t = Tokens::of(ui);
+    let running = is_running(u);
+    let Some(live) = &u.live else { return };
     let tree = live.get();
-    ui.add_space(12.0);
     if let Some(e) = &tree.error {
         let text = "Not everything could be read, so there may be more.";
         ui.label(RichText::new(text).color(t.danger));
@@ -129,13 +165,13 @@ fn body(ui: &mut Ui, u: &mut Form, open: &[(String, String)]) -> Option<Act> {
     ui.horizontal_wrapped(|ui| {
         let mut up = String::new();
         if ui.link(&u.top).clicked() {
-            act = Some(Act::Go(String::new()));
+            *act = Some(Act::Go(String::new()));
         }
         for part in u.at.split('/').filter(|p| !p.is_empty()) {
             up = join(&up, part);
             ui.label(RichText::new(icon::CARET_RIGHT).color(t.muted));
             if ui.link(part).clicked() {
-                act = Some(Act::Go(up.clone()));
+                *act = Some(Act::Go(up.clone()));
             }
         }
     });
@@ -151,7 +187,7 @@ fn body(ui: &mut Ui, u: &mut Form, open: &[(String, String)]) -> Option<Act> {
             let at = u.at.split('/').filter(|p| !p.is_empty());
             let at = at.fold(top, |l, p| l.join(p));
             if ui.button("Open in Files").clicked() {
-                act = Some(Act::Files(at));
+                *act = Some(Act::Files(at));
             }
         }
     });
@@ -166,14 +202,13 @@ fn body(ui: &mut Ui, u: &mut Form, open: &[(String, String)]) -> Option<Act> {
     ScrollArea::vertical()
         .id_salt(("parts", &u.at))
         .auto_shrink([false, false])
-        .show_rows(ui, 28.0, parts.len(), |ui, range| {
+        .show_rows(ui, 40.0, parts.len(), |ui, range| {
             for p in &parts[range] {
                 if part(ui, p, size, most) {
-                    act = Some(Act::Go(join(&u.at, &p.name)));
+                    *act = Some(Act::Go(join(&u.at, &p.name)));
                 }
             }
         });
-    act
 }
 
 /// One line with a bar behind its size. Returns whether to open it.
@@ -191,7 +226,7 @@ fn part(ui: &mut Ui, p: &Part, whole: u64, most: u64) -> bool {
     } else {
         Sense::hover()
     };
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), sense);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), sense);
     let share = p.size as f32 / whole.max(1) as f32;
     let text = format!("{}, {:.0} %", format::size(p.size as i64), share * 100.0);
     let label = format!("{name}, {text}");
@@ -205,11 +240,11 @@ fn part(ui: &mut Ui, p: &Part, whole: u64, most: u64) -> bool {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(RADIUS), t.raised);
     }
-    let (y, bar) = (rect.center().y, 190.0);
+    let (y, bar) = (rect.center().y, (rect.width() * 0.32).max(120.0));
     let glyph = if p.is_dir { icon::FOLDER } else { icon::FILE };
     let at = pos2(rect.left() + 8.0, y);
     ui.painter()
-        .text(at, Align2::LEFT_CENTER, glyph, regular(16.0), t.muted);
+        .text(at, Align2::LEFT_CENTER, glyph, regular(18.0), t.muted);
     let right = rect.right() - 130.0;
     let track = Rect::from_min_max(pos2(right - bar, y - 4.0), pos2(right, y + 4.0));
     ui.painter()
@@ -232,6 +267,6 @@ fn part(ui: &mut Ui, p: &Part, whole: u64, most: u64) -> bool {
         pos2(rect.left() + 34.0, rect.top()),
         pos2(track.left() - 12.0, rect.bottom()),
     );
-    line(ui, room, &name, regular(13.5), t.text);
+    line(ui, room, &name, regular(14.0), t.text);
     r.clicked()
 }

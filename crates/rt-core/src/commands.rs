@@ -468,6 +468,9 @@ pub fn is_secret(name: &str) -> bool {
     known && !harmless.contains(&name) && !name.ends_with("client-credentials")
 }
 
+/// Stands for what is not filled in.
+const GAP: &str = "…";
+
 type Words = (Vec<String>, Vec<(String, String)>);
 
 impl Call {
@@ -528,6 +531,11 @@ impl Call {
 
     /// The arguments, and what goes into the environment.
     fn words(&self) -> Result<Words, CallError> {
+        self.words_so_far(false)
+    }
+
+    /// `open` leaves a gap for what is not filled in yet.
+    fn words_so_far(&self, open: bool) -> Result<Words, CallError> {
         let mut args: Vec<_> = self.path.split_whitespace().map(str::to_owned).collect();
         let mut env = vec![];
         let more = Options::parse(&self.more)?;
@@ -536,7 +544,10 @@ impl Call {
         if let Some(name) = needs(&self.path)
             && !flags.iter().any(|(n, v)| n == name && !v.trim().is_empty())
         {
-            return Err(CallError::Missing(name.replace('-', " ")));
+            if !open {
+                return Err(CallError::Missing(name.replace('-', " ")));
+            }
+            args.push(format!("--{name}={GAP}"));
         }
         for (name, value) in flags {
             if let Some(why) = refused(&name) {
@@ -568,7 +579,10 @@ impl Call {
         for (i, (p, value)) in self.params.iter().enumerate() {
             let empty = value.trim().is_empty();
             if empty && (!p.optional || last.is_some_and(|l| l > i)) {
-                return Err(CallError::Missing(p.name.clone()));
+                if !open {
+                    return Err(CallError::Missing(p.name.clone()));
+                }
+                args.push(GAP.into());
             }
             match (empty, p.many) {
                 (true, _) => {}
@@ -591,9 +605,9 @@ impl Call {
         }
     }
 
-    /// As one would type it. Secrets are left out.
+    /// As one would type it. Secrets are left out, and gaps show what is missing.
     pub fn text(&self) -> String {
-        let (args, env) = match self.words() {
+        let (args, env) = match self.words_so_far(true) {
             Ok(w) => w,
             Err(_) => (vec![self.path.clone()], vec![]),
         };
@@ -602,7 +616,10 @@ impl Call {
             format!("--{}=…", name.to_lowercase())
         });
         let args = args.iter().filter(|a| *a != "--");
-        let args = args.map(|a| Shell::HERE.quote(a));
+        let args = args.map(|a| match a.ends_with(GAP) {
+            true => a.clone(),
+            false => Shell::HERE.quote(a),
+        });
         let words: Vec<_> = std::iter::once("rclone".into())
             .chain(args)
             .chain(hidden)
@@ -958,7 +975,7 @@ mod tests {
 
     #[test]
     fn secrets_stay_out_of_arguments() {
-        let c = Call {
+        let mut c = Call {
             more: "--sftp-pass hunter2 --max-depth 1".into(),
             ..call("lsf", &["x:"])
         };
@@ -966,6 +983,10 @@ mod tests {
         assert_eq!(args, ["lsf", "--max-depth=1", "--", "x:"]);
         assert_eq!(env, [("RCLONE_SFTP_PASS".into(), "hunter2".into())]);
         assert_eq!(c.text(), "rclone lsf --max-depth=1 x: --sftp-pass=…");
+        // Something is missing, which a gap shows.
+        c.params[0].1.clear();
+        assert_eq!(c.text(), "rclone lsf --max-depth=1 … --sftp-pass=…");
+        assert!(c.check().is_err());
     }
 
     #[test]

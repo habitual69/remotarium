@@ -401,6 +401,22 @@ fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     // The smallest window there can be.
     h.set_size(egui::vec2(900.0, 560.0));
     shot(h, "dashboard_small");
+    h.state_mut().state.screen = Screen::Settings;
+    shot(h, "settings_small");
+    h.state_mut().state.screen = Screen::Tools;
+    h.state_mut().state.open_command("dedupe");
+    shot(h, "command_small");
+    h.state_mut().state.open_command("check");
+    shot(h, "compare_small");
+    let task = h.state().state.saved[1].clone();
+    let edit = Box::new(Edit::new(task));
+    h.state_mut().state.show(Dialog::Task(edit));
+    shot(h, "edit_task_small");
+    // The other way out of a dialog.
+    h.get_by_label("Close this window").click();
+    h.run_steps(3);
+    assert!(h.state().state.dialog.is_none());
+    h.state_mut().state.screen = Screen::Dashboard;
     h.set_size(egui::vec2(1280.0, 800.0));
     h.run_steps(4);
 }
@@ -554,6 +570,12 @@ fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     ] {
         c.found.push((what, path.into()));
     }
+    shot(h, "compare_empty");
+    let s = &mut h.state_mut().state;
+    s.open_command("ncdu");
+    shot(h, "usage_empty");
+    let s = &mut h.state_mut().state;
+    s.open_command("check");
     let inside = s.tasks.enter();
     let mut tree = Tree::default();
     for (path, size) in [

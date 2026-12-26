@@ -7,35 +7,107 @@ use super::{
 use crate::{
     dialogs::{Dialog, Question, problem, waiting},
     state::{Screen, State, sentence},
-    theme::{RADIUS, Tokens, regular, semibold},
+    theme::{CONTROL, EDGE, Tokens, regular, semibold},
     widgets::{
         command_form::{self, Act, Form, OutputAct},
+        glass::{GAP, block, card, chip, glass, halves, heading, padded, picture, within},
         option_form::input,
     },
 };
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Sense, Ui, pos2, vec2,
+    self, AsIdSalt, Color32, CornerRadius, Frame, Margin, Panel, Rect, RichText, ScrollArea, Sense,
+    Ui, pos2, text::LayoutJob, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::commands::{self, Call, Command, Home, home};
 use std::collections::HashMap;
 
-/// What to do, the command that does it, and a picture.
-pub const TOOLS: [(&str, &str, &str); 14] = [
-    ("Compare two folders", "check", icon::SCALES),
-    ("What takes up space", "ncdu", icon::CHART_PIE_SLICE),
-    ("Find duplicates", "dedupe", icon::COPY),
-    ("Empty the trash", "cleanup", icon::TRASH),
-    ("Remove empty folders", "rmdirs", icon::FOLDER_MINUS),
-    ("Rename many files", "convmv", icon::TEXT_AA),
-    ("Download from the web", "copyurl", icon::DOWNLOAD_SIMPLE),
-    ("Write a text file", "rcat", icon::FILE_TEXT),
-    ("List checksums", "hashsum", icon::FINGERPRINT),
-    ("Make an archive", "archive create", icon::FILE_ZIP),
-    ("Unpack an archive", "archive extract", icon::BOX_ARROW_UP),
-    ("Decrypt file names", "cryptdecode", icon::LOCK_KEY_OPEN),
-    ("Change storage class", "settier", icon::SNOWFLAKE),
-    ("Delete files by rule", "delete", icon::FUNNEL_X),
+/// What to do, the command that does it, a picture, and more about it.
+pub const TOOLS: [(&str, &str, &str, &str); 14] = [
+    (
+        "Compare two folders",
+        "check",
+        icon::SCALES,
+        "See which files differ or are missing on one side.",
+    ),
+    (
+        "What takes up space",
+        "ncdu",
+        icon::CHART_PIE_SLICE,
+        "Add up the sizes, folder by folder.",
+    ),
+    (
+        "Find duplicates",
+        "dedupe",
+        icon::COPY,
+        "Look for the same file twice, and keep one of them.",
+    ),
+    (
+        "Empty the trash",
+        "cleanup",
+        icon::TRASH,
+        "Delete old versions and what is in the trash.",
+    ),
+    (
+        "Remove empty folders",
+        "rmdirs",
+        icon::FOLDER_MINUS,
+        "Tidy up folders that have no files in them.",
+    ),
+    (
+        "Rename many files",
+        "convmv",
+        icon::TEXT_AA,
+        "Change all names in a folder by the same rule.",
+    ),
+    (
+        "Download from the web",
+        "copyurl",
+        icon::DOWNLOAD_SIMPLE,
+        "Save the file behind a web address in your storage.",
+    ),
+    (
+        "Write a text file",
+        "rcat",
+        icon::FILE_TEXT,
+        "Type some text and save it as a file.",
+    ),
+    (
+        "List checksums",
+        "hashsum",
+        icon::FINGERPRINT,
+        "Make a list to check later that nothing changed.",
+    ),
+    (
+        "Make an archive",
+        "archive create",
+        icon::FILE_ZIP,
+        "Pack a folder into one file, such as a ZIP.",
+    ),
+    (
+        "Unpack an archive",
+        "archive extract",
+        icon::BOX_ARROW_UP,
+        "Take the files out of an archive.",
+    ),
+    (
+        "Decrypt file names",
+        "cryptdecode",
+        icon::LOCK_KEY_OPEN,
+        "See which file is behind an encrypted name.",
+    ),
+    (
+        "Change storage class",
+        "settier",
+        icon::SNOWFLAKE,
+        "Move files to cheaper or faster storage.",
+    ),
+    (
+        "Delete files by rule",
+        "delete",
+        icon::FUNNEL_X,
+        "Delete files by age, size or name.",
+    ),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,6 +133,14 @@ pub struct Tools {
 }
 
 impl Tools {
+    /// Whether this version of rclone has it. Yes until rclone answers.
+    fn knows(&self, path: &str) -> bool {
+        match &self.all {
+            Some(Ok(all)) if !all.is_empty() => all.iter().any(|c| c.path == path),
+            _ => true,
+        }
+    }
+
     /// For another rclone, which has other commands and has run none of them.
     pub fn renew(&mut self) {
         self.all = None;
@@ -228,93 +308,202 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         s.tools.all = Some(Ok(vec![]));
         s.load_commands();
     }
-    list(ui, s);
-    match s.tools.view.clone() {
+    let (menu, main) = halves(ui, 300.0);
+    within(ui, menu, |ui| card(ui, false, |ui| list(ui, s)));
+    within(ui, main, |ui| match s.tools.view.clone() {
         View::Nothing => {
-            let t = Tokens::of(ui);
-            ui.add_space(60.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Choose a tool").font(semibold(16.0)));
-                let text = "The list also has every other command of rclone, with a form for each.";
-                ui.label(RichText::new(text).color(t.muted));
-            });
+            if let Some(path) = page(ui, "tools", |ui| start(ui, s)) {
+                s.open_command(path);
+            }
         }
         View::Compare => compare::show(ui, s),
         View::Usage => usage::show(ui, s),
-        View::LeftOut(path, why) => {
-            page(ui, |ui| {
-                ui.label(RichText::new(format!("rclone {path}")).font(semibold(18.0)));
-                ui.add_space(6.0);
+        View::LeftOut(path, why) => page(ui, "left out", |ui| {
+            block(ui, |ui| {
+                heading(ui, icon::PROHIBIT, &format!("rclone {path}"), "", |_| {});
+                ui.add_space(8.0);
                 ui.label(format!("Remotarium does not offer this command. {why}"));
             });
+        }),
+        View::Command(path) => command(ui, s, &path),
+    });
+}
+
+/// All tools at a glance, until one is chosen.
+fn start(ui: &mut Ui, s: &State) -> Option<&'static str> {
+    block(ui, |ui| {
+        let about = "The list also has every other command of rclone, with a form for each.";
+        heading(ui, icon::TOOLBOX, "Choose a tool", about, |_| {});
+    });
+    let all: Vec<_> = TOOLS.iter().filter(|t| s.tools.knows(t.1)).collect();
+    let chosen = tools(ui, all.len(), |i| {
+        let (name, _, glyph, about) = *all[i];
+        Tool {
+            glyph,
+            name,
+            say: name.into(),
+            about: about.into(),
         }
-        View::Command(path) => {
-            let open = s.open_places();
-            let id = s.tools.forms.get(&path).and_then(|f| f.run);
-            let run = id.and_then(|id| s.core()?.commands.get(id));
-            if let Some(run) = &run {
-                let mut act = None;
-                Panel::bottom("output")
-                    .resizable(true)
-                    .default_size(ui.available_height() * 0.45)
-                    .size_range(90.0..=ui.available_height() - 120.0)
-                    .frame(
-                        Frame::new()
-                            .fill(Tokens::of(ui).panel)
-                            .inner_margin(Margin::symmetric(24, 12)),
-                    )
-                    .show(ui, |ui| act = command_form::output(ui, run));
-                match act {
-                    Some(OutputAct::Stop) => {
-                        if let Some(c) = s.core() {
-                            c.commands.stop(run.id);
-                        }
-                    }
-                    Some(OutputAct::Copy) => {
-                        s.tasks.copy_text(run.output().text());
-                        s.notify("Copied what the command printed.");
-                    }
-                    Some(OutputAct::Save) => {
-                        let name = format!("{}.txt", path.replace(' ', "-"));
-                        s.save_output(run.output().text(), name);
-                    }
-                    None => {}
+    });
+    chosen.map(|i| all[i].1)
+}
+
+/// Something to start, as a large button.
+pub struct Tool<'a> {
+    pub glyph: &'a str,
+    pub name: &'a str,
+    /// What a screen reader calls it.
+    pub say: String,
+    pub about: String,
+}
+
+/// Fills the width with large buttons. Returns the one that was clicked.
+pub fn tools<'a>(ui: &mut Ui, n: usize, get: impl Fn(usize) -> Tool<'a>) -> Option<usize> {
+    let mut chosen = None;
+    let fit = ((ui.available_width() + GAP) / (230.0 + GAP)) as usize;
+    let columns = fit.clamp(1, 4);
+    let width = (ui.available_width() - GAP * (columns - 1) as f32) / columns as f32;
+    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+    for first in (0..n).step_by(columns) {
+        ui.horizontal(|ui| {
+            for i in first..n.min(first + columns) {
+                if tool(ui, width, &get(i)) {
+                    chosen = Some(i);
                 }
             }
-            let on = run.is_some_and(|r| r.state == commands::RunState::Running);
-            let act = page(ui, |ui| {
-                let f = s.tools.forms.get_mut(&path)?;
-                command_form::show(ui, f, &open, on)
+        });
+    }
+    chosen
+}
+
+fn tool(ui: &mut Ui, width: f32, tool: &Tool) -> bool {
+    let t = Tokens::of(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 132.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tool.say));
+    if !ui.is_rect_visible(rect) {
+        return r.clicked();
+    }
+    let over = r.hovered() || r.has_focus();
+    let p = ui.painter();
+    glass(p, t, rect, 18.0, if over { t.raised } else { t.panel });
+    if over {
+        let inside = egui::StrokeKind::Inside;
+        p.rect_stroke(rect, 18, (1.0, t.accent.gamma_multiply(0.7)), inside);
+    }
+    let inner = rect.shrink(18.0);
+    let at = Rect::from_min_size(inner.min, vec2(38.0, 38.0));
+    picture(p, t, at, tool.glyph, t.accent);
+    let title = pos2(inner.left(), at.bottom() + 8.0);
+    let title = Rect::from_min_size(title, vec2(inner.width(), 20.0));
+    line(ui, title, tool.name, semibold(14.5), t.text);
+    let about = tool.about.clone();
+    let mut job = LayoutJob::simple(about, regular(12.5), t.muted, inner.width());
+    job.wrap.max_rows = 2;
+    let words = ui.painter().layout_job(job);
+    let at = pos2(inner.left(), title.bottom() + 2.0);
+    ui.painter().galley(at, words, t.muted);
+    r.clicked()
+}
+
+/// The form of a command, what it does with it, and what it printed.
+fn command(ui: &mut Ui, s: &mut State, path: &str) {
+    let open = s.open_places();
+    let id = s.tools.forms.get(path).and_then(|f| f.run);
+    let run = id.and_then(|id| s.core()?.commands.get(id));
+    let above = Frame::new().inner_margin(Margin {
+        top: GAP as i8,
+        ..Margin::ZERO
+    });
+    if let Some(run) = &run {
+        let mut act = None;
+        Panel::bottom("output")
+            .resizable(true)
+            .show_separator_line(false)
+            .default_size(ui.available_height() * 0.45)
+            .size_range(110.0..=(ui.available_height() - 220.0).max(120.0))
+            .frame(above)
+            .show(ui, |ui| {
+                card(ui, false, |ui| {
+                    let inside = Frame::new().inner_margin(Margin::symmetric(18, 12));
+                    inside.show(ui, |ui| act = command_form::output(ui, run));
+                });
             });
-            if let Some(act) = act {
-                s.run_form(act);
+        match act {
+            Some(OutputAct::Stop) => {
+                if let Some(c) = s.core() {
+                    c.commands.stop(run.id);
+                }
             }
+            Some(OutputAct::Copy) => {
+                s.tasks.copy_text(run.output().text());
+                s.notify("Copied what the command printed.");
+            }
+            Some(OutputAct::Save) => {
+                let name = format!("{}.txt", path.replace(' ', "-"));
+                s.save_output(run.output().text(), name);
+            }
+            None => {}
         }
+    }
+    let on = run.is_some_and(|r| r.state == commands::RunState::Running);
+    let Some(f) = s.tools.forms.get_mut(path) else {
+        return;
+    };
+    let mut act = None;
+    if matches!(f.help, Some(Ok(_))) {
+        Panel::bottom("command_actions")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(above)
+            .show(ui, |ui| {
+                act = padded(ui, 14, |ui| command_form::actions(ui, f, on));
+            });
+    }
+    let known = TOOLS.iter().find(|t| t.1 == path);
+    let full = format!("rclone {path}");
+    let (title, glyph) = known.map_or((full.as_str(), icon::TERMINAL_WINDOW), |t| (t.0, t.2));
+    let about = match known {
+        Some(_) => format!("{full}: {}", f.about),
+        None => f.about.clone(),
+    };
+    page(ui, ("command", path), |ui| {
+        let t = Tokens::of(ui);
+        block(ui, |ui| {
+            heading(ui, glyph, title, &about, |ui| {
+                let (color, text) = match commands::only_reads(path) {
+                    true => (t.good, "Changes nothing"),
+                    false => (t.warn, "Can change files"),
+                };
+                chip(ui, color, text);
+            });
+        });
+        command_form::show(ui, f, &open);
+    });
+    match act {
+        Some(command_form::Press::Run(act)) => s.run_form(act),
+        Some(command_form::Press::Copy(text)) => {
+            s.tasks.copy_text(text);
+            s.notify("Copied the command.");
+        }
+        None => {}
     }
 }
 
-/// The right side, which scrolls.
-pub fn page<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::CentralPanel::no_frame()
-        .show(ui, |ui| {
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(24, 18))
-                        .show(ui, |ui| {
-                            ui.set_max_width(640.0);
-                            add(ui)
-                        })
-                        .inner
-                })
-                .inner
+/// The right side, which scrolls. For cards, with the same space between them everywhere.
+pub fn page<R>(ui: &mut Ui, id: impl AsIdSalt, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let area = |ui: &mut Ui| {
+        let area = ScrollArea::vertical().id_salt(id);
+        let area = area.auto_shrink([false, false]);
+        area.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            add(ui)
         })
         .inner
+    };
+    egui::CentralPanel::no_frame().show(ui, area).inner
 }
 
 fn list(ui: &mut Ui, s: &mut State) {
-    let t = Tokens::of(ui);
     let on: Vec<String> = s.core().map_or(vec![], |c| {
         let all = c.commands.list().into_iter();
         all.filter(|r| r.state == commands::RunState::Running)
@@ -323,84 +512,81 @@ fn list(ui: &mut Ui, s: &mut State) {
     });
     let mut chosen = None;
     let mut again = false;
-    Panel::left("tools")
-        .exact_size(248.0)
-        .resizable(false)
-        .frame(Frame::new().inner_margin(Margin {
-            left: 16,
-            right: 8,
-            top: 18,
-            bottom: 8,
-        }))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let clear = !s.tools.search.is_empty();
-                let room = if clear { 38.0 } else { 0.0 };
-                let size = vec2(ui.available_width() - room, 32.0);
-                let field = |ui: &mut Ui| input(ui, &mut s.tools.search, "Search commands", false);
-                let r = ui.allocate_ui(size, field).inner;
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search commands")
-                });
-                if clear && icon_button(ui, icon::X, "Clear the search").clicked() {
-                    s.tools.search.clear();
-                }
+    let inside = Frame::new().inner_margin(Margin {
+        left: 12,
+        right: 8,
+        top: 14,
+        bottom: 6,
+    });
+    inside.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let clear = !s.tools.search.is_empty();
+            let room = if clear { 42.0 } else { 4.0 };
+            let size = vec2(ui.available_width() - room, CONTROL);
+            let field = |ui: &mut Ui| input(ui, &mut s.tools.search, "Search commands", false);
+            let r = ui.allocate_ui(size, field).inner;
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search commands")
             });
-            ui.add_space(4.0);
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    let words = s.tools.search.to_lowercase();
-                    let is_open = |path: &str| match &s.tools.view {
-                        View::Command(p) => p == path,
-                        View::LeftOut(p, _) => p == path,
-                        View::Compare => path == "check",
-                        View::Usage => path == "ncdu",
-                        View::Nothing => false,
-                    };
-                    let known = match &s.tools.all {
-                        Some(Ok(all)) => &all[..],
-                        _ => &[],
-                    };
-                    for (name, path, glyph) in TOOLS {
-                        if !known.is_empty() && !known.iter().any(|c| c.path == path) {
-                            continue; // Not in this version of rclone.
-                        }
-                        let text = format!("{name} {path}").to_lowercase();
-                        if !crate::palette::fits(&text, &words) {
-                            continue;
-                        }
-                        let busy = on.iter().any(|p| p == path);
-                        if entry(ui, glyph, name, "", is_open(path), busy) {
-                            chosen = Some(path.to_owned());
-                        }
+            if clear && icon_button(ui, icon::X, "Clear the search").clicked() {
+                s.tools.search.clear();
+            }
+        });
+        ui.add_space(4.0);
+        ScrollArea::vertical()
+            .id_salt("commands")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let words = s.tools.search.to_lowercase();
+                let is_open = |path: &str| match &s.tools.view {
+                    View::Command(p) => p == path,
+                    View::LeftOut(p, _) => p == path,
+                    View::Compare => path == "check",
+                    View::Usage => path == "ncdu",
+                    View::Nothing => false,
+                };
+                let fits = |text: String| crate::palette::fits(&text.to_lowercase(), &words);
+                let mut first = true;
+                for (name, path, glyph, about) in TOOLS {
+                    if !s.tools.knows(path) || !fits(format!("{name} {path}")) {
+                        continue;
                     }
-                    ui.add_space(10.0);
-                    let title = RichText::new("All commands").font(regular(12.5));
-                    ui.label(title.color(t.muted));
-                    match &s.tools.all {
-                        None => {}
-                        Some(Err(e)) => {
-                            problem(ui, "rclone did not list its commands.", e);
-                            again = ui.button("Try again").clicked();
-                        }
-                        Some(Ok(all)) if all.is_empty() => waiting(ui, "Asking rclone…"),
-                        Some(Ok(all)) => {
-                            for c in all {
-                                let text = format!("{} {}", c.path, c.about).to_lowercase();
-                                if !crate::palette::fits(&text, &words) {
-                                    continue;
-                                }
-                                let busy = on.contains(&c.path);
-                                if entry(ui, "", &c.path, &c.about, is_open(&c.path), busy) {
-                                    chosen = Some(c.path.clone());
-                                }
+                    if std::mem::take(&mut first) {
+                        group(ui, "Tools");
+                    }
+                    let busy = on.iter().any(|p| p == path);
+                    if entry(ui, glyph, name, about, is_open(path), busy) {
+                        chosen = Some(path.to_owned());
+                    }
+                }
+                match &s.tools.all {
+                    None => {}
+                    Some(Err(e)) => {
+                        problem(ui, "rclone did not list its commands.", e);
+                        again = ui.button("Try again").clicked();
+                    }
+                    Some(Ok(all)) if all.is_empty() => waiting(ui, "Asking rclone…"),
+                    Some(Ok(all)) => {
+                        // The others are above, under a name that says what they do.
+                        let own = |c: &&Command| TOOLS.iter().any(|t| t.1 == c.path);
+                        let found = all.iter().filter(|c| !own(c));
+                        let found = found.filter(|c| fits(format!("{} {}", c.path, c.about)));
+                        let mut first = true;
+                        for c in found {
+                            if std::mem::take(&mut first) {
+                                group(ui, "Other commands");
+                            }
+                            let (about, busy) = (sentence(&c.about), on.contains(&c.path));
+                            let glyph = icon::TERMINAL_WINDOW;
+                            if entry(ui, glyph, &c.path, &about, is_open(&c.path), busy) {
+                                chosen = Some(c.path.clone());
                             }
                         }
                     }
-                });
-        });
+                }
+            });
+    });
     if again {
         s.tools.all = None;
     }
@@ -409,9 +595,21 @@ fn list(ui: &mut Ui, s: &mut State) {
     }
 }
 
+fn group(ui: &mut Ui, name: &str) {
+    let t = Tokens::of(ui);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.add_space(8.0);
+        ui.label(RichText::new(name).font(semibold(12.5)).color(t.muted));
+    });
+    ui.add_space(4.0);
+}
+
 fn entry(ui: &mut Ui, glyph: &str, name: &str, about: &str, open: bool, busy: bool) -> bool {
     let t = Tokens::of(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let size = vec2(ui.available_width() - 4.0, 52.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
     if !ui.is_rect_visible(rect) {
         return r.clicked();
@@ -423,30 +621,23 @@ fn entry(ui: &mut Ui, glyph: &str, name: &str, about: &str, open: bool, busy: bo
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    let mut at = rect.shrink2(vec2(8.0, 0.0));
-    if !glyph.is_empty() {
-        let tint = if open { t.accent } else { t.muted };
-        ui.painter().text(
-            pos2(at.left(), at.center().y),
-            egui::Align2::LEFT_CENTER,
-            glyph,
-            regular(16.0),
-            tint,
-        );
-        at.min.x += 26.0;
-    }
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(EDGE), fill);
+    let at = pos2(rect.left() + 8.0 + 17.0, rect.center().y);
+    let at = Rect::from_center_size(at, vec2(34.0, 34.0));
+    picture(p, t, at, glyph, if open { t.accent } else { t.muted });
+    let mut room = rect;
+    room.min.x = at.right() + 11.0;
+    room.max.x -= 10.0;
     if busy {
         let dot = pos2(rect.right() - 12.0, rect.center().y);
-        ui.painter().circle_filled(dot, 3.5, t.accent);
-        at.max.x -= 12.0;
+        p.circle_filled(dot, 3.5, t.accent);
+        room.max.x -= 12.0;
     }
-    line(ui, at, name, regular(13.5), t.text);
-    let r = if about.is_empty() {
-        r
-    } else {
-        r.on_hover_text(sentence(about))
-    };
-    r.clicked()
+    let (upper, lower) = room
+        .shrink2(vec2(0.0, 8.0))
+        .split_top_bottom_at_fraction(0.52);
+    line(ui, upper, name, semibold(13.5), t.text);
+    line(ui, lower, about, regular(12.0), t.muted);
+    r.on_hover_text(about).clicked()
 }

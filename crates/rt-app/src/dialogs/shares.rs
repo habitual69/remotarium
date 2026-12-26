@@ -4,9 +4,9 @@ use crate::widgets::glass::{check, radio};
 use crate::{
     screens::shell::primary_button,
     theme::{Tokens, semibold},
-    widgets::option_form::{error_text, input},
+    widgets::option_form::{dropdown, error_text, input},
 };
-use eframe::egui::{ComboBox, RichText, Ui};
+use eframe::egui::{RichText, Ui};
 use rt_core::{
     location::Location,
     shares::{Kind, Reach, ShareSpec},
@@ -75,7 +75,7 @@ impl Form {
 pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
     let new = d.spec.id == 0;
     title(ui, if new { "Share a folder" } else { "Edit share" });
-    super::transfer::scrolled(ui, 60.0, |ui| fields(ui, d, first));
+    super::transfer::scrolled(ui, 30.0, |ui| fields(ui, d, first));
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
@@ -114,9 +114,8 @@ fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
         Kind::S3 => "S3, for programs that use Amazon's storage",
         Kind::Restic => "restic, for its backups",
     };
-    ComboBox::from_id_salt("kind")
+    dropdown("kind", text(d.spec.kind))
         .width(ui.available_width())
-        .selected_text(text(d.spec.kind))
         .show_ui(ui, |ui| {
             for kind in Kind::ALL {
                 ui.selectable_value(&mut d.spec.kind, kind, text(kind));

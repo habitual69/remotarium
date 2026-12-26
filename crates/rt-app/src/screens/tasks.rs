@@ -6,7 +6,7 @@ use crate::{
     dialogs::{Dialog, schedule::Plan, transfer::Edit},
     format,
     state::{State, job_title, sentence},
-    theme::{Tokens, regular, semibold},
+    theme::{CONTROL, Tokens, regular, semibold},
     transfers::Start,
 };
 use eframe::egui::{
@@ -327,7 +327,7 @@ fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<A
     };
     tile(t).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let size = vec2(ui.available_width(), 30.0);
+        let size = vec2(ui.available_width(), CONTROL);
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             let dots = RichText::new(icon::DOTS_THREE_VERTICAL)
                 .size(17.0)

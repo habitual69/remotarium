@@ -170,7 +170,7 @@ impl eframe::App for App {
                 top: 0,
                 ..Margin::same(10)
             });
-            let screen = |ui: &mut egui::Ui| match s.screen {
+            let screen = |ui: &mut egui::Ui, s: &mut State| match s.screen {
                 Screen::Dashboard | Screen::Files => {}
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
@@ -180,9 +180,17 @@ impl eframe::App for App {
                 Screen::Tools => tools::show(ui, s),
                 Screen::Settings => settings::show(ui, s),
             };
-            CentralPanel::default()
-                .frame(around)
-                .show(ui, |ui| card(ui, false, screen));
+            // These have several cards of their own.
+            let cards = match s.screen {
+                Screen::Tools | Screen::Settings => true,
+                Screen::Remotes => s.editor.is_some(),
+                _ => false,
+            };
+            let central = CentralPanel::default().frame(around);
+            central.show(ui, |ui| match cards {
+                true => screen(ui, s),
+                false => card(ui, false, |ui| screen(ui, s)),
+            });
         });
         let ctx = ui.ctx().clone();
         palette::show(&ctx, s);

@@ -1,14 +1,19 @@
 //! Remotes: the list, and adding or editing one.
-use super::shell::{icon_button, primary_button, top};
-use crate::widgets::glass::tile;
+use super::{
+    shell::{icon_button, primary_button, top},
+    tools::{Tool, page, tools},
+};
 use crate::{
     dialogs::{Dialog, fold},
     state::{Screen, State, advice, sentence},
-    theme::{RADIUS, Tokens, regular, semibold},
-    widgets::option_form::{self, error_text, input, labelled},
+    theme::{CONTROL, EDGE, FIELD, Tokens, regular, semibold},
+    widgets::{
+        glass::{GAP, block, card, grid, halves, heading, padded, tile, within},
+        option_form::{self, error_text, input, labelled},
+    },
 };
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Frame, Label, Layout, Margin, Panel, RichText, ScrollArea,
+    self, Align, Button, Color32, Frame, Label, Layout, Margin, Panel, RichText, ScrollArea,
     Stroke, TextEdit, Ui, vec2,
 };
 use egui_phosphor::regular as icon;
@@ -419,7 +424,7 @@ fn list(ui: &mut Ui, s: &mut State) {
                     for r in s.places.remotes.clone() {
                         ui.push_id(&r.name, |ui| {
                             tile(t).show(ui, |ui| {
-                                let row = vec2(ui.available_width(), 30.0);
+                                let row = vec2(ui.available_width(), CONTROL);
                                 ui.allocate_ui_with_layout(
                                     row,
                                     Layout::right_to_left(Align::Center),
@@ -477,35 +482,43 @@ fn editor(ui: &mut Ui, s: &mut State) {
     let taken: Vec<_> = s.places.remotes.iter().map(|r| r.name.clone()).collect();
     let Some(e) = &mut s.editor else { return };
     let mut todo = None;
-    if e.stored.is_none() {
+    let main = if e.stored.is_none() {
         let open = matches!(e.stage, Stage::Form);
-        Panel::left("providers")
-            .exact_size(300.0)
-            .resizable(false)
-            .frame(Frame::new().inner_margin(Margin::symmetric(14, 18)))
-            .show(ui, |ui| {
-                ui.add_enabled_ui(open, |ui| {
-                    provider_list(ui, e, providers.as_ref().map(|p| &p[..]), &taken);
+        let (menu, main) = halves(ui, 320.0);
+        within(ui, menu, |ui| {
+            card(ui, false, |ui| {
+                let inside = Frame::new().inner_margin(Margin::symmetric(14, 16));
+                inside.show(ui, |ui| {
+                    ui.add_enabled_ui(open, |ui| {
+                        provider_list(ui, e, providers.as_ref().map(|p| &p[..]), &taken);
+                    });
                 });
             });
-    }
-    CentralPanel::no_frame().show(ui, |ui| {
+        });
+        main
+    } else {
+        ui.available_rect_before_wrap()
+    };
+    within(ui, main, |ui| {
+        let above = Frame::new().inner_margin(Margin {
+            top: GAP as i8,
+            ..Margin::ZERO
+        });
         Panel::bottom("wizard_actions")
-            .exact_size(60.0)
             .resizable(false)
-            .frame(Frame::new().inner_margin(Margin::symmetric(28, 0)))
+            .show_separator_line(false)
+            .frame(above)
             .show(ui, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    actions(ui, e, &mut todo);
+                padded(ui, 14, |ui| {
+                    let size = vec2(ui.available_width(), CONTROL);
+                    let from_right = Layout::right_to_left(Align::Center);
+                    ui.allocate_ui_with_layout(size, from_right, |ui| actions(ui, e, &mut todo));
                 });
             });
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(28, 18))
-                    .show(ui, |ui| stage(ui, e, &mut todo));
-            });
+        page(ui, "wizard", |ui| match (&e.provider, providers.as_ref()) {
+            (None, Some(all)) => popular(ui, e, all, &taken),
+            _ => stage(ui, e, &mut todo),
+        });
     });
     match todo {
         None => {}
@@ -556,8 +569,6 @@ fn actions(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
 
 fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &[String]) {
     let t = Tokens::of(ui);
-    ui.heading("Add a remote");
-    ui.add_space(6.0);
     let hint = all.map_or("Search".into(), |a| {
         format!("Search {} storage types", a.len())
     });
@@ -565,7 +576,7 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
         TextEdit::singleline(&mut e.search)
             .hint_text(hint)
             .desired_width(f32::INFINITY)
-            .margin(Margin::symmetric(10, 7)),
+            .margin(FIELD),
     );
     r.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search storage types")
@@ -585,6 +596,7 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
     }
     let mut chosen = None;
     ScrollArea::vertical()
+        .id_salt("storage")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -592,12 +604,15 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
                 let on = e.provider.as_ref().is_some_and(|c| c.name == p.name);
                 let font = if on { semibold(14.0) } else { regular(14.0) };
                 let text = Button::new(RichText::new(&p.description).font(font).color(t.text))
-                    .fill(if on { t.selection } else { t.panel })
+                    .fill(match on {
+                        true => t.selection,
+                        false => Color32::TRANSPARENT,
+                    })
                     .stroke(Stroke::NONE)
-                    .corner_radius(RADIUS)
+                    .corner_radius(EDGE)
                     .right_text("")
                     .truncate()
-                    .min_size(vec2(ui.available_width(), 34.0));
+                    .min_size(vec2(ui.available_width(), 42.0));
                 let r = ui.add(text).on_hover_text(&p.name);
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, &p.description)
@@ -612,23 +627,48 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
     }
 }
 
-fn stage(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
-    let t = Tokens::of(ui);
-    ui.set_max_width(520.0);
-    let Some(p) = &e.provider else {
-        ui.add_space(60.0);
-        ui.label(RichText::new("Choose where your files are stored.").color(t.muted));
+/// The storage most people have, as large buttons.
+fn popular(ui: &mut Ui, e: &mut Editor, all: &[Provider], taken: &[String]) {
+    let glyph = icon::CLOUD;
+    block(ui, |ui| {
+        let about = "The list has every other kind of storage that rclone knows.";
+        let title = "Choose where your files are stored";
+        heading(ui, icon::PLUS, title, about, |_| {});
         if let Some(err) = &e.error {
             error_text(ui, &sentence(err));
         }
-        return;
-    };
+    });
+    let known = POPULAR.iter();
+    let known = known.filter_map(|n| all.iter().find(|p| p.name == *n));
+    let known: Vec<_> = known.collect();
+    if let Some(i) = tools(ui, known.len(), |i| {
+        let p = known[i];
+        Tool {
+            glyph,
+            name: &p.description,
+            say: format!("Set up {}", p.description),
+            about: format!("Called “{}” in rclone.", p.name),
+        }
+    }) {
+        e.choose(known[i], taken);
+    }
+}
+
+fn stage(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+    let Some(p) = &e.provider else { return };
     let title = match &e.stored {
         Some(_) => format!("Edit {}", e.name),
         None => p.description.clone(),
     };
-    ui.add(Label::new(RichText::new(title).heading()).wrap());
-    ui.add_space(8.0);
+    let about = format!("Called “{}” in rclone.", p.name);
+    block(ui, |ui| {
+        heading(ui, icon::CLOUD, &title, &about, |_| {});
+    });
+    block(ui, |ui| step(ui, e, todo));
+}
+
+fn step(ui: &mut Ui, e: &mut Editor, todo: &mut Option<Act>) {
+    let t = Tokens::of(ui);
     if let Some(err) = &e.error {
         let text = advice(err).map_or_else(|| sentence(err), str::to_owned);
         error_text(ui, &text);
@@ -698,12 +738,12 @@ fn form(ui: &mut Ui, e: &mut Editor) {
             .visible_fields(&e.values, advanced)
             .cloned()
             .collect();
-        for f in fields {
-            let name = &f.option.name;
+        grid(ui, fields.len(), 300.0, |ui, i| {
+            let name = &fields[i].option.name;
             let problem = problems.iter().find(|p| p.0 == *name).map(|p| p.1.as_str());
             let stored = e.keeps(name);
-            option_form::field(ui, &f, &mut e.values, problem, stored);
-        }
+            option_form::field(ui, &fields[i], &mut e.values, problem, stored);
+        });
     };
     draw(ui, e, false);
     ui.add_space(4.0);

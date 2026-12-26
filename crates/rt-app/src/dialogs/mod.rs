@@ -4,13 +4,17 @@ use crate::{
     format,
     screens::shell::{danger_button, primary_button},
     state::{State, advice, sentence},
-    theme::{RADIUS, Tokens, regular, semibold},
-    widgets::{option_form::error_text, transfer_options::Draft},
+    theme::{CONTROL, FIELD, RADIUS, ROUND, Tokens, display, regular, semibold},
+    widgets::{
+        option_form::{dropdown, error_text},
+        transfer_options::Draft,
+    },
 };
 use eframe::egui::{
-    self, Align, ComboBox, Context, Frame, Id, Key, Layout, Margin, Modal, RichText, ScrollArea,
-    TextEdit, Ui,
+    self, Align, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Rect,
+    RichText, ScrollArea, Sense, Shadow, TextEdit, Ui, pos2,
 };
+use egui_phosphor::regular as icon;
 use jiff::ZonedDateTime;
 use mounts::Form;
 use rt_core::{
@@ -214,6 +218,9 @@ enum Done {
     QuitLater,
 }
 
+/// Between the sides of a dialog and what is in it.
+const SIDE: f32 = 24.0;
+
 pub fn show(ctx: &Context, s: &mut State) {
     let Some(dialog) = &mut s.dialog else { return };
     if let Dialog::Transfer(d) = dialog
@@ -237,13 +244,25 @@ pub fn show(ctx: &Context, s: &mut State) {
     let frame = Frame::new()
         .fill(t.panel)
         .stroke((1.0, t.line))
-        .corner_radius(RADIUS + 10)
-        .inner_margin(Margin::same(22));
+        .corner_radius(ROUND)
+        .shadow(Shadow {
+            offset: [0, 16],
+            blur: 48,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        })
+        .inner_margin(Margin {
+            left: SIDE as i8,
+            right: SIDE as i8,
+            top: 18,
+            // The buttons go down to the edge.
+            bottom: 0,
+        });
     let now = s.pretend_now.clone().unwrap_or_else(ZonedDateTime::now);
     let modal = Modal::new(Id::unique("modal"))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(540.0);
             ui.push_id(s.dialog_id, |ui| body(ui, dialog, first, &now))
                 .inner
         });
@@ -252,7 +271,9 @@ pub fn show(ctx: &Context, s: &mut State) {
     if asked && matches!(done, Done::No) {
         return s.show_matches();
     }
-    if matches!(done, Done::No) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let closed = ctx.data_mut(|d| d.remove_temp::<()>(Id::unique("close_dialog")));
+    let escape = || ctx.input(|i| i.key_pressed(Key::Escape));
+    if matches!(done, Done::No) && (closed.is_some() || escape()) {
         done = Done::Close;
     }
     apply(s, done);
@@ -362,7 +383,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
             let place = ui.label(RichText::new(format!("In {}", at.display())).color(t.muted));
             let mut edit = TextEdit::singleline(name)
                 .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(10, 7))
+                .margin(FIELD)
                 .show(ui);
             if first {
                 edit.response.request_focus();
@@ -511,12 +532,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
                     row(ui, "Size", &format::size(*bytes));
                 }
             }
-            ui.add_space(12.0);
-            if ui.button("Close").clicked() {
-                Done::Close
-            } else {
-                Done::No
-            }
+            closing(ui)
         }
         Dialog::Link { name, url } => {
             title(ui, &format!("Link to {name}"));
@@ -524,7 +540,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
             let mut text = url.as_str();
             let edit = TextEdit::singleline(&mut text)
                 .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(10, 7))
+                .margin(FIELD)
                 .show(ui)
                 .response;
             (*edit).clone().labelled_by(note.id);
@@ -544,13 +560,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
             if !details.is_empty() {
                 fold(ui, details);
             }
-            ui.add_space(12.0);
-            let close = ui.button("Close");
-            if close.clicked() {
-                Done::Close
-            } else {
-                Done::No
-            }
+            closing(ui)
         }
         Dialog::RemoveRemote { name } => {
             title(ui, &format!("Remove {name}?"));
@@ -640,8 +650,7 @@ pub fn limit_box(
         Some(r) => format!("{} MB/s", r.trim_end_matches('M')),
     };
     let mut chosen = None;
-    let r = ComboBox::from_id_salt(id)
-        .selected_text(name(current))
+    let r = dropdown(id, name(current))
         .show_ui(ui, |ui| {
             for rate in [
                 None,
@@ -681,7 +690,7 @@ fn risk(ui: &mut Ui, action: &Action, typed: &mut String, focus: bool) -> bool {
             let edit = ui.add(
                 TextEdit::singleline(typed)
                     .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(10, 7)),
+                    .margin(FIELD),
             );
             if focus {
                 edit.request_focus();
@@ -692,14 +701,51 @@ fn risk(ui: &mut Ui, action: &Action, typed: &mut String, focus: bool) -> bool {
     }
 }
 
+/// What the dialog is about, and a way out.
 fn title(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(semibold(18.0))).wrap());
-    ui.add_space(6.0);
+    let t = Tokens::of(ui);
+    let all = ui.available_rect_before_wrap();
+    ui.scope(|ui| {
+        ui.set_max_width(all.width() - 44.0);
+        ui.add(egui::Label::new(RichText::new(text).font(display(19.0))).wrap());
+    });
+    let rect = Rect::from_min_size(
+        pos2(all.right() - 24.0, all.top() - 4.0),
+        egui::vec2(32.0, 32.0),
+    );
+    let r = ui.interact(rect, ui.scope_id().with("close"), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close this window"));
+    let over = r.hovered() || r.has_focus();
+    let (fill, color) = match over {
+        true => (t.raised, t.text),
+        false => (t.panel, t.muted),
+    };
+    ui.painter().rect_filled(rect, 10, fill);
+    let middle = egui::Align2::CENTER_CENTER;
+    ui.painter()
+        .text(rect.center(), middle, icon::X, regular(17.0), color);
+    if r.clicked() {
+        ui.data_mut(|d| d.insert_temp(Id::unique("close_dialog"), ()));
+    }
+    ui.add_space(8.0);
+    edge(ui);
+    ui.add_space(14.0);
+}
+
+/// A line from one side of the dialog to the other.
+fn edge(ui: &mut Ui) {
+    let (all, y) = (
+        ui.max_rect().expand2(egui::vec2(SIDE, 0.0)),
+        ui.cursor().top(),
+    );
+    let line = Tokens::of(ui).line;
+    ui.painter().hline(all.x_range(), y, (1.0, line));
 }
 
 fn row(ui: &mut Ui, name: &str, value: &str) {
     let t = Tokens::of(ui);
-    ui.horizontal(|ui| {
+    let from_left = Layout::left_to_right(Align::Min);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 20.0), from_left, |ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(76.0, 20.0),
             Layout::left_to_right(Align::Min),
@@ -790,18 +836,42 @@ pub fn fold(ui: &mut Ui, details: &str) {
     });
 }
 
+/// The buttons at the end of a dialog, from the right.
+fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = Tokens::of(ui);
+    ui.add_space(12.0);
+    let (left, right) = (ui.max_rect().left() - SIDE, ui.max_rect().right() + SIDE);
+    let top = ui.cursor().top();
+    let height = CONTROL + 28.0;
+    let band = Rect::from_min_max(pos2(left, top), pos2(right, top + height));
+    let below = CornerRadius {
+        sw: ROUND - 1,
+        se: ROUND - 1,
+        ..CornerRadius::ZERO
+    };
+    ui.painter()
+        .rect_filled(band, below, t.bg.gamma_multiply(0.55));
+    edge(ui);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let size = egui::vec2(ui.available_width(), height);
+    let from_right = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(size, from_right, add).inner
+}
+
 /// Cancel, plus the main action on the right. `None` means Cancel.
 fn buttons(ui: &mut Ui, main: impl FnOnce(&mut Ui) -> bool) -> Option<bool> {
-    ui.add_space(14.0);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 32.0),
-        Layout::right_to_left(Align::Center),
-        |ui| {
-            let main = main(ui);
-            (!ui.button("Cancel").clicked()).then_some(main)
-        },
-    )
-    .inner
+    footer(ui, |ui| {
+        let main = main(ui);
+        (!ui.button("Cancel").clicked()).then_some(main)
+    })
+}
+
+/// For a dialog that only tells something.
+fn closing(ui: &mut Ui) -> Done {
+    match footer(ui, |ui| ui.button("Close").clicked()) {
+        true => Done::Close,
+        false => Done::No,
+    }
 }
 
 fn choose(clicked: Option<bool>, action: Done) -> Done {

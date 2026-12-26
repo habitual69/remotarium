@@ -1,11 +1,12 @@
 //! rclone's options for one transfer: fields for the common ones, text for all others.
-use super::option_form::input;
+use super::option_form::{dropdown, input};
 use crate::widgets::glass::check;
 use crate::{
     dialogs::{list, problem, waiting},
     format,
+    theme::FIELD,
 };
-use eframe::egui::{ComboBox, Grid, Margin, Response, TextEdit, Ui};
+use eframe::egui::{Grid, Response, TextEdit, Ui};
 use rt_core::{
     jobs::JobKind,
     options::{OptionError, Options},
@@ -198,7 +199,7 @@ impl Draft {
                     .hint_text(hint)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(10, 7)),
+                    .margin(FIELD),
             )
         };
         line(ui, "Skip files like", &mut |ui| {
@@ -213,8 +214,7 @@ impl Draft {
         // rclone would delete the source of a file that only looks the same.
         if kind != JobKind::Move || self.compare != Compare::Time {
             line(ui, "Compare files by", &mut |ui| {
-                ComboBox::from_id_salt("compare")
-                    .selected_text(self.compare.text())
+                dropdown("compare", self.compare.text())
                     .show_ui(ui, |ui| {
                         for c in Compare::ALL {
                             ui.selectable_value(&mut self.compare, c, c.text());

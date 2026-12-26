@@ -1,5 +1,6 @@
 //! The first screen: what was transferred, what is planned, and how full everything is.
 use super::{files::add_remote, header::search_box, shell::progress};
+use crate::widgets::glass::within;
 use crate::{
     dashboard::{
         Period, Range, Show, change, colors, news, next_run, period, recent_failures, success,
@@ -79,10 +80,6 @@ fn parts(ui: &mut Ui, s: &mut State, page: Rect) {
             });
         });
     }
-}
-
-fn within<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner
 }
 
 /// The first line of a card. Its controls are at the right.

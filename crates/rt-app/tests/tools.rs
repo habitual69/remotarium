@@ -83,6 +83,28 @@ fn a_tool_runs_and_shows_its_output() {
 }
 
 #[test]
+fn a_tool_opens_from_its_large_button_and_shows_the_command() {
+    let env = Real::new("");
+    let mut h = open(&env);
+    press(&mut h, "Tools");
+    until(&mut h, "the list", |h| h.query_by_label("lsf").is_some());
+    // Once in the list and once as a large button, which comes last.
+    assert_eq!(h.get_all_by_label("Find duplicates").count(), 2);
+    press(&mut h, "Find duplicates");
+    until(&mut h, "the form", |h| h.query_by_label("Run…").is_some());
+    assert_eq!(h.state().state.tools.view, View::Command("dedupe".into()));
+    // The command grows with what is filled in.
+    fill(&mut h, "Folder or file", "gdrive:Photos");
+    press(&mut h, "By hash");
+    let text = "rclone dedupe --dedupe-mode=… --by-hash=true gdrive:Photos";
+    assert!(h.query_by_label(text).is_some());
+    press(&mut h, text);
+    assert!(sees(&h, "Copied the command."));
+    // Nothing ran.
+    assert!(h.state().state.core().unwrap().commands.list().is_empty());
+}
+
+#[test]
 fn a_deleting_command_asks_first() {
     let env = Real::new("");
     env.file("left/old/a.txt", "x");

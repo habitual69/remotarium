@@ -1,7 +1,20 @@
 //! Draws an rclone option as the control that suits it.
-use crate::theme::{Tokens, regular, semibold};
-use eframe::egui::{self, ComboBox, Margin, Response, RichText, TextEdit, Ui};
+use crate::theme::{CONTROL, FIELD, Tokens, regular, semibold};
+use eframe::egui::{self, Align2, AsIdSalt, ComboBox, Response, RichText, TextEdit, Ui, vec2};
+use egui_phosphor::regular as icon;
 use rt_forms::{Field, FieldKind, Values};
+
+/// A list to choose from, which shows what is chosen.
+pub fn dropdown<'a>(id: impl AsIdSalt, chosen: impl Into<String>) -> ComboBox<'a> {
+    ComboBox::from_id_salt(id)
+        .selected_text(chosen.into())
+        .icon(|ui, rect, look, _| {
+            let (middle, font) = (Align2::CENTER_CENTER, regular(14.0));
+            let color = look.text_color();
+            ui.painter()
+                .text(rect.center(), middle, icon::CARET_DOWN, font, color);
+        })
+}
 
 /// Draws a field with its label, help and problem.
 /// `stored` marks a saved password, which is never shown.
@@ -31,7 +44,7 @@ pub fn labelled(
     add: impl FnOnce(&mut Ui) -> Response,
 ) {
     let t = Tokens::of(ui);
-    let label = ui.label(RichText::new(label).font(semibold(14.0)));
+    let label = ui.label(RichText::new(label).font(semibold(13.5)));
     add(ui).labelled_by(label.id);
     if let Some(p) = problem {
         error_text(ui, p);
@@ -45,7 +58,7 @@ pub fn labelled(
             .id_salt("more")
             .show(ui, |ui| help_text(ui, details));
     }
-    ui.add_space(12.0);
+    ui.add_space(8.0);
 }
 
 /// Help text with its web addresses as links.
@@ -73,7 +86,7 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, password: bool) -> Res
             .hint_text(hint)
             .password(password)
             .desired_width(f32::INFINITY)
-            .margin(Margin::symmetric(10, 7)),
+            .margin(FIELD),
     )
 }
 
@@ -131,8 +144,7 @@ fn control(ui: &mut Ui, f: &Field, values: &mut Values, hint: &str) -> Response 
             },
             show,
         );
-        ComboBox::from_id_salt("choice")
-            .selected_text(text)
+        dropdown("choice", text)
             .width(ui.available_width())
             .truncate()
             .show_ui(ui, |ui| menu(ui, &mut chosen))
@@ -142,9 +154,9 @@ fn control(ui: &mut Ui, f: &Field, values: &mut Values, hint: &str) -> Response 
         let mut text = values.get(name).cloned().unwrap_or_default();
         let r = ui
             .horizontal(|ui| {
-                let button = if choices.is_empty() { 0.0 } else { 120.0 };
+                let button = if choices.is_empty() { 0.0 } else { 128.0 };
                 let width = ui.available_width() - button;
-                let r = ui.allocate_ui(egui::vec2(width, 32.0), |ui| {
+                let r = ui.allocate_ui(vec2(width, CONTROL), |ui| {
                     input(ui, &mut text, hint, masked)
                 });
                 if !choices.is_empty() {

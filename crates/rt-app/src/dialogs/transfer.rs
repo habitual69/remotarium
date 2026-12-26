@@ -1,6 +1,6 @@
 //! Dialogs about transfers: starting one, syncing, and saving one as a task.
 use super::{Done, buttons, choose, limit_box, list, problem, risk, row, title, waiting};
-use crate::widgets::glass::radio;
+use crate::widgets::glass::{picks, radio};
 use crate::{
     format,
     screens::shell::{danger_button, primary_button},
@@ -13,6 +13,7 @@ use crate::{
     },
 };
 use eframe::egui::{CollapsingHeader, RichText, ScrollArea, Ui};
+use egui_phosphor::regular as icon;
 use rt_core::{
     import::Imported,
     jobs::{Existing, JobId, JobKind, JobSpec},
@@ -182,14 +183,14 @@ impl Edit {
 
 /// Everything between the title and the buttons, which must stay on the screen.
 pub(super) fn scrolled<R>(ui: &mut Ui, below: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let most = (ui.ctx().content_rect().height() - 130.0 - below).max(140.0);
+    let most = (ui.ctx().content_rect().height() - 190.0 - below).max(140.0);
     let area = ScrollArea::vertical().id_salt("scrolled").max_height(most);
     area.auto_shrink([false, true]).show(ui, add).inner
 }
 
 pub(super) fn transfer(ui: &mut Ui, d: &mut Transfer) -> Done {
     title(ui, &format!("{}?", job_title(&d.spec)));
-    let (ready, valid) = scrolled(ui, 90.0, |ui| {
+    let (ready, valid) = scrolled(ui, 60.0, |ui| {
         let ready = found(ui, d);
         ui.add_space(6.0);
         limit(ui, &mut d.spec);
@@ -275,7 +276,7 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
         title(ui, &format!("Sync {}?", d.spec.from.name()));
     }
     let changed = d.changed();
-    let (ok, ready, valid) = scrolled(ui, 90.0, |ui| {
+    let (ok, ready, valid) = scrolled(ui, 60.0, |ui| {
         // Without a preview nothing can be approved yet, but the risk is the same.
         let known = d.preview.as_ref().and_then(|p| p.as_ref().ok());
         let first = known.is_some_and(|p| p.first);
@@ -550,7 +551,7 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Edit, first: bool) -> Done {
             "Edit task"
         },
     );
-    scrolled(ui, 60.0, |ui| filling(ui, d, first));
+    scrolled(ui, 30.0, |ui| filling(ui, d, first));
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
@@ -584,19 +585,21 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
     if first {
         name.request_focus();
     }
-    ui.horizontal(|ui| {
-        for (kind, text) in [
-            (JobKind::Copy, "Copy"),
-            (JobKind::Move, "Move"),
-            (JobKind::Sync, "Sync"),
-            (JobKind::TwoWay, "Two-way sync"),
-        ] {
-            // A sync always covers a whole folder.
-            if !kind.is_sync() || spec.items.is_empty() {
-                radio(ui, &mut spec.kind, kind, text);
-            }
-        }
-    });
+    let all = [
+        (JobKind::Copy, icon::COPY, "Copy"),
+        (JobKind::Move, icon::ARROW_RIGHT, "Move"),
+        (JobKind::Sync, icon::ARROWS_CLOCKWISE, "Sync"),
+        (JobKind::TwoWay, icon::ARROWS_LEFT_RIGHT, "Two-way sync"),
+    ];
+    // A sync always covers a whole folder.
+    let fits = |k: JobKind| !k.is_sync() || spec.items.is_empty();
+    let all: Vec<_> = all.into_iter().filter(|x| fits(x.0)).collect();
+    let on = all.iter().position(|x| x.0 == spec.kind);
+    let texts: Vec<_> = all.iter().map(|x| (x.1, x.2)).collect();
+    if let Some(i) = picks(ui, &texts, on.unwrap_or(usize::MAX)) {
+        spec.kind = all[i].0;
+    }
+    ui.add_space(6.0);
     if spec.kind == JobKind::Move && spec.existing == Existing::ReplaceOlder {
         spec.existing = Existing::Overwrite;
     }

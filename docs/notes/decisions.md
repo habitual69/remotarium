@@ -209,3 +209,7 @@ Postponed:
 - the calendar shows each task once a day, however often it runs — cost if wrong: none
 - Figtree for text, IBM Plex Sans for Greek and Cyrillic, which Figtree lacks — cost if wrong: one file
 - whoever answers last on a connection of ours waits up to a second for the other side to hang up — Windows sometimes drops the answer otherwise, and a second start then said that the app does not answer — cost if wrong: a second of waiting for a program that is gone
+- Tools, Settings and adding a remote are several cards instead of one; the menu of Tools shows each command once, the common ones under a name that says what they do — cost if wrong: layout only
+- the bar below a command shows the whole command as it is so far, with “…” for what is missing, and copies it when clicked — cost if wrong: none, running still refuses what is incomplete
+- buttons, text fields and lists to choose from are 38 high with round corners; a choice of a few things is a row of boxes, and in Settings and commands a switch replaces a tick box — cost if wrong: theme.rs and glass.rs
+- in Settings the cards of a row are as high as the higher one; its height is known only after drawing it, so a change draws the frame twice — cost if wrong: layout only

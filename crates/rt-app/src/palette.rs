@@ -86,7 +86,7 @@ impl State {
             let also = job_title(&task.spec);
             all.push(new(&task.name, "Run task", &also, Target::Task(task.id)));
         }
-        for (name, path, _) in TOOLS {
+        for (name, path, ..) in TOOLS {
             all.push(new(name, "Tool", path, Target::Command(path.into())));
         }
         let commands = self.tools.all.iter().flat_map(|r| r.iter().flatten());

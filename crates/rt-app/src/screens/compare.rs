@@ -1,21 +1,22 @@
 //! Whether two places hold the same files.
 use super::{
-    shell::{hline, primary_button},
-    tools::View,
+    shell::primary_button,
+    tools::{View, page},
 };
-use crate::widgets::glass::{check, radio};
 use crate::{
     dialogs::{fold, waiting},
     format,
     pane::Side,
     state::{Screen, State, sentence},
-    theme::{Tokens, regular, semibold},
+    theme::{CONTROL, Tokens, regular, semibold},
     widgets::{
-        command_form::place,
+        command_form::{choice, place},
+        glass::{GAP, block, card, empty, grid, heading, picks, switch},
         option_form::{error_text, labelled},
     },
 };
-use eframe::egui::{self, Color32, ComboBox, Frame, Label, Margin, RichText, ScrollArea, Ui, vec2};
+use eframe::egui::{self, Color32, Frame, Label, Margin, RichText, ScrollArea, Ui, vec2};
+use egui_phosphor::regular as icon;
 use rt_core::{
     commands::HASHES,
     compare::{Compare, Comparison, How, What},
@@ -30,10 +31,18 @@ enum Kind {
     Sums,
 }
 
-const KINDS: [(Kind, &str); 3] = [
-    (Kind::Files, "Two folders"),
-    (Kind::Crypt, "A folder and its encrypted copy"),
-    (Kind::Sums, "A list of checksums and a folder"),
+const KINDS: [(Kind, &str, &str); 3] = [
+    (Kind::Files, icon::FOLDERS, "Two folders"),
+    (
+        Kind::Crypt,
+        icon::LOCK_KEY,
+        "A folder and its encrypted copy",
+    ),
+    (
+        Kind::Sums,
+        icon::FINGERPRINT,
+        "A list of checksums and a folder",
+    ),
 ];
 
 #[derive(Default)]
@@ -133,106 +142,103 @@ fn color(what: What, t: Tokens) -> Color32 {
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let open = s.open_places();
-    let mut start = false;
-    egui::CentralPanel::no_frame().show(ui, |ui| {
-        Frame::new()
-            .inner_margin(Margin::symmetric(24, 18))
-            .show(ui, |ui| {
-                ui.set_max_width(760.0);
-                start = fields(ui, &mut s.tools.compare, &open);
-                results(ui, &mut s.tools.compare);
+    let f = &mut s.tools.compare;
+    ui.spacing_mut().item_spacing.y = GAP;
+    // The list of differences scrolls by itself, unless there is too little room for it.
+    let start = if ui.available_height() > 560.0 {
+        let start = block(ui, |ui| fields(ui, f, &open));
+        if f.live.is_some() {
+            card(ui, false, |ui| {
+                let inside = Frame::new().inner_margin(Margin::symmetric(20, 16));
+                inside.show(ui, |ui| results(ui, f, f32::INFINITY));
             });
-    });
+        } else {
+            empty(ui, icon::FILES, "What differs appears here.");
+        }
+        start
+    } else {
+        page(ui, "compare", |ui| {
+            let start = block(ui, |ui| fields(ui, f, &open));
+            if f.live.is_some() {
+                block(ui, |ui| results(ui, f, 260.0));
+            }
+            start
+        })
+    };
     if start {
         s.start_compare();
     }
 }
 
 fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
-    let t = Tokens::of(ui);
-    ui.label(RichText::new("Compare").font(semibold(18.0)));
-    ui.label(RichText::new("Nothing is changed on either side.").color(t.muted));
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        for (kind, text) in KINDS {
-            radio(ui, &mut f.kind, kind, text);
-        }
-    });
-    ui.add_space(6.0);
-    let (one, two) = match f.kind {
-        Kind::Files => ("First folder", "Second folder"),
-        Kind::Crypt => ("Folder", "Encrypted copy"),
-        Kind::Sums => ("File with the checksums", "Folder"),
-    };
-    ui.columns(2, |ui| {
-        labelled(&mut ui[0], one, "", "", None, |ui| {
-            place(ui, "one", &mut f.one, "gdrive:Photos", open)
-        });
-        labelled(&mut ui[1], two, "", "", None, |ui| {
-            place(ui, "two", &mut f.two, "gdrive:Photos", open)
-        });
-    });
-    match f.kind {
-        Kind::Files => {
-            let text = "Download everything and compare the contents (slow)";
-            check(ui, &mut f.download, text);
-        }
-        Kind::Sums => {
-            ui.horizontal(|ui| {
-                let label = ui.label("Kind of checksum");
-                let text = match f.hash.as_str() {
-                    "" => "Choose…",
-                    h => h,
-                };
-                ComboBox::from_id_salt("hash")
-                    .selected_text(text)
-                    .show_ui(ui, |ui| {
-                        for h in HASHES {
-                            ui.selectable_value(&mut f.hash, h.to_owned(), h);
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
-        }
-        Kind::Crypt => {}
+    let about = "Nothing is changed on either side.";
+    heading(ui, icon::SCALES, "Compare two folders", about, |_| {});
+    ui.add_space(12.0);
+    let on = KINDS.iter().position(|k| k.0 == f.kind);
+    let texts = KINDS.map(|(_, glyph, text)| (glyph, text));
+    if let Some(i) = picks(ui, &texts, on.unwrap_or_default()) {
+        f.kind = KINDS[i].0;
     }
-    check(
+    ui.add_space(10.0);
+    let names = match f.kind {
+        Kind::Files => ["First folder", "Second folder"],
+        Kind::Crypt => ["Folder", "Encrypted copy"],
+        Kind::Sums => ["File with the checksums", "Folder"],
+    };
+    let sums = f.kind == Kind::Sums;
+    grid(ui, 2, 280.0, |ui, i| {
+        let (id, value) = match i {
+            0 => ("one", &mut f.one),
+            _ => ("two", &mut f.two),
+        };
+        labelled(ui, names[i], "", "", None, |ui| {
+            place(ui, id, value, "gdrive:Photos", open)
+        });
+    });
+    grid(
         ui,
-        &mut f.one_way,
-        "Leave out files that are only in the second",
+        if f.kind == Kind::Crypt { 1 } else { 2 },
+        280.0,
+        |ui, i| {
+            if i == 0 {
+                let text = "Leave out files that are only in the second";
+                switch(ui, &mut f.one_way, text);
+            } else if sums {
+                labelled(ui, "Kind of checksum", "", "", None, |ui| {
+                    choice(ui, "hash", &mut f.hash, &HASHES, "Choose…")
+                });
+            } else {
+                let text = "Download everything and compare the contents (slow)";
+                switch(ui, &mut f.download, text);
+            }
+        },
     );
     ui.add_space(8.0);
     if let Some(e) = f.error {
         error_text(ui, e);
     }
-    let running = f
-        .live
-        .as_ref()
-        .is_some_and(|l| !l.get().done && l.is_running());
-    let mut start = false;
-    ui.horizontal(|ui| {
-        if running {
-            if ui.button("Stop").clicked()
-                && let Some(l) = &mut f.live
-            {
-                l.stop();
-            }
-        } else {
-            start = primary_button(ui, "Compare").clicked();
-        }
+    let live = f.live.as_ref();
+    let running = live.is_some_and(|l| !l.get().done && l.is_running());
+    let size = vec2(ui.available_width(), CONTROL);
+    let from_right = egui::Layout::right_to_left(egui::Align::Center);
+    let clicked = ui.allocate_ui_with_layout(size, from_right, |ui| match running {
+        true => ui.button("Stop").clicked(),
+        false => primary_button(ui, "Compare").clicked(),
     });
-    start
+    if running && clicked.inner {
+        if let Some(l) = &mut f.live {
+            l.stop();
+        }
+        return false;
+    }
+    clicked.inner
 }
 
-fn results(ui: &mut Ui, f: &mut Form) {
+/// `most` is how high the list may be.
+fn results(ui: &mut Ui, f: &mut Form, most: f32) {
     let t = Tokens::of(ui);
     let Some(live) = &f.live else { return };
     let c = live.get();
-    ui.add_space(10.0);
-    let y = ui.cursor().top();
-    hline(ui, ui.max_rect(), y);
-    ui.add_space(10.0);
     let same = format::count(c.same, "file");
     if !c.done && !live.is_running() {
         ui.label(format!(
@@ -293,15 +299,16 @@ fn results(ui: &mut Ui, f: &mut Form) {
     };
     ScrollArea::vertical()
         .id_salt("differences")
+        .max_height(most)
         .auto_shrink([false, false])
-        .show_rows(ui, 22.0, shown.len(), |ui, range| {
+        .show_rows(ui, 30.0, shown.len(), |ui, range| {
             for i in range {
                 let (what, path) = shown[i];
-                let size = vec2(ui.available_width(), 22.0);
+                let size = vec2(ui.available_width(), 30.0);
                 let left = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, left, |ui| {
-                    ui.allocate_ui_with_layout(vec2(140.0, 22.0), left, |ui| {
-                        ui.set_min_width(140.0);
+                    ui.allocate_ui_with_layout(vec2(150.0, 30.0), left, |ui| {
+                        ui.set_min_width(150.0);
                         let text = RichText::new(name(*what)).font(regular(13.0));
                         ui.label(text.color(color(*what, t)));
                     });

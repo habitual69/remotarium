@@ -1,13 +1,16 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
-use crate::widgets::glass::{check, segments};
 use crate::{
     dialogs::{Dialog, Encrypt},
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
-    theme::{Tokens, display},
-    widgets::option_form::{error_text, input},
+    theme::Tokens,
+    widgets::{
+        glass::{GAP, block, divide, grid, heading, pair, picks, setting, switch},
+        option_form::{error_text, input, labelled},
+    },
 };
-use eframe::egui::{Frame, Grid, Id, Margin, RichText, ScrollArea, ThemePreference, Ui};
+use eframe::egui::{Id, RichText, Role, ScrollArea, ThemePreference, Ui, WidgetInfo, vec2};
+use egui_phosphor::regular as icon;
 use rt_core::proxy::Proxy;
 
 pub const THEME_KEY: &str = "theme";
@@ -21,47 +24,101 @@ pub fn theme_from(name: Option<&str>) -> ThemePreference {
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        Frame::new()
-            .inner_margin(Margin::symmetric(24, 18))
-            .show(ui, |ui| {
-                ui.set_max_width(620.0);
-                if let Some((version, page)) = &s.newer_app {
-                    let version = version.trim_start_matches('v');
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Remotarium {version} is available."));
-                        ui.hyperlink_to("Open its page", page);
-                    });
-                }
-                section(ui, "Appearance");
-                appearance(ui, s);
-                section(ui, "In the background");
-                background(ui, s);
-                section(ui, "rclone");
-                rclone(ui, s);
-                section(ui, "Playing videos and music");
-                player(ui, s);
-                section(ui, "Proxy");
-                proxy(ui, s);
-                section(ui, "Your data");
-                let data = s.data.display();
-                ui.label(format!(
-                    "Remotarium keeps its tasks, history and settings in {data}."
-                ));
-                ui.label(
-                    "Your rclone settings are copied to its folder “backups” before Remotarium \
-                     first changes them.",
-                );
-                ui.add_space(16.0);
-                hint(ui, concat!("Remotarium ", env!("CARGO_PKG_VERSION")));
+    let area = ScrollArea::vertical().auto_shrink(false);
+    area.show(ui, |ui| {
+        if let Some((version, page)) = &s.newer_app {
+            let version = version.trim_start_matches('v');
+            block(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Remotarium {version} is available."));
+                    ui.hyperlink_to("Open its page", page);
+                });
             });
+        }
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        pair(ui, "look", |ui, i| match i {
+            0 => {
+                let about = "How Remotarium looks.";
+                card(ui, icon::PALETTE, "Appearance", about, |ui| {
+                    appearance(ui, s);
+                });
+            }
+            _ => {
+                let about = "What opens films and songs from your storage.";
+                card(
+                    ui,
+                    icon::PLAY_CIRCLE,
+                    "Playing videos and music",
+                    about,
+                    |ui| {
+                        player(ui, s);
+                    },
+                );
+            }
+        });
+        pair(ui, "work", |ui, i| match i {
+            0 => {
+                let about = "What happens while the window is closed.";
+                card(ui, icon::MOON_STARS, "In the background", about, |ui| {
+                    background(ui, s);
+                });
+            }
+            _ => {
+                let about = "Where Remotarium keeps what it knows.";
+                card(ui, icon::DATABASE, "Your data", about, |ui| data(ui, s));
+            }
+        });
+        let busy = s.engine_in_use();
+        pair(ui, "rclone", |ui, i| match i {
+            0 => {
+                let about = "The program that does the work.";
+                card(ui, icon::TERMINAL_WINDOW, "rclone", about, |ui| {
+                    rclone(ui, s, busy);
+                });
+            }
+            _ => {
+                let about = "The settings of rclone, with your sign-ins.";
+                card(ui, icon::CLOUD, "Your remotes", about, |ui| {
+                    config(ui, s, busy);
+                });
+            }
+        });
+        block(ui, |ui| {
+            let about = "Added to every command. Most people leave this empty.";
+            let title = "Options for everything that rclone does";
+            card(ui, icon::SLIDERS_HORIZONTAL, title, about, |ui| {
+                everything(ui, s, busy);
+            });
+        });
+        block(ui, |ui| {
+            let about = "For storage that rclone reaches over the web, and for downloads.";
+            card(ui, icon::GLOBE, "Proxy", about, |ui| proxy(ui, s));
+        });
+        ui.vertical_centered(|ui| {
+            hint(ui, concat!("Remotarium ", env!("CARGO_PKG_VERSION")));
+        });
     });
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(16.0);
-    ui.label(RichText::new(title).font(display(17.0)));
+fn card(ui: &mut Ui, glyph: &str, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+    heading(ui, glyph, title, about, |_| {});
+    ui.add_space(4.0);
+    divide(ui);
+    add(ui);
 }
+
+fn data(ui: &mut Ui, s: &State) {
+    let text = format!(
+        "Remotarium keeps its tasks, history and settings in {}.",
+        s.data.display()
+    );
+    setting(ui, "Folder", &text, |_| {});
+    divide(ui);
+    let text = "Your rclone settings are copied to the folder “backups” there before Remotarium \
+                first changes them.";
+    setting(ui, "Copies", text, |_| {});
+}
+
 fn hint(ui: &mut Ui, text: &str) {
     let muted = Tokens::of(ui).muted;
     ui.label(RichText::new(text).color(muted));
@@ -75,8 +132,12 @@ fn appearance(ui: &mut Ui, s: &mut State) {
         (ThemePreference::Dark, "dark"),
     ];
     let on = all.iter().position(|(choice, _)| *choice == now);
-    let texts = ["Same as system", "Light", "Dark"];
-    if let Some(i) = segments(ui, &texts, on.unwrap_or_default()) {
+    let texts = [
+        (icon::DESKTOP, "Same as system"),
+        (icon::SUN, "Light"),
+        (icon::MOON, "Dark"),
+    ];
+    if let Some(i) = picks(ui, &texts, on.unwrap_or_default()) {
         ui.ctx().set_theme(all[i].0);
         if let Err(e) = s.store.set_setting(THEME_KEY, Some(all[i].1)) {
             s.notify(e.to_string());
@@ -90,7 +151,7 @@ fn background(ui: &mut Ui, s: &mut State) {
         let id = Id::unique("starts_at_login");
         let known = ui.data(|d| d.get_temp(id));
         let mut on = known.unwrap_or_else(|| login.is_on());
-        let changed = check(ui, &mut on, "Start when I sign in").changed();
+        let changed = switch(ui, &mut on, "Start when I sign in").changed();
         let result = if changed { login.set(on) } else { Ok(()) };
         ui.data_mut(|d| d.insert_temp(id, on));
         if let Err(e) = result {
@@ -100,51 +161,32 @@ fn background(ui: &mut Ui, s: &mut State) {
     }
     let mut on = s.flag(NOTIFY_KEY, true);
     let text = "Tell me when transfers end while the window is not in front";
-    if check(ui, &mut on, text).changed() {
+    if switch(ui, &mut on, text).changed() {
         s.set_flag(NOTIFY_KEY, on);
     }
     if !on {
         let mut on = s.flag(SCHEDULE_KEY, true);
         let text = "Still tell me when a scheduled task fails";
-        if check(ui, &mut on, text).changed() {
+        if switch(ui, &mut on, text).changed() {
             s.set_flag(SCHEDULE_KEY, on);
         }
     }
 }
 
-fn rclone(ui: &mut Ui, s: &mut State) {
+const BUSY: &str =
+    "To change this, wait for transfers and other changes to finish and unmount your drives.";
+
+fn rclone(ui: &mut Ui, s: &mut State, busy: bool) {
     let Some(core) = s.core() else { return };
     let own = core.rclone.binary.starts_with(s.data.join("rclone"));
     let path = core.rclone.binary.display().to_string();
-    let config = core.rclone.config.clone();
-    let has_password = core.rclone.config_password.get().is_some();
-    let busy = s.engine_in_use();
-
-    ui.label(if path == "rclone" {
-        "Uses the copy found on your system PATH.".into()
-    } else {
-        format!("Uses {path}")
-    });
+    let text = match path.as_str() {
+        "rclone" => "Uses the copy found on your system PATH.".into(),
+        _ => format!("Uses {path}"),
+    };
     let custom = s.rclone_setting().is_some();
-    ui.add_enabled_ui(!busy, |ui| {
-        if let Some(new) = s.newer_rclone.clone() {
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "rclone {} is available.",
-                    new.trim_start_matches('v')
-                ));
-                let text = if own {
-                    "Update"
-                } else {
-                    "Use a copy that Remotarium updates"
-                };
-                if ui.button(text).clicked() {
-                    s.newer_rclone = None;
-                    s.install();
-                }
-            });
-        }
-        ui.horizontal(|ui| {
+    setting(ui, "Program", &text, |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
             if ui.button("Choose another rclone…").clicked() {
                 pick_rclone(s);
             }
@@ -152,12 +194,48 @@ fn rclone(ui: &mut Ui, s: &mut State) {
                 s.use_rclone(None);
             }
         });
-        ui.add_space(6.0);
-        ui.label(match &config {
-            Some(c) => format!("Remotes are saved in {}", c.display()),
-            None => "Remotes are saved where rclone keeps them by default.".into(),
+    });
+    if let Some(new) = s.newer_rclone.clone() {
+        divide(ui);
+        let new = new.trim_start_matches('v');
+        let text = format!("rclone {new} is available.");
+        let button = match own {
+            true => "Update",
+            false => "Use a copy that Remotarium updates",
+        };
+        setting(ui, "Update", &text, |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if ui.button(button).clicked() {
+                    s.newer_rclone = None;
+                    s.install();
+                }
+            });
         });
-        ui.horizontal(|ui| {
+    }
+    divide(ui);
+    let mut on = s.flag(UPDATES_KEY, true);
+    let text = match s.releases {
+        None => "Ask downloads.rclone.org once a day for a newer version",
+        Some(_) => "Ask downloads.rclone.org and github.com once a day for newer versions",
+    };
+    if switch(ui, &mut on, text).changed() {
+        s.set_flag(UPDATES_KEY, on);
+    }
+    if busy {
+        hint(ui, BUSY);
+    }
+}
+
+/// The file with the remotes, and its password.
+fn config(ui: &mut Ui, s: &mut State, busy: bool) {
+    let Some(core) = s.core() else { return };
+    let has_password = core.rclone.config_password.get().is_some();
+    let text = match &core.rclone.config {
+        Some(c) => format!("Remotes are saved in {}", c.display()),
+        None => "Remotes are saved where rclone keeps them by default.".into(),
+    };
+    setting(ui, "File", &text, |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
             if ui.button("Choose another config file…").clicked() {
                 pick_config(s);
             }
@@ -166,28 +244,18 @@ fn rclone(ui: &mut Ui, s: &mut State) {
             }
         });
     });
+    divide(ui);
     protection(ui, s, busy);
-    if busy {
-        hint(
-            ui,
-            "To change this, wait for transfers and other changes to finish and unmount your drives.",
-        );
-    }
     if has_password && !s.portable {
+        divide(ui);
         let mut on = s.remembers_password();
         let text = "Remember the password of my rclone settings on this computer";
-        if check(ui, &mut on, text).changed() {
+        if switch(ui, &mut on, text).changed() {
             s.keep_password(on);
         }
     }
-    everything(ui, s, busy);
-    let mut on = s.flag(UPDATES_KEY, true);
-    let text = match s.releases {
-        None => "Ask downloads.rclone.org once a day for a newer version",
-        Some(_) => "Ask downloads.rclone.org and github.com once a day for newer versions",
-    };
-    if check(ui, &mut on, text).changed() {
-        s.set_flag(UPDATES_KEY, on);
+    if busy {
+        hint(ui, BUSY);
     }
 }
 
@@ -196,14 +264,14 @@ fn protection(ui: &mut Ui, s: &mut State, busy: bool) {
     let changes = s.encrypted;
     let backups = s.data.join("backups").display().to_string();
     let mut open = None;
-    ui.add_space(6.0);
-    ui.label(match changes {
+    let text = match changes {
         true => "This file is protected with a password.",
         false => "This file has no password. Anyone who can read your files can use your remotes.",
-    });
+    };
     // A remote that is being set up would be lost.
-    ui.add_enabled_ui(!busy && s.editor.is_none(), |ui| {
-        ui.horizontal(|ui| {
+    let ready = !busy && s.editor.is_none();
+    setting(ui, "Protection", text, |ui| {
+        ui.add_enabled_ui(ready, |ui| {
             let first = match changes {
                 true => "Change the password…",
                 false => "Protect with a password…",
@@ -233,10 +301,12 @@ fn everything(ui: &mut Ui, s: &mut State, busy: bool) {
     let saved = saved.unwrap_or_default();
     let draft = ui.data(|d| d.get_temp::<String>(id));
     let mut draft = draft.unwrap_or_else(|| saved.clone());
-    ui.add_space(6.0);
-    let label = ui.label("Options for everything that rclone does");
     let edit = input(ui, &mut draft, "--tpslimit 10 --user-agent example", false);
-    if edit.labelled_by(label.id).changed() {
+    edit.widget_info(|| {
+        let name = "Options for everything that rclone does";
+        WidgetInfo::labeled(Role::TextInput, true, name)
+    });
+    if edit.changed() {
         s.options_error = None;
     }
     if let Some(e) = &s.options_error {
@@ -266,36 +336,30 @@ fn proxy(ui: &mut Ui, s: &mut State) {
         Some((from, draft)) if from == saved => draft,
         _ => saved.clone(),
     };
-    hint(
-        ui,
-        "For storage that rclone reaches over the web, and for downloads. Without one, your \
-         system's own settings apply.",
-    );
-    Grid::new("proxy")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            for (label, value, example, secret) in [
-                (
-                    "Address",
-                    &mut draft.address,
-                    "http://proxy.example:8080",
-                    false,
-                ),
-                ("User name", &mut draft.user, "", false),
-                ("Password", &mut draft.password, "", true),
-                (
-                    "Not for",
-                    &mut draft.except,
-                    "intranet.example, 10.0.0.0/8",
-                    false,
-                ),
-            ] {
-                let label = ui.label(label);
-                input(ui, value, example, secret).labelled_by(label.id);
-                ui.end_row();
-            }
+    hint(ui, "Without one, your system's own settings apply.");
+    ui.add_space(6.0);
+    let mut fields = [
+        (
+            "Address",
+            &mut draft.address,
+            "http://proxy.example:8080",
+            false,
+        ),
+        (
+            "Not for",
+            &mut draft.except,
+            "intranet.example, 10.0.0.0/8",
+            false,
+        ),
+        ("User name", &mut draft.user, "", false),
+        ("Password", &mut draft.password, "", true),
+    ];
+    grid(ui, fields.len(), 200.0, |ui, i| {
+        let (label, value, example, secret) = &mut fields[i];
+        labelled(ui, label, "", "", None, |ui| {
+            ui.push_id(i, |ui| input(ui, value, example, *secret)).inner
         });
+    });
     let problem = draft.problem();
     if let Some(p) = problem {
         error_text(ui, p);
@@ -329,12 +393,16 @@ fn player(ui: &mut Ui, s: &mut State) {
     let id = Id::unique("player");
     let known: Option<Option<String>> = ui.data(|d| d.get_temp(id));
     let now = known.unwrap_or_else(|| s.player().map(|p| p.display().to_string()));
-    ui.label(match &now {
+    let text = match &now {
         Some(p) => format!("Uses {p}"),
         None => "No player was found. VLC from videolan.org plays almost everything.".into(),
-    });
+    };
     ui.data_mut(|d| d.insert_temp(id, now));
-    if ui.button("Choose another player…").clicked() {
+    let mut choose = false;
+    setting(ui, "Player", &text, |ui| {
+        choose = ui.button("Choose another player…").clicked();
+    });
+    if choose {
         let ctx = ui.ctx().clone();
         s.tasks.run(async move {
             let dialog = rfd::AsyncFileDialog::new().set_title("Choose a player");

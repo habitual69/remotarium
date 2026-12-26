@@ -4,7 +4,7 @@ use crate::{
     format,
     screens::shell::{icon_button, progress},
     state::{State, advice, job_title, sentence},
-    theme::{RADIUS, Tokens, regular, semibold},
+    theme::{CONTROL, RADIUS, Tokens, regular, semibold},
 };
 use eframe::egui::{Align, Color32, Frame, Label, Layout, Margin, RichText, ScrollArea, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -59,7 +59,7 @@ pub fn show(ui: &mut Ui, s: &mut State, job: &Job) {
 
 fn title_line(ui: &mut Ui, s: &mut State, job: &Job, glyph: &str, tint: Color32) {
     let t = Tokens::of(ui);
-    let row = vec2(ui.available_width(), 30.0);
+    let row = vec2(ui.available_width(), CONTROL);
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         actions(ui, s, job);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

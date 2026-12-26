@@ -350,14 +350,15 @@ pub fn progress(ui: &mut Ui, value: f32, width: f32) {
 
 pub fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
     let t = Tokens::of(ui);
-    let r = ui
-        .add_sized(
-            [30.0, 30.0],
-            Button::new(RichText::new(glyph).size(17.0).color(t.muted))
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE),
-        )
-        .on_hover_text(tip);
+    let button = |ui: &mut Ui| {
+        // Smaller than buttons with text.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.spacing_mut().button_padding = vec2(4.0, 4.0);
+        let glyph = RichText::new(glyph).size(17.0).color(t.muted);
+        let button = Button::new(glyph).fill(Color32::TRANSPARENT);
+        ui.add_sized([30.0, 30.0], button.stroke(Stroke::NONE))
+    };
+    let r = ui.scope(button).inner.on_hover_text(tip);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     r
 }

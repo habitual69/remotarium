@@ -1,16 +1,19 @@
 //! A form for any rclone command, made from its help, and what the command prints.
-use super::option_form::{error_text, help_text, input, labelled};
-use crate::widgets::glass::check;
+use super::{
+    glass::{block, folding, grid, switch},
+    option_form::{dropdown, error_text, help_text, input, labelled},
+};
 use crate::{
     format,
-    screens::shell::{danger_button, primary_button},
+    screens::shell::{danger_button, line, primary_button},
     state::sentence,
-    theme::{RADIUS, Tokens, regular, semibold},
+    theme::{CONTROL, EDGE, FIELD, Tokens, regular, semibold},
 };
 use eframe::egui::{
-    self, CollapsingHeader, ComboBox, Frame, Label, Margin, Response, RichText, ScrollArea,
-    TextEdit, Ui, vec2,
+    self, Align, Frame, Label, Layout, Margin, Response, RichText, ScrollArea, Sense, TextEdit, Ui,
+    vec2,
 };
+use egui_phosphor::regular as icon;
 use rt_core::commands::{
     Call, Flag, HASHES, Help, Input, Param, RunId, RunInfo, RunState, input as reads, is_offered,
     is_secret, needs,
@@ -110,8 +113,8 @@ pub fn place(
 ) -> Response {
     ui.push_id(id, |ui| {
         ui.horizontal(|ui| {
-            let room = if open.is_empty() { 0.0 } else { 104.0 };
-            let size = vec2((ui.available_width() - room).max(80.0), 32.0);
+            let room = if open.is_empty() { 0.0 } else { 106.0 };
+            let size = vec2((ui.available_width() - room).max(80.0), CONTROL);
             let r = ui.allocate_ui(size, |ui| input(ui, value, hint, false));
             if !open.is_empty() {
                 ui.menu_button("From Files", |ui| {
@@ -129,116 +132,169 @@ pub fn place(
     .inner
 }
 
-/// `running` is set while its last run goes on.
-pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)], running: bool) -> Option<Act> {
-    let t = Tokens::of(ui);
-    ui.label(RichText::new(format!("rclone {}", f.path)).font(semibold(18.0)));
-    ui.label(RichText::new(&f.about).color(t.muted));
-    ui.add_space(10.0);
+/// The fields of a command, in cards.
+pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
     let help = match &f.help {
         None => {
-            crate::dialogs::waiting(ui, "Asking rclone about this command…");
-            return None;
+            let text = "Asking rclone about this command…";
+            return block(ui, |ui| crate::dialogs::waiting(ui, text));
         }
         Some(Err(e)) => {
-            crate::dialogs::problem(ui, "rclone did not explain this command.", e);
-            return None;
+            let text = "rclone did not explain this command.";
+            return block(ui, |ui| crate::dialogs::problem(ui, text, e));
         }
         Some(Ok(h)) => h,
     };
-    for (i, (p, value)) in f.params.iter_mut().enumerate() {
-        let (label, hint) = named(&f.path, p);
-        let label = if p.optional {
-            format!("{label} (optional)")
-        } else {
-            label
-        };
-        labelled(ui, &label, "", "", None, |ui| {
-            let id = format!("param {i}");
-            if p.name == "hash" {
-                choice(ui, &id, value, &HASHES, "Choose…")
-            } else if p.place {
-                place(ui, &id, value, "gdrive:Photos", open)
-            } else {
-                ui.push_id(id, |ui| input(ui, value, hint, false)).inner
+    let first = needs(&f.path);
+    let needed = first.and_then(|n| help.flag(n));
+    let reads = reads(&f.path);
+    if !f.params.is_empty() || needed.is_some() || reads != Input::None {
+        block(ui, |ui| {
+            grid(ui, f.params.len(), 300.0, |ui, i| {
+                let (p, value) = &mut f.params[i];
+                param(ui, &f.path, i, p, value, open);
+            });
+            match reads {
+                Input::None => {}
+                Input::Text => labelled(ui, "Contents of the file", "", "", None, |ui| {
+                    let edit = TextEdit::multiline(&mut f.text).desired_rows(8);
+                    let edit = edit.desired_width(f32::INFINITY);
+                    ui.add(edit.margin(FIELD))
+                }),
+                Input::Secret => labelled(ui, "Password", "", "", None, |ui| {
+                    input(ui, &mut f.text, "", true)
+                }),
+            }
+            if let Some(flag) = needed {
+                control(ui, flag, &mut f.flags, "Choose…");
             }
         });
-    }
-    match reads(&f.path) {
-        Input::None => {}
-        Input::Text => labelled(ui, "Contents of the file", "", "", None, |ui| {
-            let edit = TextEdit::multiline(&mut f.text).desired_rows(5);
-            let edit = edit.desired_width(f32::INFINITY);
-            ui.add(edit.margin(Margin::symmetric(10, 7)))
-        }),
-        Input::Secret => labelled(ui, "Password", "", "", None, |ui| {
-            input(ui, &mut f.text, "", true)
-        }),
     }
     let mut groups: Vec<_> = help.groups.iter().collect();
     // What only this command has comes first.
     groups.sort_by_key(|g| !g.name.is_empty());
-    let first = needs(&f.path);
-    if let Some(flag) = first.and_then(|n| help.flag(n)) {
-        control(ui, flag, &mut f.flags, "Choose…");
-    }
     for g in groups {
-        let mut flags = g.flags.iter().filter(|f| is_offered(&f.name));
-        let mut flags: Vec<_> = flags
-            .by_ref()
-            .filter(|f| Some(f.name.as_str()) != first)
-            .collect();
-        flags.sort_by_key(|f| !f.is_switch());
-        if flags.is_empty() {
+        let offered = g.flags.iter().filter(|f| is_offered(&f.name));
+        let offered = offered.filter(|f| Some(f.name.as_str()) != first);
+        let (switches, others): (Vec<&Flag>, Vec<&Flag>) = offered.partition(|f| f.is_switch());
+        let all = switches.len() + others.len();
+        if all == 0 {
             continue;
         }
         let title = match g.name.as_str() {
             "" => "Options of this command".to_owned(),
             name => format!("{name} options"),
         };
-        let set = flags.iter().filter(|x| f.flags.contains_key(&x.name));
-        let title = match set.count() {
+        let each = switches.iter().chain(&others);
+        let title = match each.filter(|x| f.flags.contains_key(&x.name)).count() {
             0 => title,
             n => format!("{title} ({n} set)"),
         };
-        CollapsingHeader::new(title)
-            .id_salt(("group", &g.name))
-            .default_open(g.name.is_empty() && flags.len() < 16)
-            .show(ui, |ui| {
-                for flag in flags {
-                    control(ui, flag, &mut f.flags, "Default");
-                }
-            });
+        let open = g.name.is_empty() && all < 16;
+        folding(ui, ("group", &g.name), &title, open, |ui| {
+            for part in [&switches, &others] {
+                grid(ui, part.len(), 260.0, |ui, i| {
+                    control(ui, part[i], &mut f.flags, "Default");
+                });
+            }
+        });
     }
-    ui.add_space(6.0);
-    let help_line = "Anything else that rclone understands, such as --max-depth 2.";
-    labelled(ui, "Further options", help_line, "", None, |ui| {
-        input(ui, &mut f.more, "", false)
+    block(ui, |ui| {
+        let help = "Anything else that rclone understands.";
+        labelled(ui, "Further options", help, "", None, |ui| {
+            input(ui, &mut f.more, "--max-depth 2", false)
+        });
     });
-    CollapsingHeader::new("What rclone says about this command")
-        .id_salt("about")
-        .show(ui, |ui| help_text(ui, &help.about));
-    ui.add_space(8.0);
+    let title = "What rclone says about this command";
+    folding(ui, "about", title, false, |ui| help_text(ui, &help.about));
+}
+
+fn param(
+    ui: &mut Ui,
+    path: &str,
+    i: usize,
+    p: &Param,
+    value: &mut String,
+    open: &[(String, String)],
+) {
+    let (label, hint) = named(path, p);
+    let label = match p.optional {
+        true => format!("{label} (optional)"),
+        false => label,
+    };
+    labelled(ui, &label, "", "", None, |ui| {
+        let id = format!("param {i}");
+        if p.name == "hash" {
+            choice(ui, &id, value, &HASHES, "Choose…")
+        } else if p.place {
+            place(ui, &id, value, "gdrive:Photos", open)
+        } else {
+            ui.push_id(id, |ui| input(ui, value, hint, false)).inner
+        }
+    });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Press {
+    Run(Act),
+    Copy(String),
+}
+
+/// The command as it is so far, and the buttons that run it.
+/// `running` is set while its last run goes on.
+pub fn actions(ui: &mut Ui, f: &Form, running: bool) -> Option<Press> {
+    let (call, can_try) = (f.call(), f.can_try());
+    let text = call.text();
+    let mut press = None;
     if let Some(e) = &f.error {
         error_text(ui, &sentence(e));
+        ui.add_space(4.0);
     }
-    let (call, can_try) = (f.call(), f.can_try());
-    let mut act = None;
-    ui.horizontal(|ui| {
+    let preview = |ui: &mut Ui, press: &mut Option<Press>| {
+        let t = Tokens::of(ui);
+        let size = vec2(ui.available_width(), CONTROL);
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        let over = r.hovered() || r.has_focus();
+        let edge = if over { t.muted } else { t.line };
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect(rect, EDGE, t.bg, (1.0, edge), inside);
+        let at = egui::Align2::RIGHT_CENTER;
+        let right = rect.right_center() - vec2(12.0, 0.0);
+        ui.painter()
+            .text(right, at, icon::COPY, regular(16.0), t.muted);
+        let mut room = rect.shrink2(vec2(14.0, 0.0));
+        room.max.x -= 22.0;
+        line(ui, room, &text, egui::FontId::monospace(12.5), t.muted);
+        if r.on_hover_text("Click to copy this command").clicked() {
+            *press = Some(Press::Copy(text.clone()));
+        }
+    };
+    let wide = ui.available_width() > 560.0;
+    if !wide {
+        preview(ui, &mut press);
+    }
+    let size = vec2(ui.available_width(), CONTROL);
+    let from_right = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(size, from_right, |ui| {
         ui.add_enabled_ui(!running, |ui| {
             let run = match call.only_reads() {
                 true => primary_button(ui, "Run"),
                 false => danger_button(ui, "Run…"),
             };
             if run.clicked() {
-                act = Some(Act::Run);
+                press = Some(Press::Run(Act::Run));
             }
             if can_try && ui.button("Try without changes").clicked() {
-                act = Some(Act::Try);
+                press = Some(Press::Run(Act::Try));
             }
         });
+        if wide {
+            ui.add_space(4.0);
+            preview(ui, &mut press);
+        }
     });
-    act
+    press
 }
 
 /// What to call a parameter, and an example.
@@ -278,16 +334,16 @@ fn example(kind: &str) -> &'static str {
     }
 }
 
-fn choice(ui: &mut Ui, id: &str, value: &mut String, all: &[&str], none: &str) -> Response {
+pub fn choice(ui: &mut Ui, id: &str, value: &mut String, all: &[&str], none: &str) -> Response {
     let text = if value.is_empty() {
         none
     } else {
         value.as_str()
     };
     let mut new = None;
-    let r = ComboBox::from_id_salt(id)
-        .selected_text(text)
-        .width(220.0)
+    let r = dropdown(id, text)
+        .width(ui.available_width())
+        .truncate()
         .show_ui(ui, |ui| {
             for v in std::iter::once("").chain(all.iter().copied()) {
                 let text = if v.is_empty() { none } else { v };
@@ -323,16 +379,17 @@ fn control(ui: &mut Ui, flag: &Flag, flags: &mut BTreeMap<String, String>, none:
             // Some are on unless they are turned off.
             let usual = flag.default == "true";
             let mut on = value == "true" || (usual && value.is_empty());
-            let t = Tokens::of(ui);
-            if check(ui, &mut on, &label).changed() {
+            if switch(ui, &mut on, &label).changed() {
                 value = if on == usual {
                     String::new()
                 } else {
                     on.to_string()
                 };
             }
-            ui.add(Label::new(RichText::new(help).font(regular(12.5)).color(t.muted)).wrap());
-            ui.add_space(6.0);
+            let t = Tokens::of(ui);
+            let help = RichText::new(help).font(regular(12.5)).color(t.muted);
+            ui.add(Label::new(help).wrap());
+            ui.add_space(8.0);
             return;
         }
         labelled(ui, &label, help, "", None, |ui| {
@@ -344,7 +401,7 @@ fn control(ui: &mut Ui, flag: &Flag, flags: &mut BTreeMap<String, String>, none:
                 let edit = TextEdit::multiline(&mut value).desired_rows(2);
                 let edit = edit.hint_text("One for each line");
                 let edit = edit.desired_width(f32::INFINITY);
-                return ui.add(edit.margin(Margin::symmetric(10, 7)));
+                return ui.add(edit.margin(FIELD));
             }
             let hint = match flag.default.as_str() {
                 "" => example(&flag.kind),
@@ -422,8 +479,8 @@ pub fn output(ui: &mut Ui, run: &RunInfo) -> Option<OutputAct> {
     }
     ui.add_space(4.0);
     Frame::new()
-        .fill(t.raised.gamma_multiply(0.6))
-        .corner_radius(RADIUS)
+        .fill(t.bg)
+        .corner_radius(EDGE)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
