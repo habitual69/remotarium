@@ -2,8 +2,10 @@
 use super::{
     glass::{block, folding, grid, switch},
     option_form::{dropdown, error_text, help_text, input, labelled},
+    place_field::{Want, new_file, pick, place, remote, suggest, written},
 };
 use crate::{
+    folders::Folders,
     format,
     screens::shell::{danger_button, line, primary_button},
     state::sentence,
@@ -14,9 +16,13 @@ use eframe::egui::{
     vec2,
 };
 use egui_phosphor::regular as icon;
-use rt_core::commands::{
-    Call, Flag, HASHES, Help, Input, Param, RunId, RunInfo, RunState, input as reads, is_offered,
-    is_secret, needs,
+use rt_core::{
+    commands::{
+        Call, Flag, HASHES, Help, Input, Kind, Param, RunId, RunInfo, RunState, input as reads,
+        is_offered, is_secret, needs,
+    },
+    location::Location,
+    remotes::RemoteInfo,
 };
 use std::collections::BTreeMap;
 
@@ -64,11 +70,44 @@ impl Form {
         self.help = Some(help);
     }
 
-    /// Fills in the first place that is still empty.
-    pub fn fill_place(&mut self, place: &str) {
-        let mut empty = self.params.iter_mut();
-        if let Some((_, v)) = empty.find(|(p, v)| p.place && v.is_empty()) {
-            *v = place.into();
+    /// Fills in the first place that is still empty: what is open, or the only remote.
+    pub fn fill_place(&mut self, open: Option<&Location>, remotes: &[RemoteInfo]) {
+        let path = self.path.clone();
+        let empty = |(p, v): &&mut (Param, String)| p.is_place() && v.is_empty();
+        let Some((p, v)) = self.params.iter_mut().find(empty) else {
+            return;
+        };
+        let mut fits = remotes
+            .iter()
+            .filter(|r| only(&path).is_none_or(|k| r.kind == k));
+        let one = match (fits.clone().count(), fits.next()) {
+            (1, Some(r)) => Some(r.name.as_str()),
+            _ => None,
+        };
+        let text = match p.kind {
+            Kind::Remote => {
+                let open = open.map(Location::root_name);
+                let mut fits = remotes.iter().filter(|r| Some(r.name.as_str()) == open);
+                let open = fits.find(|r| only(&path).is_none_or(|k| r.kind == k));
+                let name = open.map(|r| r.name.as_str()).or(one);
+                name.map(|n| format!("{n}{}", end(p)))
+            }
+            Kind::Folder | Kind::Any => open
+                .map(written)
+                .or(one.map(|n| written(&Location::remote(n)))),
+            Kind::NewFile | Kind::Text => None,
+        };
+        *v = text.unwrap_or_default();
+    }
+
+    /// Adds a file to an option.
+    pub fn add_file(&mut self, flag: &str, file: &str) {
+        let list = matches!(&self.help, Some(Ok(h)) if h.flag(flag).is_some_and(Flag::is_list));
+        let value = self.flags.entry(flag.into()).or_default();
+        if !list || value.trim().is_empty() {
+            *value = file.into();
+        } else {
+            *value = format!("{}\n{file}", value.trim_end());
         }
     }
 
@@ -103,45 +142,28 @@ impl Form {
     }
 }
 
-/// A place in a text field, with the folders that are open in Files one click away.
-pub fn place(
-    ui: &mut Ui,
-    id: &str,
-    value: &mut String,
-    hint: &str,
-    open: &[(String, String)],
-) -> Response {
-    ui.push_id(id, |ui| {
-        ui.horizontal(|ui| {
-            let room = if open.is_empty() { 0.0 } else { 106.0 };
-            let size = vec2((ui.available_width() - room).max(80.0), CONTROL);
-            let r = ui.allocate_ui(size, |ui| input(ui, value, hint, false));
-            if !open.is_empty() {
-                ui.menu_button("From Files", |ui| {
-                    for (name, place) in open {
-                        if ui.button(format!("{name}: {place}")).clicked() {
-                            value.clone_from(place);
-                        }
-                    }
-                });
-            }
-            r.inner
-        })
-        .inner
-    })
-    .inner
+/// The type of storage that a command is only for.
+fn only(path: &str) -> Option<&'static str> {
+    (path == "cryptdecode").then_some("crypt")
+}
+/// What follows the name of a remote.
+fn end(p: &Param) -> &'static str {
+    if p.name.ends_with(':') { ":" } else { "" }
 }
 
-/// The fields of a command, in cards.
-pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
+/// The fields of a command, in cards. Returns an option for which to choose a file.
+pub fn show(ui: &mut Ui, f: &mut Form, from: &Folders) -> Option<String> {
+    let mut browse = None;
     let help = match &f.help {
         None => {
             let text = "Asking rclone about this command…";
-            return block(ui, |ui| crate::dialogs::waiting(ui, text));
+            block(ui, |ui| crate::dialogs::waiting(ui, text));
+            return None;
         }
         Some(Err(e)) => {
             let text = "rclone did not explain this command.";
-            return block(ui, |ui| crate::dialogs::problem(ui, text, e));
+            block(ui, |ui| crate::dialogs::problem(ui, text, e));
+            return None;
         }
         Some(Ok(h)) => h,
     };
@@ -150,9 +172,12 @@ pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
     let reads = reads(&f.path);
     if !f.params.is_empty() || needed.is_some() || reads != Input::None {
         block(ui, |ui| {
+            // What can be chosen may depend on the place.
+            let at = f.params.iter().find(|(p, _)| p.is_place());
+            let at = at.map_or(String::new(), |(_, v)| v.clone());
             grid(ui, f.params.len(), 300.0, |ui, i| {
                 let (p, value) = &mut f.params[i];
-                param(ui, &f.path, i, p, value, open);
+                param(ui, &f.path, (i, p), value, &at, from);
             });
             match reads {
                 Input::None => {}
@@ -166,7 +191,7 @@ pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
                 }),
             }
             if let Some(flag) = needed {
-                control(ui, flag, &mut f.flags, "Choose…");
+                control(ui, flag, &mut f.flags, "Choose…", from, &mut browse);
             }
         });
     }
@@ -194,7 +219,7 @@ pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
         folding(ui, ("group", &g.name), &title, open, |ui| {
             for part in [&switches, &others] {
                 grid(ui, part.len(), 260.0, |ui, i| {
-                    control(ui, part[i], &mut f.flags, "Default");
+                    control(ui, part[i], &mut f.flags, "Default", from, &mut browse);
                 });
             }
         });
@@ -207,15 +232,17 @@ pub fn show(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) {
     });
     let title = "What rclone says about this command";
     folding(ui, "about", title, false, |ui| help_text(ui, &help.about));
+    browse
 }
 
 fn param(
     ui: &mut Ui,
     path: &str,
-    i: usize,
-    p: &Param,
+    (i, p): (usize, &Param),
     value: &mut String,
-    open: &[(String, String)],
+    // The place that the command is about.
+    at: &str,
+    from: &Folders,
 ) {
     let (label, hint) = named(path, p);
     let label = match p.optional {
@@ -224,13 +251,34 @@ fn param(
     };
     labelled(ui, &label, "", "", None, |ui| {
         let id = format!("param {i}");
-        if p.name == "hash" {
-            choice(ui, &id, value, &HASHES, "Choose…")
-        } else if p.place {
-            place(ui, &id, value, "gdrive:Photos", open)
-        } else {
-            ui.push_id(id, |ui| input(ui, value, hint, false)).inner
+        match p.kind {
+            Kind::Remote => return remote(ui, &id, value, only(path), end(p), from),
+            Kind::Folder => return place(ui, &id, value, Want::Folder, from),
+            Kind::Any => return place(ui, &id, value, Want::Any, from),
+            Kind::NewFile => return new_file(ui, &id, value, from),
+            Kind::Text => {}
         }
+        match (path, p.name.as_str()) {
+            (_, "hash") => return choice(ui, &id, value, &HASHES, "Choose…"),
+            (_, "tier") => return suggest(ui, &id, value, hint, &from.tiers(at)),
+            ("backend", "command") => {
+                if let Some(all @ [_, ..]) = from.special(at) {
+                    let help = ("help".into(), "Explains all of them".into());
+                    let all = all.iter().map(|c| (c.name.clone(), c.short.clone()));
+                    let all: Vec<_> = std::iter::once(help).chain(all).collect();
+                    return pick(ui, &id, value, &all, "Choose…");
+                }
+            }
+            ("authorize", "backendname") | ("help backend", _) => {
+                if let Some(all) = &from.providers {
+                    let all = all.iter().map(|p| (p.name.clone(), p.description.clone()));
+                    let all: Vec<_> = all.collect();
+                    return pick(ui, &id, value, &all, "Choose…");
+                }
+            }
+            _ => {}
+        }
+        ui.push_id(id, |ui| input(ui, value, hint, false)).inner
     });
 }
 
@@ -300,16 +348,20 @@ pub fn actions(ui: &mut Ui, f: &Form, running: bool) -> Option<Press> {
 /// What to call a parameter, and an example.
 fn named(path: &str, p: &Param) -> (String, &'static str) {
     let name = match (path, p.name.as_str()) {
-        ("rcat", _) => "File to write",
-        ("backend", "command") => return ("Special command, or help for a list".into(), "help"),
+        ("backend", "command") => return ("Special command".into(), "help"),
+        ("backend", "args") => "What it needs",
+        ("authorize", "backendname") | ("help backend", _) => "Type of storage",
+        _ if p.kind == Kind::Remote => "Remote",
+        _ if p.kind == Kind::NewFile => "Folder",
         (_, "address") => return ("Web address".into(), "https://"),
         (_, "hash") => "Kind of checksum",
         (_, "tier") => return ("Storage class".into(), "DEEP_ARCHIVE"),
         (_, "encryptedfilename") => "Encrypted names",
+        ("about", _) => "Remote or drive",
+        _ if p.kind == Kind::Folder && p.name != "destination" => "Folder",
         (_, "remote:path" | "remote" | "path") => "Folder or file",
         (_, "source:path" | "source" | "source:sourcepath") => "From",
         (_, "dest:path" | "destination" | "dest:destpath") => "To",
-        (_, "remote:") => "Remote",
         (_, other) => return (word(other), ""),
     };
     (name.into(), "")
@@ -359,7 +411,29 @@ pub fn choice(ui: &mut Ui, id: &str, value: &mut String, all: &[&str], none: &st
     r
 }
 
-fn control(ui: &mut Ui, flag: &Flag, flags: &mut BTreeMap<String, String>, none: &str) {
+/// Options that take a folder, and those that take a file on this computer.
+const FOLDERS: [&str; 3] = ["backup-dir", "compare-dest", "copy-dest"];
+const FILES: [&str; 10] = [
+    "exclude-from",
+    "files-from",
+    "files-from-raw",
+    "files-from0",
+    "filter-from",
+    "include-from",
+    "metadata-exclude-from",
+    "metadata-filter-from",
+    "metadata-include-from",
+    "ca-cert",
+];
+
+fn control(
+    ui: &mut Ui,
+    flag: &Flag,
+    flags: &mut BTreeMap<String, String>,
+    none: &str,
+    from: &Folders,
+    browse: &mut Option<String>,
+) {
     let mut value = flags.get(&flag.name).cloned().unwrap_or_default();
     let (label, help) = match flag.name.as_str() {
         "dedupe-mode" => (
@@ -396,6 +470,26 @@ fn control(ui: &mut Ui, flag: &Flag, flags: &mut BTreeMap<String, String>, none:
             let choices = flag.choices();
             if !choices.is_empty() && !flag.is_list() {
                 return choice(ui, "choice", &mut value, &choices, none);
+            }
+            if FOLDERS.contains(&flag.name.as_str()) {
+                // One field for each, and an empty one for the next.
+                let mut all: Vec<_> = value.lines().map(str::to_owned).collect();
+                if all.is_empty() || flag.is_list() {
+                    all.push(String::new());
+                }
+                let mut fields = all.iter_mut().enumerate();
+                let (_, first) = fields.next().expect("there is always one");
+                let r = place(ui, "0", first, Want::Folder, from);
+                for (i, one) in fields {
+                    ui.add_space(4.0);
+                    place(ui, &i.to_string(), one, Want::Folder, from);
+                }
+                all.retain(|one| !one.is_empty());
+                value = all.join("\n");
+                return r;
+            }
+            if FILES.contains(&flag.name.as_str()) && ui.button("Browse…").clicked() {
+                *browse = Some(flag.name.clone());
             }
             if flag.is_list() {
                 let edit = TextEdit::multiline(&mut value).desired_rows(2);

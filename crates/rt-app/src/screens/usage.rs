@@ -1,17 +1,18 @@
 //! What takes up space, folder by folder.
 use super::{
     shell::{line, primary_button},
-    tools::{Tool, View, page, tools},
+    tools::{Tool, View, back_to_tools, page, tools},
 };
 use crate::{
     dialogs::waiting,
+    folders::Folders,
     format,
     state::{Screen, State, sentence},
     theme::{CONTROL, RADIUS, Tokens, regular, semibold},
     widgets::{
-        command_form::place,
         glass::{GAP, block, card, heading},
         option_form::error_text,
+        place_field::{Want, place, written},
     },
 };
 use eframe::egui::{
@@ -66,14 +67,14 @@ enum Act {
     Stop,
     Go(String),
     Files(Location),
+    AllTools,
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
-    let open = s.open_places();
     let mut act = None;
     let u = &mut s.tools.usage;
     ui.spacing_mut().item_spacing.y = GAP;
-    block(ui, |ui| ask(ui, u, &open, &mut act));
+    block(ui, |ui| ask(ui, u, &s.folders, &mut act));
     if u.live.is_some() {
         card(ui, false, |ui| {
             let inside = Frame::new().inner_margin(Margin::symmetric(20, 16));
@@ -97,7 +98,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             })
         });
         if let Some(i) = chosen {
-            u.place = all[i].0.full();
+            u.place = written(&all[i].0);
             act = Some(Act::Start);
         }
     }
@@ -109,6 +110,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 l.stop();
             }
         }
+        Some(Act::AllTools) => s.tools.view = View::Nothing,
         Some(Act::Go(at)) => s.tools.usage.at = at,
         Some(Act::Files(at)) => {
             s.screen = Screen::Files;
@@ -124,11 +126,15 @@ fn is_running(u: &Form) -> bool {
         .is_some_and(|l| !l.get().done && l.is_running())
 }
 
-fn ask(ui: &mut Ui, u: &mut Form, open: &[(String, String)], act: &mut Option<Act>) {
+fn ask(ui: &mut Ui, u: &mut Form, from: &Folders, act: &mut Option<Act>) {
     let running = is_running(u);
     let about = "Adds up the sizes, folder by folder. Nothing is changed.";
     let glyph = icon::CHART_PIE_SLICE;
-    heading(ui, glyph, "What takes up space", about, |_| {});
+    heading(ui, glyph, "What takes up space", about, |ui| {
+        if back_to_tools(ui) {
+            *act = Some(Act::AllTools);
+        }
+    });
     ui.add_space(12.0);
     let label = ui.label(RichText::new("Folder").font(semibold(13.5)));
     let size = vec2(ui.available_width(), CONTROL);
@@ -142,7 +148,7 @@ fn ask(ui: &mut Ui, u: &mut Form, open: &[(String, String)], act: &mut Option<Ac
             *act = Some(Act::Start);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            place(ui, "place", &mut u.place, "gdrive:Photos", open).labelled_by(label.id);
+            place(ui, "place", &mut u.place, Want::Folder, from).labelled_by(label.id);
         });
     });
 }

@@ -189,7 +189,7 @@ impl State {
         });
     }
 
-    fn load_providers(&mut self) {
+    pub(crate) fn load_providers(&mut self) {
         let (None, Some(remotes)) = (&self.providers, self.core().map(|c| c.remotes.clone()))
         else {
             return;

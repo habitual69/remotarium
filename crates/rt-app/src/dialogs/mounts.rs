@@ -2,9 +2,13 @@
 use super::{Done, buttons, choose, title};
 use crate::widgets::glass::{check, radio};
 use crate::{
+    folders::Folders,
     screens::shell::primary_button,
     theme::{Tokens, semibold},
-    widgets::option_form::{error_text, input},
+    widgets::{
+        option_form::{error_text, input},
+        place_field::{Want, place},
+    },
 };
 use eframe::egui::{RichText, Ui};
 use rt_core::{
@@ -57,19 +61,15 @@ impl Form {
     }
 }
 
-pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
+pub(super) fn form(ui: &mut Ui, d: &mut Form, folders: &Folders, first: bool) -> Done {
     let t = Tokens::of(ui);
     let new = d.spec.id == 0;
     title(ui, if new { "Mount a folder" } else { "Edit mount" });
     ui.label("Its files appear on this computer, for use in every program.");
     ui.add_space(6.0);
-    let field = |ui: &mut Ui, name: &str, value: &mut String, example: &str| {
-        let label = ui.label(RichText::new(name).font(semibold(14.0)));
-        let r = input(ui, value, example, false).labelled_by(label.id);
-        ui.add_space(4.0);
-        r
-    };
-    let from = field(ui, "From", &mut d.from, "gdrive:Photos");
+    let label = ui.label(RichText::new("From").font(semibold(14.0)));
+    let from = place(ui, "from", &mut d.from, Want::Folder, folders).labelled_by(label.id);
+    ui.add_space(4.0);
     if first && d.from.is_empty() {
         from.request_focus();
     }
@@ -77,7 +77,9 @@ pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
         true => ("Drive", "Any free letter, or X:"),
         false => ("Folder", "Chosen automatically, or /home/me/Cloud"),
     };
-    field(ui, name, &mut d.at, example);
+    let label = ui.label(RichText::new(name).font(semibold(14.0)));
+    input(ui, &mut d.at, example, false).labelled_by(label.id);
+    ui.add_space(4.0);
     ui.label(RichText::new("What for").font(semibold(14.0)));
     for (preset, text) in [
         (Preset::Browse, "Look at files and copy them"),

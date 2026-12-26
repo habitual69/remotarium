@@ -4,6 +4,7 @@ use crate::{
     dashboard::Dashboard,
     desktop::Desktop,
     dialogs::{Dialog, Handover},
+    folders::Folders,
     format,
     palette::Palette,
     pane::{Load, Pane, Side},
@@ -88,6 +89,7 @@ pub struct State {
     /// The left pane's part of the room for both.
     pub split: f32,
     pub places: Places,
+    pub folders: Folders,
     pub dialog: Option<Dialog>,
     /// Goes up with every dialog, so late results never reach the wrong one.
     pub dialog_id: u64,
@@ -199,6 +201,7 @@ impl State {
             active: Side::Left,
             split: 0.5,
             places: Places::default(),
+            folders: Folders::default(),
             dialog: None,
             dialog_id: 0,
             editor: None,
@@ -667,6 +670,7 @@ impl State {
         }
         self.quit_if_done();
         self.traffic.note(self.speeds(), Instant::now());
+        self.update_folders();
         let stuck = match &self.phase {
             Phase::NeedRclone(_) => true,
             Phase::Running(c) => matches!(

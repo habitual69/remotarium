@@ -714,6 +714,11 @@ fn a_saved_task_runs() {
     assert!(sees(&h, "No tasks yet"));
 }
 
+/// A folder that is typed to its end leaves nothing to choose, and its list closes.
+fn listed(h: &mut Ui) {
+    until(h, "the list to close", |h| !sees(h, "Use this folder"));
+}
+
 #[test]
 fn a_task_is_checked_before_it_is_saved() {
     let env = Real::new("");
@@ -727,7 +732,9 @@ fn a_task_is_checked_before_it_is_saved() {
     press(&mut h, "Save");
     assert!(sees(&h, "From must be a remote with a folder"));
     enter(&mut h, "From", &env.path("left").to_string_lossy());
+    listed(&mut h);
     enter(&mut h, "To", &env.path("right").to_string_lossy());
+    listed(&mut h);
     press(&mut h, "More options");
     enter(&mut h, "Other rclone options", "--retries=5");
     press(&mut h, "Save");

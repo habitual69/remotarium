@@ -2,9 +2,13 @@
 use super::{Done, buttons, choose, title};
 use crate::widgets::glass::{check, radio};
 use crate::{
+    folders::Folders,
     screens::shell::primary_button,
     theme::{Tokens, semibold},
-    widgets::option_form::{dropdown, error_text, input},
+    widgets::{
+        option_form::{dropdown, error_text, input},
+        place_field::{Want, place},
+    },
 };
 use eframe::egui::{RichText, Ui};
 use rt_core::{
@@ -72,10 +76,10 @@ impl Form {
     }
 }
 
-pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
+pub(super) fn form(ui: &mut Ui, d: &mut Form, from: &Folders, first: bool) -> Done {
     let new = d.spec.id == 0;
     title(ui, if new { "Share a folder" } else { "Edit share" });
-    super::transfer::scrolled(ui, 30.0, |ui| fields(ui, d, first));
+    super::transfer::scrolled(ui, 30.0, |ui| fields(ui, d, from, first));
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
@@ -91,7 +95,7 @@ pub(super) fn form(ui: &mut Ui, d: &mut Form, first: bool) -> Done {
     choose(done, Done::SaveShare)
 }
 
-fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
+fn fields(ui: &mut Ui, d: &mut Form, folders: &Folders, first: bool) {
     let t = Tokens::of(ui);
     let head = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).font(semibold(14.0)));
     let field = |ui: &mut Ui, name: &str, value: &mut String, example: &str, secret: bool| {
@@ -100,7 +104,9 @@ fn fields(ui: &mut Ui, d: &mut Form, first: bool) {
         ui.add_space(4.0);
         r
     };
-    let from = field(ui, "Folder", &mut d.from, "gdrive:Photos", false);
+    let label = head(ui, "Folder");
+    let from = place(ui, "from", &mut d.from, Want::Folder, folders).labelled_by(label.id);
+    ui.add_space(4.0);
     if first && d.from.is_empty() {
         from.request_focus();
     }

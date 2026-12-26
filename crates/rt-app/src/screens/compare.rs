@@ -1,18 +1,20 @@
 //! Whether two places hold the same files.
 use super::{
     shell::primary_button,
-    tools::{View, page},
+    tools::{View, back_to_tools, page},
 };
 use crate::{
     dialogs::{fold, waiting},
+    folders::Folders,
     format,
     pane::Side,
     state::{Screen, State, sentence},
     theme::{CONTROL, Tokens, regular, semibold},
     widgets::{
-        command_form::{choice, place},
+        command_form::choice,
         glass::{GAP, block, card, empty, grid, heading, picks, switch},
         option_form::{error_text, labelled},
+        place_field::{Want, place, written},
     },
 };
 use eframe::egui::{self, Color32, Frame, Label, Margin, RichText, ScrollArea, Ui, vec2};
@@ -91,9 +93,19 @@ impl Form {
 }
 
 impl State {
+    /// Starts with the folders that are open, where nothing is filled in.
+    pub(super) fn fill_compare(&mut self) {
+        let open = [Side::Left, Side::Right].map(|p| self.pane(p).tab().at.as_ref().map(written));
+        let [one, two] = open.map(Option::unwrap_or_default);
+        let f = &mut self.tools.compare;
+        if f.kind == Kind::Files && f.one.is_empty() && f.two.is_empty() && one != two {
+            (f.one, f.two) = (one, two);
+        }
+    }
+
     /// Compares what both panes show.
     pub fn compare_panes(&mut self) {
-        let place = |s: &Self, side| s.pane(side).tab().at.as_ref().map(|l| l.full());
+        let place = |s: &Self, side| s.pane(side).tab().at.as_ref().map(written);
         let (one, two) = (place(self, Side::Left), place(self, Side::Right));
         self.tools.compare = Form {
             one: one.unwrap_or_default(),
@@ -141,12 +153,12 @@ fn color(what: What, t: Tokens) -> Color32 {
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
-    let open = s.open_places();
-    let f = &mut s.tools.compare;
+    let (f, from) = (&mut s.tools.compare, &s.folders);
+    let mut all_tools = false;
     ui.spacing_mut().item_spacing.y = GAP;
     // The list of differences scrolls by itself, unless there is too little room for it.
     let start = if ui.available_height() > 560.0 {
-        let start = block(ui, |ui| fields(ui, f, &open));
+        let start = block(ui, |ui| fields(ui, f, from, &mut all_tools));
         if f.live.is_some() {
             card(ui, false, |ui| {
                 let inside = Frame::new().inner_margin(Margin::symmetric(20, 16));
@@ -158,7 +170,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         start
     } else {
         page(ui, "compare", |ui| {
-            let start = block(ui, |ui| fields(ui, f, &open));
+            let start = block(ui, |ui| fields(ui, f, from, &mut all_tools));
             if f.live.is_some() {
                 block(ui, |ui| results(ui, f, 260.0));
             }
@@ -168,11 +180,16 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     if start {
         s.start_compare();
     }
+    if all_tools {
+        s.tools.view = View::Nothing;
+    }
 }
 
-fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
+fn fields(ui: &mut Ui, f: &mut Form, from: &Folders, all_tools: &mut bool) -> bool {
     let about = "Nothing is changed on either side.";
-    heading(ui, icon::SCALES, "Compare two folders", about, |_| {});
+    heading(ui, icon::SCALES, "Compare two folders", about, |ui| {
+        *all_tools = back_to_tools(ui);
+    });
     ui.add_space(12.0);
     let on = KINDS.iter().position(|k| k.0 == f.kind);
     let texts = KINDS.map(|(_, glyph, text)| (glyph, text));
@@ -192,7 +209,12 @@ fn fields(ui: &mut Ui, f: &mut Form, open: &[(String, String)]) -> bool {
             _ => ("two", &mut f.two),
         };
         labelled(ui, names[i], "", "", None, |ui| {
-            place(ui, id, value, "gdrive:Photos", open)
+            let want = if sums && i == 0 {
+                Want::Any
+            } else {
+                Want::Folder
+            };
+            place(ui, id, value, want, from)
         });
     });
     grid(

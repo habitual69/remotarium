@@ -578,7 +578,7 @@ fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     let s = &mut h.state_mut().state;
     let mut form = Form::new("dedupe", "Interactively find duplicate files.");
     form.loaded(Ok(Help::parse(include_str!("dedupe.txt"))));
-    form.fill_place("gdrive:Photos");
+    form.fill_place(Location::parse("gdrive:Photos").as_ref(), &[]);
     s.tools.forms.insert("dedupe".into(), form);
     s.open_command("dedupe");
     shot(h, "command");
@@ -661,6 +661,26 @@ fn tools(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     s.tools.usage.live = Some(live.1);
     s.open_command("ncdu");
     shot(h, "usage");
+
+    // Choosing a place, and in a small window.
+    let form = Form::new("size", "Prints the total size and number of objects.");
+    let s = &mut h.state_mut().state;
+    s.tools.forms.insert("size".into(), form);
+    let help = Help::parse(
+        "Usage:\n  rclone size remote:path [flags]\n\nFlags:\n      --json   Format output as JSON\n",
+    );
+    s.tools.forms.get_mut("size").unwrap().loaded(Ok(help));
+    s.open_command("size");
+    h.run_steps(3);
+    h.get_by_label("Show places").click();
+    shot(h, "places");
+    h.get_all_by_label("gdrive:").last().unwrap().click();
+    until(h, "the folder", |h| h.query_by_label("Goa trip").is_some());
+    h.set_size(egui::vec2(900.0, 560.0));
+    shot(h, "places_small");
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
 
     h.state_mut().state.toggle_palette();
     h.run_steps(3);

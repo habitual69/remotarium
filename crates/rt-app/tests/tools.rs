@@ -94,7 +94,7 @@ fn a_tool_opens_from_its_large_button_and_shows_the_command() {
     until(&mut h, "the form", |h| h.query_by_label("Run…").is_some());
     assert_eq!(h.state().state.tools.view, View::Command("dedupe".into()));
     // The command grows with what is filled in.
-    fill(&mut h, "Folder or file", "gdrive:Photos");
+    fill(&mut h, "Folder", "gdrive:Photos");
     press(&mut h, "By hash");
     let text = "rclone dedupe --dedupe-mode=… --by-hash=true gdrive:Photos";
     assert!(h.query_by_label(text).is_some());
@@ -102,6 +102,190 @@ fn a_tool_opens_from_its_large_button_and_shows_the_command() {
     assert!(sees(&h, "Copied the command."));
     // Nothing ran.
     assert!(h.state().state.core().unwrap().commands.list().is_empty());
+}
+
+/// What a field of the open form holds.
+fn value(h: &Ui, path: &str, i: usize) -> String {
+    let form = &h.state().state.tools.forms[path];
+    form.call().params[i].1.clone()
+}
+fn list_places(h: &mut Ui) {
+    h.get_all_by_label("Show places").next().unwrap().click();
+    h.run_steps(4);
+}
+/// Clicks a line of the list, once it is there.
+fn choose(h: &mut Ui, name: &str) {
+    until(h, name, |h| h.query_all_by_label(name).next().is_some());
+    h.get_all_by_label(name).last().unwrap().click();
+    h.run_steps(4);
+}
+
+/// Two remotes with folders in them. `box` is an ordinary one, and `vault` encrypts.
+fn cloud() -> Real {
+    let env = Real::new("");
+    env.file("cloud/Photos/2026/a.jpg", "x");
+    env.file("cloud/Photos/2025/b.jpg", "x");
+    env.file("cloud/notes.txt", "hello");
+    let cloud = env.path("cloud").to_string_lossy().replace('\\', "/");
+    let config = format!(
+        "[box]\ntype = alias\nremote = {cloud}\n[vault]\ntype = crypt\nremote = {cloud}/v\n\
+         password = q3QTU2nkxkmcAxpkAhvGWGvyCFuPwqlHYV0\n[bad]\ntype = alias\nremote = nowhere:\n"
+    );
+    std::fs::write(env.path("rclone.conf"), config).unwrap();
+    env
+}
+
+#[test]
+fn a_place_is_chosen_with_the_mouse() {
+    let env = cloud();
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    form(&mut h, "touch");
+    list_places(&mut h);
+    choose(&mut h, "box:");
+    choose(&mut h, "Photos");
+    // Files are not offered where only a folder fits, and each step fills the field.
+    assert_eq!(value(&h, "touch", 0), "box:Photos/");
+    choose(&mut h, "2026");
+    until(&mut h, "the folder", |h| {
+        sees(h, "There are no folders in here")
+    });
+    // Back up by one, to the other one.
+    h.get_all_by_label("Photos").last().unwrap().click();
+    h.run_steps(4);
+    choose(&mut h, "2025");
+    press(&mut h, "Use this folder");
+    assert!(h.query_by_label("Use this folder").is_none());
+    fill(&mut h, "Name of the file", "new.txt");
+    assert_eq!(value(&h, "touch", 0), "box:Photos/2025/new.txt");
+
+    // Files are, where one fits.
+    form(&mut h, "cat");
+    list_places(&mut h);
+    if h.query_by_label("All remotes and drives").is_some() {
+        press(&mut h, "All remotes and drives");
+    }
+    choose(&mut h, "box:");
+    choose(&mut h, "notes.txt");
+    assert_eq!(value(&h, "cat", 0), "box:notes.txt");
+    assert!(h.query_by_label("Use this folder").is_none());
+    press(&mut h, "Run");
+    assert_eq!(ended(&mut h, 1), RunState::Done);
+    until(&mut h, "the text", |h| h.query_by_label("hello").is_some());
+    press(&mut h, "All tools");
+    assert_eq!(h.state().state.tools.view, View::Nothing);
+}
+
+#[test]
+fn a_place_is_chosen_with_the_keyboard() {
+    let env = cloud();
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    form(&mut h, "size");
+    // The folder that is open in Files is there already.
+    assert_eq!(value(&h, "size", 0), "bad:");
+    h.get_by_label("Folder or file").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    fill(&mut h, "Folder or file", "bo");
+    // Only what fits is left.
+    assert!(h.query_by_label("box:").is_some() && h.query_by_label("vault:").is_none());
+    h.key_press(Key::ArrowDown);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(value(&h, "size", 0), "box:");
+    until(&mut h, "the folder", |h| sees(h, "notes.txt"));
+    // Typing goes on behind it.
+    let label = "Folder or file";
+    h.get_all_by_label(label).last().unwrap().type_text("pho");
+    h.run_steps(4);
+    assert_eq!(value(&h, "size", 0), "box:pho");
+    assert!(!sees(&h, "notes.txt"));
+    h.key_press(Key::ArrowDown);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(value(&h, "size", 0), "box:Photos");
+    until(&mut h, "its folders", |h| {
+        sees(h, "2025") && sees(h, "2026")
+    });
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Use this folder").is_none());
+    press(&mut h, "Run");
+    assert_eq!(ended(&mut h, 1), RunState::Done);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_can_be_tried_again() {
+    let env = cloud();
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    form(&mut h, "size");
+    list_places(&mut h);
+    choose(&mut h, "bad:");
+    until(&mut h, "the problem", |h| sees(h, "Try again"));
+    press(&mut h, "Try again");
+    until(&mut h, "the problem again", |h| sees(h, "Try again"));
+    press(&mut h, "All remotes and drives");
+    choose(&mut h, "box:");
+    until(&mut h, "the folder", |h| sees(h, "notes.txt"));
+}
+
+#[test]
+fn fields_offer_what_fits() {
+    let env = cloud();
+    let mut h = env.app();
+    until(&mut h, "start", |h| h.state().state.places.loaded);
+    // The only encrypted remote is chosen already.
+    form(&mut h, "cryptdecode");
+    assert_eq!(value(&h, "cryptdecode", 0), "vault:");
+    press(&mut h, "Remote");
+    assert!(sees(&h, "crypt") && h.query_by_label_contains("box:").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    form(&mut h, "config show");
+    assert_eq!(value(&h, "config show", 0), "bad");
+    press(&mut h, "Remote (optional)");
+    h.get_by_label_contains("box").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "config show", 0), "box");
+    press(&mut h, "Run");
+    assert_eq!(ended(&mut h, 1), RunState::Done);
+
+    until(&mut h, "all types", |h| h.state().state.providers.is_none());
+    form(&mut h, "backend");
+    until(&mut h, "all types", |h| h.state().state.providers.is_some());
+    fill(&mut h, "Folder or file", "vault:");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    press(&mut h, "Special command");
+    h.get_by_label_contains("decode").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "backend", 0), "decode");
+
+    form(&mut h, "authorize");
+    press(&mut h, "Type of storage");
+    assert!(sees(&h, "Google Drive"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // Options that take a folder have the same list.
+    form(&mut h, "convmv");
+    press(&mut h, "Copy options");
+    fill(&mut h, "Compare dest", "box:Photos");
+    let flags = h.state().state.tools.forms["convmv"].call().flags;
+    assert_eq!(flags, [("compare-dest".into(), "box:Photos".into())]);
+    // Those that take a file on this computer can ask for it.
+    assert!(!sees(&h, "Browse…"));
+    press(&mut h, "Filter options");
+    assert!(sees(&h, "Browse…"));
+    let form = h.state_mut().state.tools.forms.get_mut("convmv").unwrap();
+    form.add_file("files-from", "D:/one.txt");
+    form.add_file("files-from", "D:/two.txt");
+    let flags = form.call().flags;
+    let files: Vec<_> = flags.iter().filter(|(n, _)| n == "files-from").collect();
+    assert_eq!(files.len(), 2);
 }
 
 #[test]
@@ -121,11 +305,11 @@ fn a_deleting_command_asks_first() {
         .forms
         .get_mut("delete")
         .unwrap()
-        .fill_place(&old.full());
+        .fill_place(Some(&old), &[]);
     h.run_steps(3);
     press(&mut h, "Run…");
     assert!(matches!(h.state().state.dialog, Some(Dialog::Command(_))));
-    assert!(sees(&h, "rclone delete") && sees(&h, &old.full()));
+    assert!(sees(&h, "rclone delete") && sees(&h, &old.display()));
     press(&mut h, "Try without changes");
     assert_eq!(ended(&mut h, 1), RunState::Done);
     until(&mut h, "the trial", |h| sees(h, "Nothing was changed"));

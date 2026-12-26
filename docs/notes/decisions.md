@@ -222,3 +222,8 @@ Postponed:
 - such traffic is in a table `traffic` of its own, without a new version number, as with `days` — cost if wrong: none
 - the lines about files in use are kept until the app closes, 50 at most; only the sums are saved — a list of what was opened is private — cost if wrong: an addition
 - if a folder is mounted, shared and played from at the same time, its files are just "Read" — rclone does not say who reads — cost if wrong: a word
+- what a parameter of a command takes (a remote, a folder, a file, a new file or text) is worked out from its name and command in `commands.rs`; a test holds it against every command of the rclone in use — cost if wrong: a field that offers too much, and typing still works
+- a click on a folder in the list fills the field at once and shows what is in it, so one can stop at any level — cost if wrong: one click more to close the list
+- folders are read when a list shows them and kept for a minute — cost if wrong: a new folder appears a little later
+- a command that only reads starts with the folder open in Files, or with the only remote; one that changes files starts empty, because a deletion must not begin with a guess — cost if wrong: one line in `open_form`
+- special commands and storage classes come from what rclone tells about the type of storage; Azure's four classes are written down here, since rclone has no list of them — cost if wrong: typing still works

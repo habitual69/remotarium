@@ -68,10 +68,38 @@ async fn every_command_has_a_home() {
             c.path,
             help.params
         );
+        let kinds: Vec<_> = help.params.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, expected(&c.path), "{}: {:?}", c.path, help.params);
         if let Some(name) = needs(&c.path) {
             let own = help.flag(name).is_some();
             assert!(own, "{} lost --{name}", c.path);
         }
+    }
+}
+
+/// What each parameter of a command is chosen from.
+fn expected(path: &str) -> Vec<Kind> {
+    use Kind::*;
+    match path {
+        "about" | "cleanup" | "convmv" | "dedupe" | "lsd" | "rmdirs" | "tree" => vec![Folder],
+        "serve nfs" => vec![Folder],
+        "cat" | "delete" | "ls" | "lsf" | "lsjson" | "lsl" | "md5sum" | "sha1sum" | "size" => {
+            vec![Any]
+        }
+        "archive list" | "index" => vec![Any],
+        "archive create" => vec![Any, NewFile],
+        "archive extract" => vec![Any, Folder],
+        "copyurl" => vec![Text, NewFile],
+        "rcat" | "touch" => vec![NewFile],
+        "backend" => vec![Text, Any, Text],
+        "hashsum" | "settier" => vec![Text, Any],
+        "cryptdecode" => vec![Remote, Text],
+        "config disconnect" | "config redacted" | "config show" | "config string"
+        | "config userinfo" => vec![Remote],
+        "config unset" => vec![Remote, Text],
+        "authorize" => vec![Text; 4],
+        "listremotes" | "help backend" | "help flags" => vec![Text],
+        _ => vec![],
     }
 }
 

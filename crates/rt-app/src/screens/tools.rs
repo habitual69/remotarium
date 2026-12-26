@@ -12,6 +12,7 @@ use crate::{
         command_form::{self, Act, Form, OutputAct},
         glass::{GAP, block, card, chip, glass, halves, heading, padded, picture, within},
         option_form::input,
+        place_field::written,
     },
 };
 use eframe::egui::{
@@ -180,11 +181,16 @@ impl State {
             Some(Home::Settings) => Screen::Settings,
             Some(Home::Compare) => {
                 self.tools.compare.choose(path);
+                self.fill_compare();
                 self.tools.view = View::Compare;
                 Screen::Tools
             }
             Some(Home::Usage) => {
                 self.tools.view = View::Usage;
+                let open = self.pane(self.active).tab().at.as_ref();
+                if self.tools.usage.place.is_empty() {
+                    self.tools.usage.place = open.map(written).unwrap_or_default();
+                }
                 Screen::Tools
             }
             Some(Home::LeftOut(why)) => {
@@ -211,6 +217,9 @@ impl State {
         let about = all.and_then(|a| a.iter().find(|c| c.path == path));
         let about = about.map_or("", |c| &c.about);
         self.tools.forms.insert(path.into(), Form::new(path, about));
+        if matches!(path, "authorize" | "backend" | "help backend" | "settier") {
+            self.load_providers();
+        }
         let path = path.to_owned();
         self.tasks.run(async move {
             let help = commands::help(&rclone, &path).await;
@@ -219,23 +228,29 @@ impl State {
                 if let Some(f) = s.tools.forms.get_mut(&path) {
                     f.loaded(help);
                     // Something that changes files should start with a decision.
-                    if commands::only_reads(&path)
-                        && let Some(at) = at
-                    {
-                        f.fill_place(&at.full());
+                    if commands::only_reads(&path) {
+                        f.fill_place(at.as_ref(), &s.places.remotes);
                     }
                 }
             }
         });
     }
 
-    /// The folders open in Files, for fields that take a place.
-    pub fn open_places(&self) -> Vec<(String, String)> {
-        let name = |l: &rt_core::location::Location| l.full();
-        let sides = ["Left pane", "Right pane"].into_iter().zip(&self.panes);
-        sides
-            .filter_map(|(side, p)| Some((side.to_owned(), name(p.tab().at.as_ref()?))))
-            .collect()
+    /// Asks for a file on this computer, for an option of the open form.
+    fn browse(&self, flag: String) {
+        let View::Command(path) = &self.tools.view else {
+            return;
+        };
+        let path = path.clone();
+        self.tasks.run(async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a file");
+            let file = dialog.pick_file().await;
+            move |s: &mut Self| {
+                if let (Some(file), Some(f)) = (file, s.tools.forms.get_mut(&path)) {
+                    f.add_file(&flag, &file.path().to_string_lossy());
+                }
+            }
+        });
     }
 
     /// Runs what the open form says, or asks first.
@@ -407,7 +422,6 @@ fn tool(ui: &mut Ui, width: f32, tool: &Tool) -> bool {
 
 /// The form of a command, what it does with it, and what it printed.
 fn command(ui: &mut Ui, s: &mut State, path: &str) {
-    let open = s.open_places();
     let id = s.tools.forms.get(path).and_then(|f| f.run);
     let run = id.and_then(|id| s.core()?.commands.get(id));
     let above = Frame::new().inner_margin(Margin {
@@ -466,10 +480,12 @@ fn command(ui: &mut Ui, s: &mut State, path: &str) {
         Some(_) => format!("{full}: {}", f.about),
         None => f.about.clone(),
     };
+    let (mut all_tools, mut browse) = (false, None);
     page(ui, ("command", path), |ui| {
         let t = Tokens::of(ui);
         block(ui, |ui| {
             heading(ui, glyph, title, &about, |ui| {
+                all_tools = back_to_tools(ui);
                 let (color, text) = match commands::only_reads(path) {
                     true => (t.good, "Changes nothing"),
                     false => (t.warn, "Can change files"),
@@ -477,8 +493,14 @@ fn command(ui: &mut Ui, s: &mut State, path: &str) {
                 chip(ui, color, text);
             });
         });
-        command_form::show(ui, f, &open);
+        browse = command_form::show(ui, f, &s.folders);
     });
+    if let Some(flag) = browse {
+        s.browse(flag);
+    }
+    if all_tools {
+        s.tools.view = View::Nothing;
+    }
     match act {
         Some(command_form::Press::Run(act)) => s.run_form(act),
         Some(command_form::Press::Copy(text)) => {
@@ -487,6 +509,14 @@ fn command(ui: &mut Ui, s: &mut State, path: &str) {
         }
         None => {}
     }
+}
+
+/// The way from a tool to all of them.
+pub fn back_to_tools(ui: &mut Ui) -> bool {
+    let text = format!("{}  All tools", icon::ARROW_LEFT);
+    let r = ui.button(text);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "All tools"));
+    r.clicked()
 }
 
 /// The right side, which scrolls. For cards, with the same space between them everywhere.

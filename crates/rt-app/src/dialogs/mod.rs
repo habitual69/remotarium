@@ -1,6 +1,7 @@
 //! Questions and messages shown above the app.
 use crate::widgets::glass::{check, radio};
 use crate::{
+    folders::Folders,
     format,
     screens::shell::{danger_button, primary_button},
     state::{State, advice, sentence},
@@ -263,7 +264,7 @@ pub fn show(ctx: &Context, s: &mut State) {
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(540.0);
-            ui.push_id(s.dialog_id, |ui| body(ui, dialog, first, &now))
+            ui.push_id(s.dialog_id, |ui| body(ui, dialog, &s.folders, first, &now))
                 .inner
         });
     let asked = dialog.draft().is_some_and(|d| std::mem::take(&mut d.asked));
@@ -368,7 +369,13 @@ fn apply(s: &mut State, done: Done) {
     }
 }
 
-fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> Done {
+fn body(
+    ui: &mut Ui,
+    dialog: &mut Dialog,
+    folders: &Folders,
+    first: bool,
+    now: &ZonedDateTime,
+) -> Done {
     let t = Tokens::of(ui);
     match dialog {
         Dialog::Name {
@@ -449,13 +456,13 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, first: bool, now: &ZonedDateTime) -> D
         }
         Dialog::Transfer(d) => transfer::transfer(ui, d),
         Dialog::Sync(d) => transfer::sync(ui, d),
-        Dialog::Task(d) => transfer::edit(ui, d, first),
+        Dialog::Task(d) => transfer::edit(ui, d, folders, first),
         Dialog::Import(found) => transfer::import(ui, found),
         Dialog::Command(d) => command::show(ui, d, first),
         Dialog::Encrypt(d) => encrypt::show(ui, d, first),
         Dialog::Handover(d) => handover::show(ui, d, first),
-        Dialog::Mount(d) => mounts::form(ui, d, first),
-        Dialog::Share(d) => shares::form(ui, d, first),
+        Dialog::Mount(d) => mounts::form(ui, d, folders, first),
+        Dialog::Share(d) => shares::form(ui, d, folders, first),
         Dialog::Schedule(d) => schedule::show(ui, d, now),
         Dialog::RemoveShare { name, .. } => {
             title(ui, &format!("Remove the share {name}?"));

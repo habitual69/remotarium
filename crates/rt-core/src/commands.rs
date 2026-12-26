@@ -60,6 +60,20 @@ pub struct Group {
     pub flags: Vec<Flag>,
 }
 
+/// What a parameter stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A remote, without a folder in it.
+    Remote,
+    /// A folder, on a remote or on this computer.
+    Folder,
+    /// The same, or a file.
+    Any,
+    /// A file that does not have to be there yet.
+    NewFile,
+    Text,
+}
+
 /// Something that follows the command without a dash.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
@@ -67,8 +81,13 @@ pub struct Param {
     pub optional: bool,
     /// Takes any number of words.
     pub many: bool,
-    /// A file or folder, on a remote or on this computer.
-    pub place: bool,
+    pub kind: Kind,
+}
+
+impl Param {
+    pub fn is_place(&self) -> bool {
+        self.kind != Kind::Text
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -176,12 +195,14 @@ fn params(usage: &str) -> Vec<Param> {
     let mut all = vec![];
     let mut optional = false;
     // The command's own names are plain words. What follows them has other signs in it.
-    let words = usage.split_whitespace().skip_while(|w| {
+    let own = |w: &&str| {
         w.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             && !NAMES.contains(w)
-    });
-    for word in words {
+    };
+    let command: Vec<_> = usage.split_whitespace().take_while(own).collect();
+    let command = command.join(" ");
+    for word in usage.split_whitespace().skip_while(own) {
         if matches!(word, "[flags]" | "[opts]" | "|") {
             continue;
         }
@@ -190,21 +211,38 @@ fn params(usage: &str) -> Vec<Param> {
         let many = word.ends_with(['*', '+']);
         let last = word.contains(']');
         let link = name.starts_with("http");
-        let place = !link && (name.contains(':') || PLACES.contains(&name));
         all.push(Param {
             name: if link { "address".into() } else { name.into() },
             optional: optional && !word.ends_with('+'),
             many,
-            place,
+            kind: if link {
+                Kind::Text
+            } else {
+                kind(&command, name)
+            },
         });
         optional &= !last;
     }
     all
 }
 
+fn kind(command: &str, name: &str) -> Kind {
+    match (command, name) {
+        (c, "remote" | "remote:" | "name") if c.starts_with("config ") => Kind::Remote,
+        ("cryptdecode", "encryptedremote:") => Kind::Remote,
+        (_, name) if !name.contains(':') && !PLACES.contains(&name) => Kind::Text,
+        ("rcat" | "copyurl" | "touch", _) | ("archive create", "destination") => Kind::NewFile,
+        ("archive extract", "destination") => Kind::Folder,
+        ("about" | "cleanup" | "convmv" | "dedupe" | "lsd" | "rmdirs" | "tree", _) => Kind::Folder,
+        (c, _) if c.starts_with("serve ") => Kind::Folder,
+        _ => Kind::Any,
+    }
+}
+
 /// Parameters that look like commands.
 const NAMES: [&str; 5] = ["name", "tier", "sumfile", "password", "encryptedfilename"];
-const PLACES: [&str; 8] = [
+const PLACES: [&str; 9] = [
+    "remote",
     "source",
     "destination",
     "path",
@@ -525,7 +563,10 @@ impl Call {
 
     /// The places it is about, for questions.
     pub fn places(&self) -> impl Iterator<Item = &str> {
-        let places = self.params.iter().filter(|(p, v)| p.place && !v.is_empty());
+        let places = self
+            .params
+            .iter()
+            .filter(|(p, v)| p.is_place() && !v.is_empty());
         places.map(|(_, v)| v.as_str())
     }
 
@@ -549,6 +590,8 @@ impl Call {
             }
             args.push(format!("--{name}={GAP}"));
         }
+        // Then the file is called as on the web.
+        let named = flags.iter().any(|(n, _)| n == "auto-filename") || self.path == "touch";
         for (name, value) in flags {
             if let Some(why) = refused(&name) {
                 return Err(OptionError::Refused(name, why).into());
@@ -583,6 +626,14 @@ impl Call {
                     return Err(CallError::Missing(p.name.clone()));
                 }
                 args.push(GAP.into());
+            }
+            let is_folder = value.trim_end().ends_with(['/', '\\', ':']);
+            if p.kind == Kind::NewFile && is_folder && !named {
+                if !open {
+                    return Err(CallError::Missing("Name of the file".into()));
+                }
+                args.push(format!("{}{GAP}", value.trim_end()));
+                continue;
             }
             match (empty, p.many) {
                 (true, _) => {}
@@ -858,9 +909,9 @@ mod tests {
 
     const DEDUPE: &str = "By default `dedupe` interactively finds files.\n\nUsage:\n  rclone dedupe [mode] remote:path [flags]\n\nFlags:\n      --by-hash              Find identical hashes rather than names\n      --dedupe-mode string   Dedupe mode interactive|skip|first|rename (default \"interactive\")\n  -h, --help                 help for dedupe\n\nImportant flags useful for most commands (flag group Important):\n  -n, --dry-run         Do a trial run with no permanent changes\n  -v, --verbose count   Print lots more stuff (repeat for more)\n\nUse \"rclone [command] --help\" for more information about a command.\n";
 
-    fn names(usage: &str) -> Vec<(String, bool, bool, bool)> {
+    fn names(usage: &str) -> Vec<(String, bool, bool, Kind)> {
         let all = params(usage).into_iter();
-        all.map(|p| (p.name, p.optional, p.many, p.place)).collect()
+        all.map(|p| (p.name, p.optional, p.many, p.kind)).collect()
     }
 
     #[test]
@@ -890,29 +941,29 @@ mod tests {
 
     #[test]
     fn reads_what_a_command_takes() {
-        let one = |n: &str, optional, many, place| (n.to_owned(), optional, many, place);
+        let one = |n: &str, optional, many, kind| (n.to_owned(), optional, many, kind);
         assert_eq!(
             names("archive create [flags] <source> [<destination>]"),
             [
-                one("source", false, false, true),
-                one("destination", true, false, true)
+                one("source", false, false, Kind::Any),
+                one("destination", true, false, Kind::NewFile)
             ]
         );
         assert_eq!(
             names("copyurl https://example.com dest:path [flags]"),
             [
-                one("address", false, false, false),
-                one("dest:path", false, false, true)
+                one("address", false, false, Kind::Text),
+                one("dest:path", false, false, Kind::NewFile)
             ]
         );
         assert_eq!(
             names("settier tier remote:path [flags]")[0],
-            one("tier", false, false, false)
+            one("tier", false, false, Kind::Text)
         );
         assert_eq!(names("config paths [flags]"), []);
         assert_eq!(
             names("config unset name [key]+ [flags]")[1],
-            one("key", false, true, false)
+            one("key", false, true, Kind::Text)
         );
         assert_eq!(
             names("backend <command> remote:path [opts] <args>").len(),
@@ -953,6 +1004,31 @@ mod tests {
         );
         let (args, _) = call("archive create", &["a", ""]).words().unwrap();
         assert_eq!(args, ["archive", "create", "--", "a"]);
+    }
+
+    #[test]
+    fn a_new_file_needs_a_name() {
+        let mut c = call("rcat", &["box:notes/"]);
+        assert_eq!(
+            c.words().unwrap_err().to_string(),
+            "fill in “Name of the file”"
+        );
+        assert_eq!(c.text(), "rclone rcat box:notes/…");
+        c.params[0].1 = "box:notes/a.txt".into();
+        assert!(c.words().is_ok());
+        // Unless rclone finds one itself, or it is about the files that are there.
+        assert!(call("touch", &["box:"]).words().is_ok());
+        let mut c = Call {
+            path: "copyurl".into(),
+            params: params("copyurl https://example.com dest:path [flags]")
+                .into_iter()
+                .zip(["https://x/y".into(), "box:".into()])
+                .collect(),
+            ..Call::default()
+        };
+        assert!(c.words().is_err());
+        c.flags = vec![("auto-filename".into(), "true".into())];
+        assert!(c.words().is_ok());
     }
 
     #[test]

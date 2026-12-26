@@ -4,6 +4,7 @@ pub mod backend;
 pub mod dashboard;
 pub mod desktop;
 pub mod dialogs;
+pub mod folders;
 pub mod format;
 pub mod leaving;
 pub mod palette;

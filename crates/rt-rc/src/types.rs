@@ -128,6 +128,17 @@ pub struct Provider {
     /// Used in environment variable names, e.g. `RCLONE_{PREFIX}_{OPTION}`.
     #[serde(default)]
     pub prefix: String,
+    /// What `rclone backend` can do with it.
+    #[serde(default, deserialize_with = "null_default")]
+    pub command_help: Vec<Special>,
+}
+
+/// A command that only one type of storage has.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Special {
+    pub name: String,
+    pub short: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

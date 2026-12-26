@@ -2,6 +2,7 @@
 use super::{Done, buttons, choose, limit_box, list, problem, risk, row, title, waiting};
 use crate::widgets::glass::{picks, radio};
 use crate::{
+    folders::Folders,
     format,
     screens::shell::{danger_button, primary_button},
     state::{job_title, sentence},
@@ -9,6 +10,7 @@ use crate::{
     transfers::Start,
     widgets::{
         option_form::{error_text, input},
+        place_field::{Want, place},
         transfer_options::Draft,
     },
 };
@@ -542,7 +544,7 @@ fn existing(ui: &mut Ui, spec: &mut JobSpec) -> bool {
     spec.existing != before
 }
 
-pub(super) fn edit(ui: &mut Ui, d: &mut Edit, first: bool) -> Done {
+pub(super) fn edit(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) -> Done {
     title(
         ui,
         if d.task.id == 0 {
@@ -551,7 +553,7 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Edit, first: bool) -> Done {
             "Edit task"
         },
     );
-    scrolled(ui, 30.0, |ui| filling(ui, d, first));
+    scrolled(ui, 30.0, |ui| filling(ui, d, from, first));
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
@@ -573,15 +575,11 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Edit, first: bool) -> Done {
     choose(done, Done::SaveTask { run })
 }
 
-fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
+fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
     let spec = &mut d.task.spec;
-    let field = |ui: &mut Ui, name: &str, value: &mut String, example: &str| {
-        let label = ui.label(RichText::new(name).font(semibold(14.0)));
-        let r = input(ui, value, example, false).labelled_by(label.id);
-        ui.add_space(4.0);
-        r
-    };
-    let name = field(ui, "Name", &mut d.task.name, "Photo backup");
+    let label = ui.label(RichText::new("Name").font(semibold(14.0)));
+    let name = input(ui, &mut d.task.name, "Photo backup", false).labelled_by(label.id);
+    ui.add_space(4.0);
     if first {
         name.request_focus();
     }
@@ -603,8 +601,11 @@ fn filling(ui: &mut Ui, d: &mut Edit, first: bool) {
     if spec.kind == JobKind::Move && spec.existing == Existing::ReplaceOlder {
         spec.existing = Existing::Overwrite;
     }
-    field(ui, "From", &mut d.from, "gdrive:Photos");
-    field(ui, "To", &mut d.to, "D:\\Backup\\Photos");
+    for (name, value) in [("From", &mut d.from), ("To", &mut d.to)] {
+        let label = ui.label(RichText::new(name).font(semibold(14.0)));
+        place(ui, name, value, Want::Folder, from).labelled_by(label.id);
+        ui.add_space(4.0);
+    }
     let t = Tokens::of(ui);
     let names: Vec<_> = spec.items.iter().map(|i| i.name.as_str()).collect();
     let what = match (&names[..], spec.kind) {
