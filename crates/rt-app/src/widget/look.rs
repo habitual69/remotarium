@@ -30,8 +30,6 @@ pub struct Ink {
     pub chosen: Color32,
     /// Where light falls on the edge.
     pub shine: Color32,
-    /// Around text that has no background.
-    pub halo: Color32,
     pub good: Pair,
     pub warn: Pair,
     pub bad: Pair,
@@ -52,7 +50,6 @@ impl Ink {
         well: white(26),
         chosen: white(70),
         shine: white(90),
-        halo: black(105),
         good: (rgb(0x4ADE74), rgb(0x30D158)),
         warn: (rgb(0xFFB547), rgb(0xFF9F0A)),
         bad: (rgb(0xFF938C), rgb(0xFF453A)),
@@ -71,7 +68,6 @@ impl Ink {
         well: black(20),
         chosen: white(215),
         shine: white(200),
-        halo: white(110),
         good: (rgb(0x0B6430), rgb(0x1FA653)),
         warn: (rgb(0x7A4700), rgb(0xF08A00)),
         bad: (rgb(0xA3261C), rgb(0xE0382C)),
@@ -168,7 +164,6 @@ mod tests {
             for now in [None, Some(true), Some(false)] {
                 let ink = Ink::of(Look::Glass, true, Some(is_bright(behind, now)));
                 let r = contrast(of(ink.text), behind);
-                // The halo around the text adds to this.
                 assert!(r >= 3.8, "{gray} {now:?} {r}");
             }
         }

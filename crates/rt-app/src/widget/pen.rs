@@ -1,4 +1,4 @@
-//! Drawing on glass: text with a halo, rings, bars and the surface itself.
+//! Drawing on glass: text, rings, bars and the surface itself.
 use super::look::Ink;
 use crate::theme::Tokens;
 use crate::traffic::{KEPT, Speeds};
@@ -16,7 +16,7 @@ pub const ROUND: f32 = 26.0;
 pub struct Pen<'a> {
     pub p: &'a Painter,
     pub ink: Ink,
-    /// Nothing solid is behind the text.
+    /// Nothing solid is behind it.
     pub clear: bool,
 }
 
@@ -35,18 +35,6 @@ impl Pen<'_> {
         job.wrap = TextWrapping::truncate_at_width(width);
         let galley = self.p.layout_job(job);
         let rect = align.anchor_size(at, galley.size());
-        if self.clear {
-            // Wide and faint, then narrow and stronger.
-            for (far, strength) in [(3.2, 0.3), (2.0, 0.6), (1.0, 1.0)] {
-                let halo = self.ink.halo.gamma_multiply(strength);
-                for i in 0..8 {
-                    let a = i as f32 / 8.0 * TAU;
-                    let at = rect.min + far * vec2(a.cos(), a.sin());
-                    let g = galley.clone();
-                    self.p.galley_with_override_text_color(at, g, halo);
-                }
-            }
-        }
         self.p.galley(rect.min, galley, color);
         rect
     }
@@ -70,10 +58,6 @@ impl Pen<'_> {
     pub fn ring(&self, center: Pos2, size: f32, part: f32, color: Color32) {
         let width = (size * 0.125).max(5.0);
         let radius = (size - width) / 2.0;
-        if self.clear {
-            let around = Stroke::new(width + 3.0, self.ink.halo.gamma_multiply(0.5));
-            self.p.circle_stroke(center, radius, around);
-        }
         let empty = Stroke::new(width, self.ink.track);
         self.p.circle_stroke(center, radius, empty);
         if part >= 0.999 {
@@ -89,10 +73,6 @@ impl Pen<'_> {
 
     pub fn bar(&self, rect: Rect, part: f32, color: Color32) {
         let r = rect.height() / 2.0;
-        if self.clear {
-            let halo = self.ink.halo.gamma_multiply(0.5);
-            self.p.rect_filled(rect.expand(1.5), r + 1.5, halo);
-        }
         self.p.rect_filled(rect, r, self.ink.track);
         if part > 0.0 {
             let mut full = rect;

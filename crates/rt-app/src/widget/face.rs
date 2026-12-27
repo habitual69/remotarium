@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     format,
-    theme::{regular, semibold, solid},
+    theme::{regular, solid},
 };
 use eframe::egui::{
     Align2, CursorIcon, Id, PointerButton, Pos2, Rect, Response, Role, ScrollArea, Sense, Ui,
@@ -160,7 +160,7 @@ impl Face<'_> {
         let percent = row.percent();
         for (text, font, color, step) in [
             (&percent, regular(13.5), ink.soft, 19.0),
-            (&row.name, semibold(15.0), ink.text, 19.0),
+            (&row.name, regular(15.0), ink.text, 19.0),
             (&row.brief, regular(13.0), said, 0.0),
         ] {
             self.pen.text(pos2(x, y), MIDDLE, text, font, color, width);
@@ -363,7 +363,7 @@ impl Face<'_> {
         let at = pos2(left, line(0.0));
         let room = end - left;
         self.pen
-            .text(at, LEFT, &row.name, semibold(15.0), ink.text, room);
+            .text(at, LEFT, &row.name, regular(15.0), ink.text, room);
         let room = right - left;
         if !rings {
             let bar = Rect::from_x_y_ranges(left..=right, line(1.0) - 6.0..=line(1.0) + 2.0);
@@ -418,9 +418,6 @@ impl Face<'_> {
         let mut x = if middle { at.x - all / 2.0 } else { at.x };
         let start = x;
         let dot = pos2(x + 3.5, at.y);
-        if self.pen.clear {
-            self.pen.p.circle_filled(dot, 5.0, ink.halo);
-        }
         self.pen.p.circle_filled(dot, 3.5, color);
         x += 7.0;
         if words {
@@ -469,11 +466,7 @@ impl Face<'_> {
             if i == on {
                 self.pen.p.rect_filled(item, 7.5, ink.chosen);
             }
-            let font = if i == on {
-                semibold(12.5)
-            } else {
-                regular(12.5)
-            };
+            let font = regular(12.5);
             self.pen
                 .text(item.center(), MIDDLE, text, font, color, width);
             if r.clicked() && i != on {
