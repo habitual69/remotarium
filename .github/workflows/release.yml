@@ -1,7 +1,9 @@
 name: Release
-# A tag such as v0.2.0 builds every package and puts them in a draft, which a person
-# looks at and publishes.
+# A tag such as v0.2.0 builds the packages for Windows, Linux and macOS and puts them in a
+# draft, which a person looks at and publishes. A run by hand only builds them, without the
+# tests and the draft. They are then at the bottom of the page of that run.
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 permissions:
@@ -13,10 +15,13 @@ env:
   APPIMAGE_EXTRACT_AND_RUN: 1
 jobs:
   tests:
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
   build:
     needs: tests
+    if: ${{ !failure() && !cancelled() }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, name: windows-x64, formats: nsis }
@@ -28,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: The tag is the version
+        if: github.ref_type == 'tag'
         shell: bash
         run: |
           grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
@@ -48,12 +54,13 @@ jobs:
         shell: bash
         run: |
           mkdir out
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           for f in target/packages/*; do
             case "$f" in
               *-setup.exe) to=-setup.exe ;; *-portable.zip) to=-portable.zip ;;
               *.AppImage) to=.AppImage ;; *.dmg) to=.dmg ;; *) continue ;;
             esac
-            cp "$f" "out/Remotarium-${GITHUB_REF_NAME#v}-${{ matrix.name }}$to"
+            cp "$f" "out/Remotarium-$version-${{ matrix.name }}$to"
           done
           cd out
           for f in *; do
@@ -68,6 +75,7 @@ jobs:
           if-no-files-found: error
   draft:
     needs: build
+    if: ${{ !failure() && !cancelled() && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

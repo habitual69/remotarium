@@ -88,11 +88,13 @@ impl Widget {
     }
     /// Keeps people from seeing the main window while it has to be shown at a hidden start.
     pub fn unseen(&mut self, on: bool) {
-        if std::mem::replace(&mut self.unseen, on) == on {
-            return;
-        }
+        let changed = std::mem::replace(&mut self.unseen, on) != on;
         #[cfg(windows)]
-        crate::desktop::backdrop::cloak(on);
+        if changed {
+            crate::desktop::backdrop::cloak(on);
+        }
+        #[cfg(not(windows))]
+        let _ = changed;
     }
     fn shared(&self) -> MutexGuard<'_, Shared> {
         lock(&self.shared)

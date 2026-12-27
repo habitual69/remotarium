@@ -1,8 +1,6 @@
 //! Messages from the system, for when the window is not in front.
 use notify_rust::Notification;
 
-const ID: &str = "Remotarium";
-
 /// `may_register` allows one entry in the person's registry, which gives messages our name.
 pub fn system(may_register: bool) -> impl Fn(&str, &str) + Send {
     move |title, body| show(title, body, may_register)
@@ -15,6 +13,7 @@ fn show(title: &str, body: &str, may_register: bool) {
     let _ = may_register;
     #[cfg(windows)]
     if may_register {
+        const ID: &str = "Remotarium";
         // Without this entry the message would claim to be from PowerShell.
         let key = format!(r"Software\Classes\AppUserModelId\{ID}");
         let known = windows_registry::CURRENT_USER
