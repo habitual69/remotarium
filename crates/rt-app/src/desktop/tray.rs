@@ -40,6 +40,7 @@ mod system {
     pub struct Tray {
         icon: TrayIcon,
         pause: CheckMenuItem,
+        widget: CheckMenuItem,
         shown: String,
     }
 
@@ -48,17 +49,21 @@ mod system {
         pub fn new(tasks: &Tasks) -> Option<Self> {
             let open = MenuItem::new("Open Remotarium", true, None);
             let pause = CheckMenuItem::new("Pause waiting transfers", true, false, None);
+            let widget = CheckMenuItem::new("Show desktop widget", true, false, None);
             let quit = MenuItem::new("Quit", true, None);
             let line = PredefinedMenuItem::separator();
-            let menu = Menu::with_items(&[&open, &pause, &line, &quit]).ok()?;
+            let menu = Menu::with_items(&[&open, &widget, &pause, &line, &quit]).ok()?;
 
             let (open, hold, quit) = (open.into_id(), pause.id().clone(), quit.into_id());
+            let card = widget.id().clone();
             let to = tasks.clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
                 if e.id == open {
                     to.send(State::show_window);
                 } else if e.id == hold {
                     to.send(State::toggle_queue);
+                } else if e.id == card {
+                    to.send(State::toggle_widget);
                 } else if e.id == quit {
                     to.send(State::ask_quit);
                 }
@@ -88,6 +93,7 @@ mod system {
             Some(Self {
                 icon: icon.ok()?,
                 pause,
+                widget,
                 shown: String::new(),
             })
         }
@@ -97,6 +103,10 @@ mod system {
             let paused = s.core().is_some_and(|c| c.jobs.is_paused());
             if self.pause.is_checked() != paused {
                 self.pause.set_checked(paused);
+            }
+            let on = s.widget.options.on;
+            if self.widget.is_checked() != on {
+                self.widget.set_checked(on);
             }
             let text = s.summary();
             if text != self.shown {

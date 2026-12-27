@@ -568,7 +568,7 @@ fn now(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
 }
 
 /// Transfers that run and files in use, one line for each.
-fn going(s: &State, jobs: &[Job], t: Tokens) -> Vec<Line> {
+pub(crate) fn going(s: &State, jobs: &[Job], t: Tokens) -> Vec<Line> {
     let running = jobs.iter().rev().filter(|j| j.state == JobState::Running);
     let jobs = running.map(|job| {
         let (glyph, tint) = match job.spec.directions() {
@@ -665,6 +665,13 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
             let on = usize::from(s.dashboard.free);
             if let Some(i) = segments(ui, &["Used", "Free"], on) {
                 s.dashboard.free = i == 1;
+            }
+            let tip = match s.widget.options.on {
+                true => "Hide the desktop widget",
+                false => "Show this on the desktop",
+            };
+            if round_button(ui, icon::PICTURE_IN_PICTURE, 32.0, tip).clicked() {
+                s.toggle_widget();
             }
         });
     });

@@ -76,7 +76,7 @@ pub struct Dashboard {
     /// Show free instead of used space.
     pub free: bool,
     pub spaces: Vec<Space>,
-    /// Places that can't say how full they are.
+    /// How many places can't say how full they are.
     pub unknown: usize,
     asked: Option<Instant>,
     pub asking: bool,
@@ -332,7 +332,7 @@ pub fn recent_failures(jobs: &[Job], now: &ZonedDateTime) -> usize {
 }
 
 /// These show the files of another remote, whose space would be counted twice.
-const WRAPPERS: [&str; 9] = [
+pub(crate) const WRAPPERS: [&str; 9] = [
     "alias", "cache", "chunker", "combine", "compress", "crypt", "hasher", "union", "memory",
 ];
 const VIEW_KEY: &str = "dashboard_view";

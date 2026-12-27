@@ -19,6 +19,7 @@ impl State {
             return;
         }
         self.hidden = false;
+        self.widget.unseen(false);
         self.tasks.window([Visible(true), Minimized(false), Focus]);
     }
     pub fn hide_window(&mut self) {

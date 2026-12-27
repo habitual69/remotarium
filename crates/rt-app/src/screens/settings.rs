@@ -4,12 +4,13 @@ use crate::{
     dialogs::{Dialog, Encrypt},
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
     theme::Tokens,
+    widget::options::{Gauge, Look, Size},
     widgets::{
-        glass::{GAP, block, divide, grid, heading, pair, picks, setting, switch},
+        glass::{GAP, block, divide, grid, heading, pair, picks, segments, setting, switch},
         option_form::{error_text, input, labelled},
     },
 };
-use eframe::egui::{Id, RichText, Role, ScrollArea, ThemePreference, Ui, WidgetInfo, vec2};
+use eframe::egui::{Id, RichText, Role, ScrollArea, Slider, ThemePreference, Ui, WidgetInfo, vec2};
 use egui_phosphor::regular as icon;
 use rt_core::proxy::Proxy;
 
@@ -68,6 +69,18 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 card(ui, icon::DATABASE, "Your data", about, |ui| data(ui, s));
             }
         });
+        block(ui, |ui| {
+            let about = "How full your storage is and what goes on, on your desktop.";
+            card(
+                ui,
+                icon::PICTURE_IN_PICTURE,
+                "Desktop widget",
+                about,
+                |ui| {
+                    desktop_widget(ui, s);
+                },
+            );
+        });
         let busy = s.engine_in_use();
         pair(ui, "rclone", |ui, i| match i {
             0 => {
@@ -105,6 +118,58 @@ fn card(ui: &mut Ui, glyph: &str, title: &str, about: &str, add: impl FnOnce(&mu
     ui.add_space(4.0);
     divide(ui);
     add(ui);
+}
+
+fn desktop_widget(ui: &mut Ui, s: &mut State) {
+    let mut o = s.widget.options.clone();
+    switch(ui, &mut o.on, "Show the widget");
+    if o.on {
+        const SIZES: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
+        const GAUGES: [Gauge; 2] = [Gauge::Rings, Gauge::Bars];
+        divide(ui);
+        setting(ui, "Size", "How much it shows.", |ui| {
+            let on = SIZES.iter().position(|x| *x == o.size);
+            let texts = ["Small", "Medium", "Large"];
+            if let Some(i) = segments(ui, &texts, on.unwrap_or_default()) {
+                o.size = SIZES[i];
+            }
+        });
+        divide(ui);
+        let text = "Glass and Frosted show your wallpaper.";
+        setting(ui, "Background", text, |ui| {
+            let on = Look::ALL.iter().position(|(x, _)| *x == o.look);
+            let texts = Look::ALL.map(|(_, text)| text);
+            if let Some(i) = segments(ui, &texts, on.unwrap_or_default()) {
+                o.look = Look::ALL[i].0;
+            }
+        });
+        if o.look.is_clear() {
+            divide(ui);
+            let text = "None at first. More of it helps on a busy wallpaper.";
+            setting(ui, "Color in the glass", text, |ui| {
+                let mut percent = o.tint * 100.0;
+                let slider = Slider::new(&mut percent, 0.0..=100.0)
+                    .step_by(5.0)
+                    .fixed_decimals(0);
+                if ui.add(slider.suffix("%")).changed() {
+                    o.tint = percent / 100.0;
+                }
+            });
+        }
+        divide(ui);
+        setting(ui, "Gauges", "How it shows what is full.", |ui| {
+            let on = usize::from(o.gauge == Gauge::Bars);
+            if let Some(i) = segments(ui, &["Rings", "Bars"], on) {
+                o.gauge = GAUGES[i];
+            }
+        });
+        divide(ui);
+        switch(ui, &mut o.pinned, "Keep it above other windows");
+        switch(ui, &mut o.drives, "Show the drives of this computer, too");
+    }
+    if o != s.widget.options {
+        s.set_widget(o);
+    }
 }
 
 fn data(ui: &mut Ui, s: &State) {

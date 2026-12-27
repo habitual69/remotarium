@@ -240,3 +240,16 @@ Postponed:
 - a sync shows its preview before it can be scheduled; a copy or move only says what it does without asking — cost if wrong: one more step
 - the first run of a two-way sync can start together with its schedule, after its preview was shown; before, it had to be run from the list of tasks — the person still starts it, and later runs still refuse to be the first — cost if wrong: `Plan::first_run`
 - days 29 to 31 can be chosen for each month, with a note that shorter months are left out — cost if wrong: none
+
+## Desktop widget
+
+- it is a second window of the app and not an entry in the Widgets panel of Windows or macOS: those need a signed store package or a separate Swift program, and this way it is the same everywhere — cost if wrong: a separate program that asks this one; `widget::board` already holds all it would need
+- Glass and Frosted paint no background, only their edge; text gets an outline there, and is light or dark after what is around the window. What is right behind it can't be read without hiding the widget from screenshots — cost if wrong: people add color to the glass in Settings
+- blur comes from `CreateHostBackdropBrush` of Windows.UI.Composition: `DWMWA_SYSTEMBACKDROP_TYPE` turns solid as soon as another window is in front, and `SetWindowCompositionAttribute` can't have large round corners — cost if wrong: Frosted looks like Glass, as it does before Windows 11 and on other systems
+- for see-through windows the app draws with DX12 and `present_above_child_windows`, which egui keeps for special cases; without DX12 the looks without a background are solid — cost if wrong: two lines in `main.rs`
+- the window refuses every frame of the system (`frameless`): the title bar showed through the glass whenever its focus changed — cost if wrong: none
+- it stays behind other windows but above those that cover the desktop, such as a program that replaces it; at the very bottom it was below them and could not be seen — cost if wrong: `is_desktop`
+- a hidden start has to show the main window once, because eframe does so with the first picture; it is cloaked for that moment — cost if wrong: a flash at login
+- "No answer" is learned from the app's own transfers during the last 15 minutes; no server is asked, so nothing about the person is sent — cost if wrong: it says "Online" until a transfer fails
+- Medium shows three places and pages through the rest; Small shows all places together or one that was picked — cost if wrong: layout only
+- drives of this computer are off at first, because the widget is about remotes — cost if wrong: one switch

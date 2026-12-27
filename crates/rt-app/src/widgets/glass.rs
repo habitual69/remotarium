@@ -49,6 +49,12 @@ fn surface(t: Tokens, rect: Rect, radius: f32, fill: Color32) -> Shape {
     for i in 2..points.len() as u32 {
         mesh.add_triangle(0, i - 1, i);
     }
+    Shape::Vec(vec![whole, Shape::mesh(mesh), edge(t, rect, radius)])
+}
+
+/// A thin line around a surface that is lighter at its top left.
+pub fn edge(t: Tokens, rect: Rect, radius: f32) -> Shape {
+    let points = outline(rect.shrink(0.5), radius);
     let edge = PathStroke::new_uv(1.0, move |r, at| {
         let across = (at.x - r.left()) / r.width().max(1.0);
         let down = (at.y - r.top()) / r.height().max(1.0);
@@ -56,7 +62,7 @@ fn surface(t: Tokens, rect: Rect, radius: f32, fill: Color32) -> Shape {
         t.shine.lerp_to_gamma(t.line, shade)
     });
     let edge = PathShape::closed_line(points, edge);
-    Shape::Vec(vec![whole, Shape::mesh(mesh), edge.into()])
+    edge.into()
 }
 
 /// Diagonal lines inside a box with round corners.

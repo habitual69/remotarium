@@ -10,6 +10,7 @@ use crate::{
     },
     state::{Screen, State},
     theme::{self, Tokens},
+    widget,
     widgets::glass::card,
 };
 use eframe::egui::{
@@ -29,6 +30,8 @@ pub struct App {
     updates: Receiver<Update>,
     tray: Option<Tray>,
     runtime: Option<Runtime>,
+    /// The main window was drawn at least once.
+    drawn: bool,
 }
 
 type Failure = Box<dyn Error + Send + Sync>;
@@ -74,6 +77,7 @@ impl App {
         if hidden && app.state.desktop.tray {
             app.state.started_hidden = true;
             app.state.hide_window();
+            app.state.widget.unseen(true);
         }
         if let Some(i) = instance {
             i.serve(move || tasks.send(State::show_window));
@@ -107,6 +111,7 @@ impl App {
             updates,
             tray: None,
             runtime: Some(runtime),
+            drawn: false,
         })
     }
 }
@@ -128,13 +133,28 @@ impl eframe::App for App {
         if closing && !self.state.quitting {
             self.state.window_closed();
         }
+        if let Some(wait) = self.state.update_widget() {
+            ctx.request_repaint_after(wait);
+        }
+        self.state.wake_widget();
         if let Some(tray) = &mut self.tray {
             tray.update(&self.state);
         }
     }
 
+    /// Below all windows. The main one covers it, and the widget lets the desktop through.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.state;
+        widget::window::show(ui.ctx(), s);
+        if !std::mem::replace(&mut self.drawn, true) && s.hidden {
+            // The first picture shows the window, even one that was only drawn for the widget.
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let main = s.core().is_some() && s.places.loaded;
         let search = Modifiers::COMMAND;
         if main && ui.input_mut(|i| i.consume_key(search, Key::K)) {

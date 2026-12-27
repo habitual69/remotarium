@@ -1457,6 +1457,7 @@ dependencies = [
  "type-map",
  "web-time",
  "wgpu",
+ "windows",
  "winit",
 ]
 
@@ -4606,16 +4607,20 @@ dependencies = [
  "auto-launch",
  "eframe",
  "egui-phosphor",
+ "egui-wgpu",
  "egui_kittest",
  "jiff",
  "notify-rust",
  "rfd",
  "rt-core",
  "rt-forms",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tray-icon",
+ "windows",
+ "windows-numerics",
  "windows-registry",
  "winresource",
 ]

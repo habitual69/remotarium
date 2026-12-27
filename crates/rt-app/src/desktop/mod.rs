@@ -1,4 +1,5 @@
 //! What only a desktop computer has: a tray icon, notifications, starting at login.
+pub mod backdrop;
 pub mod instance;
 pub mod login;
 pub mod notify;

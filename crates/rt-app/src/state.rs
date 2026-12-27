@@ -11,6 +11,7 @@ use crate::{
     screens::{remotes::Editor, tools::Tools},
     traffic::Traffic,
     transfers::Start,
+    widget::Widget,
 };
 pub use rt_core::advice::{advice, sentence};
 use rt_core::{
@@ -113,6 +114,7 @@ pub struct State {
     /// The person is looking at this window.
     pub in_front: bool,
     pub traffic: Traffic,
+    pub widget: Widget,
     pub dashboard: Dashboard,
     /// Short messages of this session, newest first, and when they came.
     pub recent: VecDeque<(String, i64)>,
@@ -190,6 +192,7 @@ impl State {
     pub fn new(tasks: Tasks, store: Arc<Store>, data: PathBuf) -> Self {
         let wide = matches!(store.setting(SIDEBAR_KEY), Ok(Some(_)));
         let dashboard = Dashboard::saved(&store);
+        let widget = Widget::new(&store);
         Self {
             tasks,
             store,
@@ -217,6 +220,7 @@ impl State {
             started_hidden: false,
             in_front: true,
             traffic: Traffic::default(),
+            widget,
             dashboard,
             recent: VecDeque::new(),
             unread: false,

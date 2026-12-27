@@ -40,7 +40,7 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           cargo test --workspace --exclude rt-app
-          cargo test -p rt-app --lib --test flows --test desktop --test extras --test automation --test tools
+          cargo test -p rt-app --lib --test flows --test desktop --test extras --test automation --test tools --test widget
   android:
     runs-on: ubuntu-latest
     steps:

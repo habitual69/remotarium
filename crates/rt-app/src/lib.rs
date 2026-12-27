@@ -14,6 +14,7 @@ pub mod state;
 pub mod theme;
 pub mod traffic;
 pub mod transfers;
+pub mod widget;
 pub mod widgets;
 
 pub use app::App;

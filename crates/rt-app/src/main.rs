@@ -36,20 +36,39 @@ fn main() -> eframe::Result {
         width: 64,
         height: 64,
     };
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Remotarium")
             .with_icon(icon)
             .with_decorations(!frame::OWN)
+            .with_active(!hidden)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
+    // Without this, Windows has no see-through windows and no blur for the desktop widget.
+    #[cfg(windows)]
+    {
+        options.viewport.transparent = Some(true);
+        options.wgpu_options.present_above_child_windows = true;
+    }
     eframe::run_native(
         "remotarium",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, paths, instance, hidden)?))),
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx, paths, instance, hidden)?;
+            app.state.widget.clear = can_be_clear(cc);
+            Ok(Box::new(app))
+        }),
     )
+}
+
+/// Whether windows can be see-through. On Windows only one way of drawing can do it.
+fn can_be_clear(cc: &eframe::CreationContext) -> bool {
+    let info = cc.wgpu_render_state.as_ref();
+    let name = info.map(|r| r.adapter.get_info().backend.to_string());
+    !cfg!(windows) || name.is_some_and(|n| n == "dx12")
 }
 
 fn say(text: &str) {

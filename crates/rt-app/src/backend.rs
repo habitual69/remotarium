@@ -57,7 +57,7 @@ impl Tasks {
     /// For work that reports along the way.
     pub fn send(&self, update: impl FnOnce(&mut State) + Send + 'static) {
         let _ = self.tx.send(Box::new(update));
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     /// For starting something that needs tokio around it.
@@ -68,12 +68,12 @@ impl Tasks {
     /// Shows a page in the person's browser.
     pub fn open_url(&self, url: String) {
         self.ctx.open_url(OpenUrl::new_tab(url));
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     pub fn copy_text(&self, text: String) {
         self.ctx.copy_text(text);
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     /// Asks something of the window. Works while it is hidden, too.
@@ -81,7 +81,14 @@ impl Tasks {
         for c in commands {
             self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
         }
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// Draws other windows than the main one anew.
+    pub fn redraw(&self, windows: impl IntoIterator<Item = ViewportId>) {
+        for w in windows {
+            self.ctx.request_repaint_of(w);
+        }
     }
 
     /// Like [`run`](Self::run), for changes that quitting would cut in half.
@@ -105,7 +112,7 @@ impl Tasks {
         let ctx = self.ctx.clone();
         self.handle.spawn(async move {
             while rx.changed().await.is_ok() {
-                ctx.request_repaint();
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
         });
     }
