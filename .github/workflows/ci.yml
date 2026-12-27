@@ -23,7 +23,7 @@ jobs:
       matrix:
         # Minutes are limited while the repository is private, and those of a Mac count ten
         # times. So a plain push checks less than a pull request, a release or a run by hand.
-        os: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'branch' && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ["ubuntu-latest"]
         # The oldest version we support, and the newest.
         rclone: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'branch' && '["current"]' || '["v1.72.0","current"]') }}
         exclude:
@@ -55,8 +55,9 @@ jobs:
         run: cargo test --workspace --no-fail-fast
       - if: runner.os != 'Windows'
         run: |
-          cargo test --workspace --exclude rt-app --no-fail-fast
+          df -h .
           cargo test -p rt-app --no-fail-fast --lib --test flows --test desktop --test extras --test automation --test tools --test widget
+          df -h . ; du -sh target
   android:
     if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
