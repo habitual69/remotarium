@@ -26,6 +26,8 @@ pub struct Plan {
     pub times: Times,
     /// The form that this came from, to go back to.
     pub back: Option<Box<Edit>>,
+    /// Whether to run it as soon as it is saved.
+    pub run: bool,
     on: bool,
     catch_up: bool,
     /// `None` until the preview suggests one.
@@ -46,6 +48,7 @@ impl Plan {
         Self {
             times: old.map_or_else(|| Times::daily(now), |s| Times::of(s, now)),
             back: None,
+            run: false,
             on: old.is_none_or(|s| s.on),
             catch_up: old.is_none_or(|s| s.catch_up),
             limit: old.map(|s| s.max_delete.to_string()),
@@ -63,6 +66,11 @@ impl Plan {
         self.on = true;
         self.times = Times::once(day, now);
         self.times.repeat(self.is_sync());
+    }
+
+    /// Chosen in the form of the task.
+    pub fn runs_at(&mut self, times: Times) {
+        (self.on, self.times) = (true, times);
     }
 
     fn is_sync(&self) -> bool {
@@ -128,7 +136,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) -> Done {
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
-    let old = d.task.schedule.is_some();
+    let old = d.task.schedule.is_some() && d.back.is_none();
     let text = match (d.is_first(), d.back.is_some()) {
         (true, _) => "Sync now and schedule",
         (_, true) => "Schedule",

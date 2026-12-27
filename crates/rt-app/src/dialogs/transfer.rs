@@ -27,6 +27,7 @@ use rt_core::{
     location::Location,
     options::Options,
     preview::{Conflict, Preview},
+    schedule::Schedule,
     tasks::{Task, TaskId},
     two_way::Prefer,
 };
@@ -131,15 +132,18 @@ pub struct Edit {
     from: String,
     to: String,
     pub draft: Draft,
-    /// For a task that is made to run by itself.
-    pub plan: Option<Day>,
+    /// When it runs by itself, if at all.
+    pub times: Times,
+    /// The times as they were.
+    before: Times,
+    /// For a task that is made from the calendar.
+    plan: Option<Day>,
     pub error: Option<String>,
     pub busy: bool,
 }
 
 /// A day of the calendar, on which something is to run.
-pub struct Day {
-    pub times: Times,
+struct Day {
     day: Date,
     /// What runs then already: when, and which task.
     there: Vec<(String, TaskId, String)>,
@@ -150,8 +154,11 @@ pub struct Day {
 }
 
 impl Edit {
-    pub fn new(task: Task) -> Self {
+    pub fn new(task: Task, now: &ZonedDateTime) -> Self {
+        let times = Times::of_task(&task, now);
         Self {
+            before: times.clone(),
+            times,
             from: task.spec.from.display(),
             to: task.spec.to.display(),
             draft: Draft::new(&task.spec.options),
@@ -165,9 +172,9 @@ impl Edit {
     pub fn on(day: Date, tasks: &[Task], now: &ZonedDateTime) -> Self {
         let runs = |t: &Task| t.schedule.as_ref().is_some_and(|s| s.is_live(now));
         let idle = tasks.iter().filter(|t| !runs(t));
-        let mut e = Self::blank();
+        let mut e = Self::blank(now);
+        e.times = Times::once(day, now);
         e.plan = Some(Day {
-            times: Times::once(day, now),
             day,
             there: on_day(tasks, day, now),
             idle: idle.map(|t| (t.id, t.name.clone())).collect(),
@@ -176,16 +183,17 @@ impl Edit {
         e
     }
     /// Where nothing is filled in yet.
-    pub fn blank() -> Self {
+    pub fn blank(now: &ZonedDateTime) -> Self {
         let nowhere = Location::remote("");
         let spec = JobSpec::new(JobKind::Copy, nowhere.clone(), vec![], nowhere);
-        let mut e = Self::new(Task {
+        let task = Task {
             id: 0,
             name: String::new(),
             spec,
             last_run: None,
             schedule: None,
-        });
+        };
+        let mut e = Self::new(task, now);
         (e.from, e.to) = Default::default();
         e
     }
@@ -202,6 +210,19 @@ impl Edit {
             task.name = job_title(&task.spec);
         }
         Ok(task)
+    }
+
+    /// The schedule to save if nothing about it needs a person's consent. `None` if it does.
+    pub fn keeps(&self, task: &Task, old: Option<Schedule>) -> Option<Option<Schedule>> {
+        if !self.times.by_itself() {
+            // Its times are still there if it is turned on again.
+            return Some(old.map(|mut s| {
+                s.on &= !self.before.by_itself();
+                s
+            }));
+        }
+        let same = self.times == self.before;
+        old.filter(|s| same && s.covers(&task.spec)).map(Some)
     }
 
     pub fn filled(&self) -> Result<JobSpec, String> {
@@ -634,13 +655,7 @@ fn planned(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) -> Do
         let hint = d.filled().map(|s| job_title(&s));
         named(ui, d, hint.as_deref().unwrap_or("Photo backup"), false);
         let t = Tokens::of(ui);
-        let mut text = "It runs while Remotarium is open, also without its window, or else as \
-                        soon as you open it."
-            .to_owned();
-        if !d.task.spec.kind.is_sync() {
-            text = format!("{} {text}", unasked(&d.task.spec));
-        }
-        ui.label(RichText::new(text).color(t.muted));
+        ui.label(RichText::new(alone(&d.task.spec)).color(t.muted));
     });
     if let Some(done) = done {
         return done;
@@ -660,6 +675,16 @@ fn planned(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) -> Do
         save.inner.clicked()
     });
     choose(done, Done::SaveTask { run: false })
+}
+
+/// What to know about a task that runs by itself.
+fn alone(spec: &JobSpec) -> String {
+    let text = "It runs while Remotarium is open, also without its window, or else as soon as \
+                you open it.";
+    match spec.kind.is_sync() {
+        true => text.into(),
+        false => format!("{} {text}", unasked(spec)),
+    }
 }
 
 /// What runs on that day already, and what else could.
@@ -726,8 +751,8 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
     if let Some(i) = picks(ui, &texts, on.unwrap_or(usize::MAX)) {
         spec.kind = all[i].0;
         // Keeping folders the same takes more than one run.
-        if let Some(p) = d.plan.as_mut().filter(|p| p.follows) {
-            p.times.repeat(spec.kind.is_sync());
+        if d.plan.as_ref().is_some_and(|p| p.follows) {
+            d.times.repeat(spec.kind.is_sync());
         }
     }
     ui.add_space(6.0);
@@ -742,10 +767,10 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
     let t = Tokens::of(ui);
     let names: Vec<_> = spec.items.iter().map(|i| i.name.as_str()).collect();
     let what = match (&names[..], spec.kind) {
-        ([], JobKind::Sync) if d.plan.is_some() => {
+        ([], JobKind::Sync) if d.times.by_itself() => {
             "Each run makes “To” identical to “From”. You see what that changes first.".into()
         }
-        ([], JobKind::TwoWay) if d.plan.is_some() => {
+        ([], JobKind::TwoWay) if d.times.by_itself() => {
             "Each run makes changes on either side on the other one. You see them first.".into()
         }
         ([], JobKind::Sync) => {
@@ -759,22 +784,26 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
     };
     ui.label(RichText::new(what).color(t.muted));
     let brief = d.plan.is_some();
+    ui.add_space(6.0);
+    ui.label(RichText::new("When").font(semibold(14.0)));
+    let before = d.times.repeats();
+    // Which folders are followed depends on what is typed so far.
+    let typed = |text: &str| Location::parse(text).unwrap_or_default();
+    let so_far = JobSpec {
+        from: typed(&d.from),
+        to: typed(&d.to),
+        ..spec.clone()
+    };
+    d.times.show(ui, &so_far, now);
     match &mut d.plan {
-        Some(p) => {
+        Some(p) => p.follows &= d.times.repeats() == before && !d.times.on_changes(),
+        None => {
+            if d.times.by_itself() {
+                ui.label(RichText::new(alone(spec)).color(t.muted));
+            }
             ui.add_space(6.0);
-            ui.label(RichText::new("When").font(semibold(14.0)));
-            let before = p.times.repeats();
-            // Which folders are followed depends on what is typed so far.
-            let typed = |text: &str| Location::parse(text).unwrap_or_default();
-            let so_far = JobSpec {
-                from: typed(&d.from),
-                to: typed(&d.to),
-                ..spec.clone()
-            };
-            p.times.show(ui, &so_far, now);
-            p.follows &= p.times.repeats() == before && !p.times.on_changes();
+            choices(ui, spec);
         }
-        None => choices(ui, spec),
     }
     let title = match d.draft.options() {
         Ok(o) if o.is_empty() => "More options".into(),

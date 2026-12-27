@@ -735,6 +735,8 @@ fn a_task_is_checked_before_it_is_saved() {
     listed(&mut h);
     enter(&mut h, "To", &env.path("right").to_string_lossy());
     listed(&mut h);
+    h.get_by_label("More options").scroll_to_me();
+    h.run_steps(30);
     press(&mut h, "More options");
     enter(&mut h, "Other rclone options", "--retries=5");
     press(&mut h, "Save");

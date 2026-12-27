@@ -325,9 +325,9 @@ fn a_task_can_run_when_files_change() {
     let mut h = calendar(&env);
     h.get_by_label("25 December").click();
     h.run_steps(3);
-    press(&mut h, "When files change");
+    press(&mut h, "On changes");
     places(&env, &mut h);
-    assert!(sees(&h, "as soon as files are added or changed in “From”"));
+    assert!(sees(&h, "whenever a file is added or changed in “From”"));
     assert!(sees(&h, "The first run starts right away"));
     // This computer tells by itself, so there is nothing to choose.
     assert!(!sees(&h, "Look for changes every") && !sees(&h, "Cloud storage can't tell"));
@@ -341,7 +341,7 @@ fn a_task_can_run_when_files_change() {
 
     h.state_mut().state.screen = Screen::Tasks;
     h.run_steps(3);
-    assert!(sees(&h, "Runs when files change."));
+    assert!(sees(&h, "Runs whenever the folder changes."));
     // It is offered as it was saved, and can get a time instead.
     let id = h.state().state.saved[0].id;
     h.state_mut().state.ask_schedule(id, None);
@@ -361,6 +361,83 @@ fn a_task_can_run_when_files_change() {
     assert_eq!(planned(&h).when, "0 20 * * *");
 }
 
+fn edit(h: &mut Ui) {
+    h.state_mut().state.screen = Screen::Tasks;
+    h.run_steps(3);
+    for label in ["More actions for Inbox", "Edit or rename…"] {
+        h.get_by_label(label).click();
+        h.run_steps(4);
+    }
+}
+fn closed(h: &mut Ui) {
+    until(h, "it to be saved", |h| h.state().state.dialog.is_none());
+}
+
+#[test]
+fn a_task_gets_its_times_where_it_is_edited() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = calendar(&env);
+    h.state_mut().state.screen = Screen::Tasks;
+    h.run_steps(3);
+    press(&mut h, "New task");
+    fill(&mut h, "Name", "Inbox");
+    places(&env, &mut h);
+    assert!(sees(&h, "It runs only when you press Run."));
+    press(&mut h, "Save");
+    closed(&mut h);
+    assert!(h.state().state.saved[0].schedule.is_none());
+
+    edit(&mut h);
+    press(&mut h, "On changes");
+    assert!(sees(&h, "whenever a file is added or changed"));
+    press(&mut h, "Save");
+    closed(&mut h);
+    assert_eq!(planned(&h).watches(), Some(5));
+    let agreed = |h: &Ui| planned(h).covers(&h.state().state.saved[0].spec);
+    assert!(agreed(&h));
+
+    // A new name changes nothing else.
+    let before = planned(&h);
+    edit(&mut h);
+    retype(&mut h, "Name", "Inbox");
+    press(&mut h, "Save");
+    closed(&mut h);
+    assert_eq!(planned(&h), before);
+
+    // Another kind of transfer goes on running by itself, as people see here that it does.
+    edit(&mut h);
+    press(&mut h, "Move");
+    press(&mut h, "Save");
+    closed(&mut h);
+    assert_eq!(planned(&h).watches(), Some(5));
+    assert!(agreed(&h));
+
+    edit(&mut h);
+    press(&mut h, "By hand");
+    press(&mut h, "Save");
+    closed(&mut h);
+    assert!(!planned(&h).on && planned(&h).when == "changes/5");
+    edit(&mut h);
+    assert!(sees(&h, "It runs only when you press Run."));
+
+    // A sync is seen before it may run by itself.
+    press(&mut h, "Sync");
+    press(&mut h, "Repeat");
+    press(&mut h, "Save");
+    assert!(sees(&h, "Schedule Inbox") && !sees(&h, "Remove schedule"));
+    until(&mut h, "the preview", |h| match &h.state().state.dialog {
+        Some(Dialog::Schedule(d)) => d.preview.is_some() && d.places.is_some(),
+        _ => false,
+    });
+    h.run_steps(3);
+    press(&mut h, "Schedule");
+    closed(&mut h);
+    assert!(planned(&h).on && planned(&h).when == "0 20 * * *");
+    assert!(agreed(&h));
+    assert_eq!(h.state().state.saved[0].spec.kind, JobKind::Sync);
+}
+
 /// With everything as the app itself starts it.
 #[test]
 fn a_new_file_starts_a_saved_task() {
@@ -370,7 +447,7 @@ fn a_new_file_starts_a_saved_task() {
     let today = h.state().state.now().date();
     h.state_mut().state.plan_day(today);
     h.run_steps(3);
-    press(&mut h, "When files change");
+    press(&mut h, "On changes");
     places(&env, &mut h);
     press(&mut h, "Schedule");
     let copied = |file: &str| {

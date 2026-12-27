@@ -15,11 +15,14 @@ use rt_core::{
     jobs::{JobKind, JobSpec},
     location::Location,
     schedule::{Clock, Schedule, WEEKDAYS, When, next_from},
+    tasks::Task,
     watching::sides,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Shape {
+    /// Not by itself.
+    ByHand,
     Once,
     Daily,
     Weekly,
@@ -44,9 +47,11 @@ impl Shape {
 }
 
 /// The form as it is filled in.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Times {
     shape: Shape,
+    /// Whether it may also not run by itself.
+    optional: bool,
     /// The day of a single run, or the first day of one that repeats.
     pub date: Date,
     clock: String,
@@ -75,6 +80,7 @@ impl Times {
     pub fn once(date: Date, now: &ZonedDateTime) -> Self {
         let mut t = Self {
             shape: Shape::Once,
+            optional: false,
             date,
             clock: USUAL.into(),
             days: [false; 7],
@@ -92,6 +98,20 @@ impl Times {
             };
         }
         t.follow();
+        t
+    }
+
+    /// For a task with or without a schedule. One that is off or over counts as none.
+    pub fn of_task(task: &Task, now: &ZonedDateTime) -> Self {
+        let live = task.schedule.as_ref().filter(|s| s.is_live(now));
+        let mut t = match live {
+            Some(s) => Self::of(s, now),
+            None => Self::once(now.date(), now),
+        };
+        if live.is_none() {
+            t.shape = Shape::ByHand;
+        }
+        t.optional = true;
         t
     }
 
@@ -151,10 +171,15 @@ impl Times {
     }
 
     pub fn repeats(&self) -> bool {
-        self.shape != Shape::Once
+        !matches!(self.shape, Shape::Once | Shape::ByHand)
     }
     pub fn repeat(&mut self, on: bool) {
         self.shape = if on { Shape::Daily } else { Shape::Once };
+    }
+
+    /// Whether it runs without a person who starts it.
+    pub fn by_itself(&self) -> bool {
+        self.shape != Shape::ByHand
     }
 
     /// Whether it runs when files change, and not at a time.
@@ -165,6 +190,7 @@ impl Times {
     pub fn when(&self) -> Result<When, String> {
         let clock = || clock(&self.clock).ok_or("Enter a time such as 20:00.".to_owned());
         Ok(match self.shape {
+            Shape::ByHand => return Err("Choose when it runs.".into()),
             Shape::Once => {
                 let c = clock()?;
                 When::Once(self.date.at(c.hour as i8, c.minute as i8, 0, 0))
@@ -188,7 +214,7 @@ impl Times {
     /// Why it would never run, if so.
     pub fn check(&self, now: &ZonedDateTime) -> Result<(), String> {
         match self.shape {
-            Shape::Changes => Ok(()),
+            Shape::Changes | Shape::ByHand => Ok(()),
             _ => self.first(now).map(drop),
         }
     }
@@ -225,22 +251,32 @@ impl Times {
     pub fn show(&mut self, ui: &mut Ui, spec: &JobSpec, now: &ZonedDateTime) {
         let t = Tokens::of(ui);
         let kinds = [
+            (icon::HAND_TAP, "By hand"),
             (icon::CLOCK, "Once"),
             (icon::REPEAT, "Repeat"),
-            (icon::LIGHTNING, "When files change"),
+            (icon::LIGHTNING, "On changes"),
         ];
         let on = match self.shape {
-            Shape::Once => 0,
-            Shape::Changes => 2,
-            _ => 1,
+            Shape::ByHand => 0,
+            Shape::Once => 1,
+            Shape::Changes => 3,
+            _ => 2,
         };
-        if let Some(i) = picks(ui, &kinds, on) {
-            match i {
-                2 => self.shape = Shape::Changes,
-                i => self.repeat(i == 1),
-            }
+        let skip = usize::from(!self.optional);
+        if let Some(i) = picks(ui, &kinds[skip..], on - skip) {
+            self.shape = match i + skip {
+                0 => Shape::ByHand,
+                1 => Shape::Once,
+                2 => Shape::Daily,
+                _ => Shape::Changes,
+            };
         }
         ui.add_space(4.0);
+        if !self.by_itself() {
+            let text = "It runs only when you press Run.";
+            ui.label(RichText::new(text).color(t.muted));
+            return;
+        }
         if self.on_changes() {
             return self.changes(ui, spec, now);
         }
@@ -269,7 +305,7 @@ impl Times {
                 let label = ui.label("Minute, hour, day, month and weekday");
                 input(ui, &mut self.custom, "0 20 * * *", false).labelled_by(label.id);
             }
-            Shape::Once | Shape::Daily | Shape::Changes => {}
+            Shape::ByHand | Shape::Once | Shape::Daily | Shape::Changes => {}
         }
         ui.horizontal(|ui| {
             let on = if self.repeats() { "Starting" } else { "On" };
@@ -306,14 +342,15 @@ impl Times {
         let sides = sides(spec);
         let cloud = sides.iter().any(|s| !s.is_local());
         let here = sides.iter().any(Location::is_local);
-        let what = match spec.kind {
-            JobKind::Sync | JobKind::TwoWay => "added, changed or deleted",
-            _ => "added or changed",
+        let place = match spec.kind {
+            JobKind::TwoWay => "either folder or in the folders inside it",
+            _ => "“From” or in the folders inside it",
         };
-        let mut text = match spec.kind {
-            JobKind::TwoWay => format!("It runs as soon as files are {what} on either side."),
-            _ => format!("It runs as soon as files are {what} in “From”."),
+        let what = match spec.kind.is_sync() {
+            true => "added, changed or deleted",
+            false => "added or changed",
         };
+        let mut text = format!("It runs whenever a file is {what} in {place}.");
         if here && !cloud {
             text.push_str(" That takes a few seconds, or until a file is completely written.");
         }
@@ -463,7 +500,7 @@ mod tests {
         (t.shape, t.clock) = (Shape::Changes, "never".into());
         assert_eq!(t.when().unwrap().cron(), "changes/5");
         assert!(t.check(&at(25, 12)).is_ok());
-        assert_eq!(t.text(&at(25, 12)), "When files change");
+        assert_eq!(t.text(&at(25, 12)), "Whenever the folder changes");
         // It can wait for a day, too.
         assert!(t.text(&at(24, 12)).ends_with("from 25 Dec 2026 on"));
     }

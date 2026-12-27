@@ -68,13 +68,16 @@ impl State {
     pub fn save_as_task(&mut self, mut spec: JobSpec) {
         let name = job_title(&spec);
         spec.task = None;
-        self.show(Dialog::Task(Box::new(Edit::new(Task {
-            id: 0,
-            name,
-            spec,
-            last_run: None,
-            schedule: None,
-        }))));
+        self.show(Dialog::Task(Box::new(Edit::new(
+            Task {
+                id: 0,
+                name,
+                spec,
+                last_run: None,
+                schedule: None,
+            },
+            &self.now(),
+        ))));
     }
 
     /// Saves the form that is open.
@@ -89,25 +92,32 @@ impl State {
         if d.busy {
             return;
         }
-        let task = match d.finish() {
+        let mut task = match d.finish() {
             Ok(t) => t,
             Err(e) => {
                 d.error = Some(e);
                 return;
             }
         };
-        if let Some(p) = &d.plan {
-            if let Err(e) = p.times.check(&now) {
-                d.error = Some(e);
-                return;
-            }
-            if task.spec.kind.is_sync() {
-                d.error = None;
-                return self.agree(task, &core);
-            }
+        if let Err(e) = d.times.check(&now) {
+            d.error = Some(e);
+            return;
         }
+        let old = task.schedule.take();
+        let catch_up = old.as_ref().is_none_or(|s| s.catch_up);
         // As it is now, since the form stays open.
-        let times = d.plan.as_ref().map(|p| p.times.clone());
+        let times = match d.keeps(&task, old.clone()) {
+            Some(same) => {
+                task.schedule = same;
+                None
+            }
+            None if task.spec.kind.is_sync() => {
+                d.error = None;
+                task.schedule = old;
+                return self.agree(task, run, &core);
+            }
+            None => Some(d.times.clone()),
+        };
         (d.busy, d.error) = (true, None);
         self.tasks.run(async move {
             // What its remotes stand for, which a schedule holds on to.
@@ -140,6 +150,7 @@ impl State {
                         let new = Schedule::new("", &task.spec, places, None, &now);
                         let mut new = new.map_err(|e| sentence(&e.to_string()))?;
                         times.put(&mut new, &now)?;
+                        new.catch_up = catch_up;
                         Ok(new)
                     });
                     match new {
@@ -196,14 +207,13 @@ impl State {
     }
 
     /// Shows what a new sync would do, which must be seen before it is scheduled.
-    fn agree(&mut self, task: Task, core: &Core) {
+    fn agree(&mut self, task: Task, run: bool, core: &Core) {
         let Some(Dialog::Task(form)) = self.dialog.take() else {
             return;
         };
         let mut plan = Plan::new(task, None, &self.now());
-        if let Some(p) = &form.plan {
-            plan.times = p.times.clone();
-        }
+        plan.runs_at(form.times.clone());
+        plan.run = run;
         plan.back = Some(form);
         self.show_plan(plan, core);
     }
@@ -248,7 +258,8 @@ impl State {
             ..d.task.clone()
         };
         let first = d.first_run().filter(|_| !remove);
-        let new = task.id == 0;
+        let run = d.run && first.is_none();
+        let new = d.back.is_some();
         match self.store.save_task(&task) {
             Ok(id) => {
                 self.close_dialog();
@@ -259,6 +270,9 @@ impl State {
                 if let Some((mut spec, approved)) = first.filter(|_| !self.is_running(id)) {
                     spec.task = Some(id);
                     self.submit(spec, Consent::Sync(approved), None);
+                }
+                if run {
+                    self.run_task(id, false);
                 }
             }
             Err(e) => d.error = Some(sentence(&e.to_string())),
@@ -351,7 +365,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         .show(ui, |ui| {
             top(ui, "Transfers to run again", |ui| {
                     if primary_button(ui, "New task").clicked() {
-                        s.show(Dialog::Task(Box::new(Edit::blank())));
+                        s.show(Dialog::Task(Box::new(Edit::blank(&now))));
                     }
                     if ui.button("Import from RcloneBrowser…").clicked() {
                         s.find_import();
@@ -384,7 +398,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     match act {
         Act::Run(preview) => s.run_task(task.id, preview),
         Act::Edit => {
-            s.show(Dialog::Task(Box::new(Edit::new(task))));
+            s.show(Dialog::Task(Box::new(Edit::new(task, &now))));
         }
         Act::Schedule => s.ask_schedule(task.id, None),
         Act::Command => s.copy_command(task.spec),
@@ -487,10 +501,10 @@ fn next_run(
         }
         let text = match schedule.starts().filter(|day| *day > now.date()) {
             Some(day) => format!(
-                "Runs when files change, from {} on.",
+                "Runs whenever the folder changes, from {} on.",
                 day.strftime("%-d %b %Y")
             ),
-            None => "Runs when files change.".into(),
+            None => "Runs whenever the folder changes.".into(),
         };
         return Some((text, t.muted));
     }

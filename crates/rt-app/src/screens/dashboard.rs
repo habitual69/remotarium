@@ -787,7 +787,7 @@ fn latest(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
     within(ui, rect, |ui| {
         head(ui, "Latest", |ui| {
             if round_button(ui, icon::PLUS, 32.0, "Create a task").clicked() {
-                s.show(Dialog::Task(Box::new(Edit::blank())));
+                s.show(Dialog::Task(Box::new(Edit::blank(&s.now()))));
             }
         });
         let from = now.date().saturating_sub(30.days());

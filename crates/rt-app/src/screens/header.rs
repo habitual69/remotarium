@@ -129,7 +129,7 @@ fn new_menu(ui: &mut Ui, s: &mut State) {
         }
         if ui.button("Create a task…").clicked() {
             s.screen = Screen::Tasks;
-            s.show(Dialog::Task(Box::new(Edit::blank())));
+            s.show(Dialog::Task(Box::new(Edit::blank(&s.now()))));
         }
     });
 }

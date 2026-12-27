@@ -459,7 +459,7 @@ fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     h.state_mut().state.open_command("check");
     shot(h, "compare_small");
     let task = h.state().state.saved[1].clone();
-    let edit = Box::new(Edit::new(task));
+    let edit = Box::new(Edit::new(task, &noon()));
     h.state_mut().state.show(Dialog::Task(edit));
     shot(h, "edit_task_small");
     // The other way out of a dialog.
@@ -489,7 +489,7 @@ fn plans(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     shot(h, "plan_small");
     h.set_size(egui::vec2(1280.0, 800.0));
     h.run_steps(4);
-    h.get_by_label("When files change").click();
+    h.get_by_label("On changes").click();
     h.run_steps(3);
     shot(h, "plan_changes");
     h.get_by_label("Repeat").click();
@@ -509,7 +509,7 @@ fn plans(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     (task.id, task.schedule, task.name) = (0, None, "Sync Work both ways".into());
     task.spec.kind = JobKind::TwoWay;
     let mut plan = Plan::new(task, None, &noon());
-    plan.back = Some(Box::new(Edit::blank()));
+    plan.back = Some(Box::new(Edit::blank(&noon())));
     plan.places = Some(Ok(String::new()));
     plan.preview = Some(Ok(Preview {
         copies: vec!["plan.docx".into()],
@@ -805,10 +805,14 @@ fn screens_match_their_pictures() {
         let task = h.state().state.saved[1].clone();
         h.state_mut()
             .state
-            .show(Dialog::Task(Box::new(Edit::new(task))));
+            .show(Dialog::Task(Box::new(Edit::new(task, &noon()))));
         h.run_steps(3);
         h.get_by_label("More options (3 set)").click();
         shot(&mut h, "edit_task");
+        h.get_by_label("More options (3 set)").click();
+        h.get_by_label("On changes").click();
+        h.run_steps(3);
+        shot(&mut h, "edit_task_changes");
         h.key_press(Key::Escape);
         h.run_steps(3);
         two_way(&mut h);

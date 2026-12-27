@@ -339,7 +339,7 @@ impl fmt::Display for When {
             }
             Self::Monthly(None, c) => write!(f, "On the last day of each month at {c}"),
             Self::Monthly(Some(d), c) => write!(f, "On day {d} of each month at {c}"),
-            Self::Changes(_) => write!(f, "When files change"),
+            Self::Changes(_) => write!(f, "Whenever the folder changes"),
             Self::Custom(text) => write!(f, "At the times “{text}”"),
         }
     }

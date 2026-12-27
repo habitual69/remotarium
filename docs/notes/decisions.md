@@ -262,3 +262,6 @@ Postponed:
 - files must be the same for 2 seconds, and on Windows not held by another program, but after 5 minutes it runs anyway, since some files are never at rest — cost if wrong: `QUIET` and `PATIENCE`
 - the first run starts right away with everything there is, as the first change would have copied all of it too — cost if wrong: one line in `follow`
 - what a sync may delete keeps its limits, and a folder that is gone starts nothing and is told in Tasks — cost if wrong: none
+- the forms for a new and an old task also say when it runs, as people looked for it there; "Schedule…" in the menu stays for the rest, such as the limit for deletes — cost if wrong: two ways to the same
+- saving that form agrees to what a copy or move does by itself, since it says so right there; a sync still shows what it would do first — cost if wrong: `Edit::keeps`
+- "By hand" turns a schedule off and keeps its times — cost if wrong: none
