@@ -2,6 +2,8 @@ name: CI
 on:
   push:
     branches: ["**"]
+    # The page has no tests, and is published by pages.yml.
+    paths-ignore: ["site/**"]
   pull_request:
   workflow_dispatch:
   # For a release.

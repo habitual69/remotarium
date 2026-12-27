@@ -51,9 +51,10 @@ Save a transfer as a task and choose when it runs: by hand, once, repeating, or 
 How full each cloud is, what is running and what comes next, in three sizes and several looks.
 
 <p align="center">
-  <img src="site/img/widget-glass.webp" width="270" alt="The widget, glass">
-  <img src="site/img/widget-dark.webp" width="270" alt="The widget, dark">
-  <img src="site/img/widget-light.webp" width="270" alt="The widget, light">
+  <img src="site/img/widget-glass.webp" width="200" alt="The widget, glass">
+  <img src="site/img/widget-frosted.webp" width="200" alt="The widget, frosted">
+  <img src="site/img/widget-dark.webp" width="200" alt="The widget, dark">
+  <img src="site/img/widget-light.webp" width="200" alt="The widget, light">
 </p>
 
 ### And the rest of rclone

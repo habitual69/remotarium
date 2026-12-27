@@ -52,15 +52,25 @@ for (const b of all('[data-widget]')) {
   }
 }
 
-// The rail marks the part of the page that is being read.
-const links = all('.rail a')
+// The bar marks the part of the page that is being read.
+const links = all('.bar nav a')
+function mark(link) {
+  for (const a of links) {
+    a.classList.toggle('on', a === link)
+    if (a === link) a.setAttribute('aria-current', 'true')
+    else a.removeAttribute('aria-current')
+  }
+}
 const seen = new IntersectionObserver(entries => {
   for (const e of entries) {
-    if (!e.isIntersecting) continue
-    for (const a of links) a.classList.toggle('on', a.hash === '#' + e.target.id)
+    if (e.isIntersecting) mark(links.find(a => a.hash === '#' + e.target.id))
   }
 }, { rootMargin: '-30% 0px -60%' })
 for (const a of links) seen.observe(document.querySelector(a.hash))
+// The last part may be too short to get that far up.
+addEventListener('scroll', () => {
+  if (innerHeight + scrollY >= root.scrollHeight - 4) mark(links.at(-1))
+}, { passive: true })
 
 // What each file of a release is, by the end of its name. The first that fits a system is
 // offered on the big button.
