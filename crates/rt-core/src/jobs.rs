@@ -954,7 +954,7 @@ fn is_worth_another_try(store: &Store, job: &Job) -> bool {
 }
 
 /// Whether rclone could not reach a server. A computer that wakes up has no network yet.
-fn is_offline(error: &str) -> bool {
+pub(crate) fn is_offline(error: &str) -> bool {
     let signs = [
         "dial tcp",
         "no such host",

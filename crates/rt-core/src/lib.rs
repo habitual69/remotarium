@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod live;
 pub mod location;
 pub mod mounts;
+pub mod network;
 pub mod options;
 pub mod paths;
 pub mod places;
