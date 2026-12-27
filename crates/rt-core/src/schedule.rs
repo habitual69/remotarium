@@ -6,7 +6,11 @@ use crate::{
     tasks::Task,
 };
 use croner::parser::{CronParser, Seconds, Year};
-use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+use jiff::{
+    Timestamp, ToSpan, ZonedDateTime,
+    civil::{Date, DateTime},
+    tz::TimeZone,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc, time::Duration};
@@ -29,7 +33,8 @@ pub(crate) fn may_try(tries: u8) -> bool {
 /// When a task runs by itself, and what it may do then.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
-    /// Five fields as in cron, in this computer's time.
+    /// Five fields as in cron, or a day and time such as `2026-12-30T20:00` for a single run.
+    /// In this computer's time.
     pub when: String,
     pub on: bool,
     /// Run once as soon as possible if the time passed while the computer was off.
@@ -41,6 +46,9 @@ pub struct Schedule {
     /// What its remotes stood for then.
     #[serde(default)]
     places: String,
+    /// Nothing runs before this day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starts: Option<String>,
     /// Everything up to this time is dealt with. Seconds since 1970.
     pub(crate) seen: i64,
 }
@@ -69,6 +77,7 @@ impl Schedule {
             max_delete: USUAL_LIMIT.max(shown.try_into().unwrap_or(u32::MAX)),
             agreed: fingerprint(spec),
             places,
+            starts: None,
             seen: now.timestamp().as_second(),
         })
     }
@@ -78,8 +87,16 @@ impl Schedule {
         self.agreed == fingerprint(spec)
     }
 
+    pub fn starts(&self) -> Option<Date> {
+        self.starts.as_ref()?.parse().ok()
+    }
+    pub fn start_on(&mut self, day: Option<Date>) {
+        self.starts = day.map(|d| d.to_string());
+    }
+
     pub fn next(&self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
-        self.on.then(|| next(&self.when, now)).flatten()
+        let next = || next_from(&self.when, self.starts(), now);
+        self.on.then(next).flatten()
     }
 
     /// Whether a run is due, after which this counts as dealt with.
@@ -146,6 +163,10 @@ fn fingerprint(spec: &JobSpec) -> String {
 
 /// The first time after `after`, or `None` if there is none or the text makes no sense.
 pub fn next(when: &str, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+    if let Some(at) = single(when) {
+        let at = at.to_zoned_datetime(after.time_zone().clone()).ok()?;
+        return (at > *after).then_some(at);
+    }
     let parser = CronParser::builder()
         .seconds(Seconds::Disallowed)
         .year(Year::Disallowed)
@@ -154,9 +175,27 @@ pub fn next(when: &str, after: &ZonedDateTime) -> Option<ZonedDateTime> {
     cron.find_next_occurrence(after, false).ok()
 }
 
+/// As [`next`], but not before the day `starts`.
+pub fn next_from(when: &str, starts: Option<Date>, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let start = starts.and_then(|d| d.to_zoned_datetime(after.time_zone().clone()).ok());
+    // A run at midnight still belongs to the day.
+    let start = start.and_then(|s| s.checked_sub(1.second()).ok());
+    match start.filter(|s| s > after) {
+        Some(start) => next(when, &start),
+        None => next(when, after),
+    }
+}
+
+/// The time of a schedule with a single run.
+fn single(when: &str) -> Option<DateTime> {
+    when.contains('T').then(|| when.parse().ok()).flatten()
+}
+
 /// The usual kinds of schedule, for people who don't know cron.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
+    /// A single run.
+    Once(DateTime),
     Minutes(u8),
     Hours(u8),
     Daily(Clock),
@@ -186,6 +225,9 @@ impl When {
     }
 
     fn preset(cron: &str) -> Option<Self> {
+        if let Some(at) = single(cron) {
+            return Some(Self::Once(at));
+        }
         let fields: Vec<_> = cron.split(' ').collect();
         let [minute, hour, day, "*", weekday] = fields[..] else {
             return None;
@@ -227,6 +269,7 @@ impl When {
         };
         let at = |c: &Clock| format!("{} {}", c.minute, c.hour);
         match self {
+            Self::Once(at) => at.strftime("%Y-%m-%dT%H:%M").to_string(),
             Self::Minutes(n) => format!("{} * * * *", every(*n)),
             Self::Hours(n) => format!("0 {} * * *", every(*n)),
             Self::Daily(c) => format!("{} * * *", at(c)),
@@ -246,6 +289,7 @@ pub const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
 impl fmt::Display for When {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Once(at) => write!(f, "Once, on {}", at.strftime("%-d %b %Y at %H:%M")),
             Self::Minutes(1) => write!(f, "Every minute"),
             Self::Minutes(n) => write!(f, "Every {n} minutes"),
             Self::Hours(1) => write!(f, "Every hour"),

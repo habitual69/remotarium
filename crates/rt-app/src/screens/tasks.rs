@@ -2,7 +2,7 @@
 use super::shell::{primary_button, top};
 use crate::widgets::glass::tile;
 use crate::{
-    backend::ready,
+    backend::{Core, ready},
     dialogs::{Dialog, schedule::Plan, transfer::Edit},
     format,
     state::{State, job_title, sentence},
@@ -14,13 +14,13 @@ use eframe::egui::{
     vec2,
 };
 use egui_phosphor::regular as icon;
-use jiff::ZonedDateTime;
+use jiff::{ZonedDateTime, civil::Date};
 use rt_core::{
     import,
-    jobs::{JobKind, JobSpec, JobState},
+    jobs::{Consent, JobKind, JobSpec, JobState},
     options::OptionError,
     places, preview,
-    schedule::When,
+    schedule::{Schedule, When},
     tasks::{Task, TaskId},
 };
 
@@ -79,8 +79,8 @@ impl State {
 
     /// Saves the form that is open.
     pub fn save_task(&mut self, run: bool) {
-        let id = self.dialog_id;
-        let Some(jobs) = self.core().map(|c| c.jobs.clone()) else {
+        let (id, now) = (self.dialog_id, self.now());
+        let Some(core) = self.core().cloned() else {
             return;
         };
         let Some(Dialog::Task(d)) = &mut self.dialog else {
@@ -96,9 +96,29 @@ impl State {
                 return;
             }
         };
+        if let Some(p) = &d.plan {
+            if let Err(e) = p.times.first(&now) {
+                d.error = Some(e);
+                return;
+            }
+            if task.spec.kind.is_sync() {
+                d.error = None;
+                return self.agree(task, &core);
+            }
+        }
+        // As it is now, since the form stays open.
+        let times = d.plan.as_ref().map(|p| p.times.clone());
         (d.busy, d.error) = (true, None);
         self.tasks.run(async move {
-            let options = jobs.confirm(&task.spec.options).await;
+            // What its remotes stand for, which a schedule holds on to.
+            let places = match times.is_some() {
+                true => {
+                    ready(&core.daemon_state).await;
+                    Some(places::of_job(&core.client, &task.spec).await)
+                }
+                false => None,
+            };
+            let options = core.jobs.confirm(&task.spec.options).await;
             move |s: &mut Self| {
                 let Some(Dialog::Task(d)) = s.dialog_for(id) else {
                     return;
@@ -112,11 +132,30 @@ impl State {
                         return;
                     }
                 }
+                let mut task = task;
+                let mut news = format!("Saved {}.", task.name);
+                if let (Some(places), Some(times)) = (places, &times) {
+                    let new = places.map_err(|e| sentence(&e.to_string()));
+                    let new = new.and_then(|places| {
+                        let new = Schedule::new("", &task.spec, places, None, &now);
+                        let mut new = new.map_err(|e| sentence(&e.to_string()))?;
+                        times.put(&mut new, &now)?;
+                        Ok(new)
+                    });
+                    match new {
+                        Ok(new) => task.schedule = Some(new),
+                        Err(e) => {
+                            d.error = Some(e);
+                            return;
+                        }
+                    }
+                    news = format!("Scheduled {}. {}.", task.name, times.text(&now));
+                }
                 match s.store.save_task(&task) {
                     Ok(id) => {
                         s.close_dialog();
                         s.load_tasks();
-                        s.notify(format!("Saved {}.", task.name));
+                        s.notify(news);
                         if run {
                             s.run_task(id, false);
                         }
@@ -136,13 +175,43 @@ impl State {
         self.pretend_now.clone().unwrap_or_else(ZonedDateTime::now)
     }
 
-    /// Opens the schedule of a task. For a sync it also looks what the task would do.
-    pub fn ask_schedule(&mut self, id: TaskId) {
+    /// Opens a form for something to do on this day.
+    pub fn plan_day(&mut self, day: Date) {
+        let form = Edit::on(day, &self.saved, &self.now());
+        self.show(Dialog::Task(Box::new(form)));
+    }
+
+    /// Opens the schedule of a task. If nothing is planned for it, `day` is suggested.
+    pub fn ask_schedule(&mut self, id: TaskId, day: Option<Date>) {
         let (task, core) = (self.saved_task(id), self.core().cloned());
         let (Some(task), Some(core)) = (task, core) else {
             return;
         };
-        let (dialog, spec) = (self.dialog_id + 1, task.spec.clone());
+        let now = self.now();
+        let mut plan = Plan::new(task, None, &now);
+        if let Some(day) = day {
+            plan.on_day(day, &now);
+        }
+        self.show_plan(plan, &core);
+    }
+
+    /// Shows what a new sync would do, which must be seen before it is scheduled.
+    fn agree(&mut self, task: Task, core: &Core) {
+        let Some(Dialog::Task(form)) = self.dialog.take() else {
+            return;
+        };
+        let mut plan = Plan::new(task, None, &self.now());
+        if let Some(p) = &form.plan {
+            plan.times = p.times.clone();
+        }
+        plan.back = Some(form);
+        self.show_plan(plan, core);
+    }
+
+    /// For a sync it also looks what the task would do.
+    fn show_plan(&mut self, mut plan: Plan, core: &Core) {
+        let core = core.clone();
+        let (dialog, spec) = (self.dialog_id + 1, plan.task.spec.clone());
         let look = self.tasks.run(async move {
             ready(&core.daemon_state).await;
             let places = places::of_job(&core.client, &spec).await;
@@ -157,7 +226,8 @@ impl State {
                 }
             }
         });
-        self.show(Dialog::Schedule(Box::new(Plan::new(task, Some(look)))));
+        plan.job = Some(look);
+        self.show(Dialog::Schedule(Box::new(plan)));
     }
 
     pub fn save_schedule(&mut self, remove: bool) {
@@ -177,10 +247,19 @@ impl State {
             schedule,
             ..d.task.clone()
         };
+        let first = d.first_run().filter(|_| !remove);
+        let new = task.id == 0;
         match self.store.save_task(&task) {
-            Ok(_) => {
+            Ok(id) => {
                 self.close_dialog();
                 self.load_tasks();
+                if new {
+                    self.notify(format!("Scheduled {}.", task.name));
+                }
+                if let Some((mut spec, approved)) = first.filter(|_| !self.is_running(id)) {
+                    spec.task = Some(id);
+                    self.submit(spec, Consent::Sync(approved), None);
+                }
             }
             Err(e) => d.error = Some(sentence(&e.to_string())),
         }
@@ -305,7 +384,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         Act::Edit => {
             s.show(Dialog::Task(Box::new(Edit::new(task))));
         }
-        Act::Schedule => s.ask_schedule(task.id),
+        Act::Schedule => s.ask_schedule(task.id, None),
         Act::Command => s.copy_command(task.spec),
         Act::Remove => {
             s.show(Dialog::RemoveTask {
@@ -385,9 +464,21 @@ fn next_run(task: &Task, now: &ZonedDateTime, t: Tokens) -> Option<(String, Colo
             "Does not run by itself, because it was changed. Open its schedule to allow it again.";
         return Some((text.into(), t.warn));
     }
-    let at = format::date_time(schedule.next(now)?.timestamp().as_second());
     let when = When::read(&schedule.when);
-    Some((format!("Next run {at}. {when}."), t.muted))
+    let at = schedule.next(now);
+    let at = at.map(|at| format::date_time(at.timestamp().as_second()));
+    let text = match (when, at) {
+        (When::Once(_), Some(at)) => format!("Runs once, {at}."),
+        (when, Some(at)) => format!("Next run {at}. {when}."),
+        // It says above how that went.
+        (When::Once(_), None) if task.last_run.is_some() => return None,
+        (When::Once(at), None) => {
+            let at = at.strftime("%d %b %Y, %H:%M");
+            return Some((format!("It should have run once, {at}."), t.warn));
+        }
+        _ => return None,
+    };
+    Some((text, t.muted))
 }
 
 fn last_run(task: &Task, running: bool, t: Tokens) -> (String, Color32) {

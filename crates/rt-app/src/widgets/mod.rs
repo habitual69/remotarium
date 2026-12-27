@@ -1,5 +1,6 @@
 pub mod charts;
 pub mod command_form;
+pub mod date_field;
 pub mod file_table;
 pub mod glass;
 pub mod job_row;

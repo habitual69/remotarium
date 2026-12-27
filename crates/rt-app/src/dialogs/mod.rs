@@ -16,7 +16,7 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Shadow, TextEdit, Ui, pos2,
 };
 use egui_phosphor::regular as icon;
-use jiff::ZonedDateTime;
+use jiff::{ZonedDateTime, civil::Date};
 use mounts::Form;
 use rt_core::{
     export::Format,
@@ -43,6 +43,7 @@ pub mod handover;
 pub mod mounts;
 pub mod schedule;
 pub mod shares;
+pub mod times;
 pub mod transfer;
 
 /// `None` while counting, `Some(None)` if it could not be counted.
@@ -208,6 +209,13 @@ enum Done {
     SaveSchedule {
         remove: bool,
     },
+    /// The schedule of a saved task, for this day if it has none.
+    AskSchedule {
+        id: TaskId,
+        day: Option<Date>,
+    },
+    /// To the form before.
+    Back,
     /// Now, or once everything is uploaded.
     Unmount {
         now: bool,
@@ -314,6 +322,14 @@ fn apply(s: &mut State, done: Done) {
         Done::SaveMount => s.save_mount(),
         Done::SaveShare => s.save_share(),
         Done::SaveSchedule { remove } => s.save_schedule(remove),
+        Done::AskSchedule { id, day } => s.ask_schedule(id, day),
+        Done::Back => {
+            if let Some(Dialog::Schedule(d)) = &mut s.dialog
+                && let Some(form) = d.back.take()
+            {
+                s.show(Dialog::Task(form));
+            }
+        }
         Done::SaveAs | Done::Command => {
             let spec = match &s.dialog {
                 Some(Dialog::Transfer(d)) => d.spec.clone(),
@@ -456,7 +472,7 @@ fn body(
         }
         Dialog::Transfer(d) => transfer::transfer(ui, d),
         Dialog::Sync(d) => transfer::sync(ui, d),
-        Dialog::Task(d) => transfer::edit(ui, d, folders, first),
+        Dialog::Task(d) => transfer::edit(ui, d, folders, first, now),
         Dialog::Import(found) => transfer::import(ui, found),
         Dialog::Command(d) => command::show(ui, d, first),
         Dialog::Encrypt(d) => encrypt::show(ui, d, first),

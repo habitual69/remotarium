@@ -230,3 +230,13 @@ Postponed:
 - a storage type is built on others if rclone calls its option `remote` or `upstreams`; a test holds this against the descriptions of all types — cost if wrong: a plain text field
 - a place without a colon or a slash is refused there, because rclone would silently use a folder of that name next to itself — cost if wrong: `./name` has to be typed for such a folder
 - the entries of the sidebar begin right below the logo, and what is left over is above “Quit” — cost if wrong: one line in `sidebar`
+
+## Planning from the calendar
+
+- a click on today or a later day opens a form for a new task and its schedule in one; a day that is over is only looked at — cost if wrong: one condition in `planned`
+- a single run is stored as a day and time where cron text was; older versions can't read it, so they never run it, which is safer than once a year — cost if wrong: none
+- what repeats starts on the day that was clicked; older versions ignore that and start at once — cost if wrong: earlier runs after going back to an older version
+- choosing a sync switches to "Repeat", daily, until the person decides otherwise — folders stay the same only if it runs again and again — cost if wrong: one click
+- a sync shows its preview before it can be scheduled; a copy or move only says what it does without asking — cost if wrong: one more step
+- the first run of a two-way sync can start together with its schedule, after its preview was shown; before, it had to be run from the list of tasks — the person still starts it, and later runs still refuse to be the first — cost if wrong: `Plan::first_run`
+- days 29 to 31 can be chosen for each month, with a note that shorter months are left out — cost if wrong: none

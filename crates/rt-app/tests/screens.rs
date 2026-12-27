@@ -260,7 +260,7 @@ fn schedule(h: &mut Ui) {
     }
     s.load_tasks();
     let task = s.saved[0].clone();
-    let mut plan = Plan::new(task, None);
+    let mut plan = Plan::new(task, None, &noon());
     plan.places = Some(Ok(String::new()));
     plan.preview = Some(Ok(Preview {
         copies: vec!["plan.docx".into()],
@@ -468,6 +468,53 @@ fn dashboard(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     h.state_mut().state.screen = Screen::Dashboard;
     h.set_size(egui::vec2(1280.0, 800.0));
     h.run_steps(4);
+    plans(h, shot);
+}
+
+/// What a click on a day of the calendar leads to.
+fn plans(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
+    h.get_by_label_contains("31 December").click();
+    h.run_steps(3);
+    for (label, text) in [("From", "gdrive:Photos"), ("To", "D:/Backup")] {
+        h.get_by_label(label).focus();
+        h.run_steps(2);
+        h.get_by_label(label).type_text(text);
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+    }
+    shot(h, "plan_once");
+    h.set_size(egui::vec2(900.0, 560.0));
+    shot(h, "plan_small");
+    h.set_size(egui::vec2(1280.0, 800.0));
+    h.run_steps(4);
+    h.get_by_label("Two-way sync").click();
+    h.run_steps(3);
+    h.get_by_label("Weekly").click();
+    h.run_steps(3);
+    h.get_by_label("Starting").click();
+    h.run_steps(3);
+    shot(h, "plan_repeat");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    let s = &mut h.state_mut().state;
+    let mut task = s.saved[0].clone();
+    (task.id, task.schedule, task.name) = (0, None, "Sync Work both ways".into());
+    task.spec.kind = JobKind::TwoWay;
+    let mut plan = Plan::new(task, None, &noon());
+    plan.back = Some(Box::new(Edit::blank()));
+    plan.places = Some(Ok(String::new()));
+    plan.preview = Some(Ok(Preview {
+        copies: vec!["plan.docx".into()],
+        back: vec!["notes.txt".into(), "Scans/lease.pdf".into()],
+        first: true,
+        ..Preview::default()
+    }));
+    s.show(Dialog::Schedule(Box::new(plan)));
+    shot(h, "plan_first_sync");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
 }
 
 #[test]

@@ -648,3 +648,62 @@ async fn the_history_stays_short() {
     assert_eq!(s.jobs.jobs().len(), 200);
     assert_eq!(s.store.recent_jobs(1000).unwrap().len(), 200);
 }
+
+#[tokio::test]
+async fn a_run_for_one_day_runs_once() {
+    let when = When::Once(jiff::civil::date(2026, 12, 30).at(20, 5, 0, 0));
+    assert_eq!(when.cron(), "2026-12-30T20:05");
+    assert_eq!(When::read(&when.cron()), when);
+    assert_eq!(when.to_string(), "Once, on 30 Dec 2026 at 20:05");
+    for (catch_up, look, runs) in [
+        (true, "2026-12-30T20:05:10", 1),
+        // The app was closed for days.
+        (true, "2027-01-04T09:00:00", 1),
+        (false, "2027-01-04T09:00:00", 0),
+    ] {
+        let s = setup().await;
+        s.env.file("src/a.txt", b"a");
+        let spec = s.spec(JobKind::Copy);
+        let mut schedule = plan(&when.cron(), &spec, String::new(), &at(NOON));
+        schedule.catch_up = catch_up;
+        let next = schedule.next(&at(NOON)).unwrap();
+        assert_eq!(next, at("2026-12-30T20:05:00"));
+        s.save(spec, schedule.clone());
+        s.scheduler.look(&at("2026-12-30T20:04:50"));
+        assert_eq!(s.settled().await, 0);
+        for time in [look, "2027-01-05T20:05:10", "2027-12-30T20:05:10"] {
+            s.scheduler.look(&at(time));
+            assert_eq!(s.settled().await, runs, "{time}");
+        }
+        assert!(schedule.next(&at(look)).is_none());
+    }
+    for bad in ["2026-12-30", "2026-02-30T10:00", "2026-12-30T25:00"] {
+        assert!(next(bad, &at(NOON)).is_none(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_can_start_on_a_later_day() {
+    let s = setup().await;
+    s.env.file("src/a.txt", b"a");
+    let spec = s.spec(JobKind::Copy);
+    let mut schedule = plan("0 13 * * *", &spec, String::new(), &at(NOON));
+    let day = jiff::civil::date(2026, 12, 30);
+    schedule.start_on(Some(day));
+    assert_eq!(schedule.starts(), Some(day));
+    assert_eq!(schedule.next(&at(NOON)), Some(at("2026-12-30T13:00:00")));
+    s.save(spec, schedule);
+    for (time, runs) in [
+        ("2026-12-25T13:00:10", 0),
+        ("2026-12-29T13:00:10", 0),
+        ("2026-12-30T13:00:10", 1),
+        ("2026-12-31T13:00:10", 2),
+    ] {
+        s.scheduler.look(&at(time));
+        assert_eq!(s.settled().await, runs, "{time}");
+    }
+    // Midnight belongs to the first day.
+    let mut early = s.store.tasks().unwrap()[0].schedule.clone().unwrap();
+    early.when = "0 0 * * *".into();
+    assert_eq!(early.next(&at(NOON)), Some(at("2026-12-30T00:00:00")));
+}

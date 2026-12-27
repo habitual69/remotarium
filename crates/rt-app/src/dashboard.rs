@@ -15,7 +15,7 @@ use rt_core::{
     rc::types::About,
     store::Store,
     tally::Day,
-    tasks::Task,
+    tasks::{Task, TaskId},
 };
 use std::{
     collections::BTreeMap,
@@ -237,6 +237,23 @@ pub fn runs(tasks: &[Task], month: Date, now: &ZonedDateTime) -> Runs {
     }
     all.values_mut().for_each(|day| day.sort());
     all
+}
+
+/// What still runs on one day: when first, and which task.
+pub fn on_day(tasks: &[Task], day: Date, now: &ZonedDateTime) -> Vec<(String, TaskId, String)> {
+    let start = day.to_zoned_datetime(now.time_zone().clone());
+    let Ok(before) = start.map(|s| s.saturating_sub(1.second())) else {
+        return vec![];
+    };
+    let after = if *now > before { now } else { &before };
+    let runs = tasks.iter().filter_map(|t| {
+        let schedule = t.schedule.as_ref().filter(|s| s.covers(&t.spec))?;
+        let at = schedule.next(after).filter(|at| at.date() == day)?;
+        Some((at.strftime("%H:%M").to_string(), t.id, t.name.clone()))
+    });
+    let mut runs: Vec<_> = runs.collect();
+    runs.sort();
+    runs
 }
 
 /// The next scheduled run of all.
@@ -600,6 +617,12 @@ mod tests {
         assert_eq!((january.len(), january[&date(2027, 1, 1)].len()), (31, 2));
         assert!(runs(&all, date(2026, 11, 1), &noon()).is_empty());
         assert_eq!(next_run(&all, &noon()).unwrap().1, "Often");
+        let names = |day| -> Vec<_> {
+            let runs = on_day(&all, day, &noon()).into_iter();
+            runs.map(|(at, _, name)| format!("{at} {name}")).collect()
+        };
+        assert_eq!(names(TODAY).len(), 1);
+        assert_eq!(names(date(2026, 12, 31)), ["00:00 Midnight", "00:00 Often"]);
     }
 
     #[test]

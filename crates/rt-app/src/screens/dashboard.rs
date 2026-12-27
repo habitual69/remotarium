@@ -385,6 +385,12 @@ fn planned(ui: &mut Ui, s: &mut State, rect: Rect, days: &[Day]) {
         }
         if r.clicked() {
             s.dashboard.day = Some(date);
+            if date >= today {
+                s.plan_day(date);
+            }
+        }
+        if date >= today {
+            r.on_hover_text("Schedule a task");
         }
     }
 

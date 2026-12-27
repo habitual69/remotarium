@@ -1,7 +1,7 @@
 //! Two-way syncs, schedules, filters and shares.
 mod common;
 use common::{Fake, Real, Ui, fake, ready, until};
-use eframe::egui::Theme;
+use eframe::egui::{Key, Modifiers, Theme};
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     dialogs::Dialog,
@@ -128,7 +128,7 @@ fn a_schedule_is_agreed_to_and_runs() {
     let note = move |title: &str, body: &str| list.lock().unwrap().push(format!("{title}: {body}"));
     h.state_mut().state.desktop.notify = Some(Box::new(note));
     let id = save(&mut h.state_mut().state, spec(&env, JobKind::Sync));
-    h.state_mut().state.ask_schedule(id);
+    h.state_mut().state.ask_schedule(id, None);
     h.run_steps(3);
     // Nothing can be agreed to before it was shown.
     press(&mut h, "Save");
@@ -143,12 +143,6 @@ fn a_schedule_is_agreed_to_and_runs() {
     h.run_steps(3);
     assert!(sees(&h, "Every day at 20:00"));
 
-    let look = |h: &Ui, days: i64| {
-        let s = &h.state().state;
-        let later = s.now().checked_add(jiff::Span::new().days(days)).unwrap();
-        let jobs = s.core().unwrap().jobs.clone();
-        Scheduler::new(s.store.clone(), jobs).look(&later);
-    };
     h.state_mut().state.hidden = true;
     look(&h, 1);
     assert_eq!(ended(&mut h, 1), JobState::Succeeded);
@@ -173,17 +167,215 @@ fn a_schedule_is_agreed_to_and_runs() {
 }
 
 #[test]
-fn a_first_two_way_run_can_not_be_scheduled() {
+fn a_first_two_way_run_starts_with_its_schedule() {
     let env = Real::new("");
     env.file("left/a.txt", "x");
+    env.file("right/b.txt", "y");
     let mut h = open(&env);
     let id = save(&mut h.state_mut().state, spec(&env, JobKind::TwoWay));
-    h.state_mut().state.ask_schedule(id);
-    until(&mut h, "the reason", |h| {
-        sees(h, "Run this task once yourself")
+    h.state_mut().state.ask_schedule(id, None);
+    until(&mut h, "what it does", |h| sees(h, "never synced"));
+    assert!(sees(&h, "a.txt") && sees(&h, "b.txt"));
+    press(&mut h, "Sync now and schedule");
+    assert!(h.state().state.saved[0].schedule.is_some());
+    assert_eq!(ended(&mut h, 1), JobState::Succeeded);
+    assert!(env.path("left/b.txt").exists() && env.path("right/a.txt").exists());
+
+    // From then on it runs by itself.
+    env.file("right/c.txt", "z");
+    look(&h, 1);
+    assert_eq!(ended(&mut h, 2), JobState::Succeeded);
+    assert_eq!(read(&env, "left/c.txt"), "z");
+}
+
+/// Looks at the clock as if it was some days later.
+fn look(h: &Ui, days: i64) {
+    let s = &h.state().state;
+    let later = s.now().checked_add(jiff::Span::new().days(days)).unwrap();
+    let jobs = s.core().unwrap().jobs.clone();
+    Scheduler::new(s.store.clone(), jobs).look(&later);
+}
+
+/// The dashboard on a Friday, 25 December 2026, at noon.
+fn calendar(env: &Real) -> Ui {
+    let mut h = open(env);
+    let s = &mut h.state_mut().state;
+    // It would start what is due by now.
+    s.core().unwrap().clock.stop();
+    let noon = jiff::civil::date(2026, 12, 25).at(12, 0, 0, 0);
+    let noon = noon.to_zoned_datetime(jiff::tz::TimeZone::system());
+    s.pretend_now = Some(noon.unwrap());
+    s.screen = Screen::Dashboard;
+    h.run_steps(3);
+    h
+}
+fn places(env: &Real, h: &mut Ui) {
+    for (label, dir) in [("From", "left"), ("To", "right")] {
+        let at = env.path(dir).to_string_lossy().into_owned();
+        fill(h, label, &at);
+    }
+}
+fn retype(h: &mut Ui, label: &str, text: &str) {
+    h.get_all_by_label(label).last().unwrap().focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.get_all_by_label(label).last().unwrap().type_text(text);
+    h.run_steps(3);
+}
+fn planned(h: &Ui) -> Schedule {
+    h.state().state.saved[0].schedule.clone().unwrap()
+}
+
+#[test]
+fn a_click_on_a_day_plans_a_copy() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = calendar(&env);
+    // What is over can only be looked at.
+    h.get_by_label("22 December").click();
+    h.run_steps(3);
+    assert!(h.state().state.dialog.is_none());
+
+    h.get_by_label("30 December").click();
+    h.run_steps(3);
+    assert!(sees(&h, "Schedule a task"));
+    press(&mut h, "Schedule");
+    assert!(sees(&h, "From must be"));
+    places(&env, &mut h);
+    assert!(sees(&h, "without asking"));
+    retype(&mut h, "At", "25:00");
+    press(&mut h, "Schedule");
+    assert!(sees(&h, "Enter a time") && h.state().state.saved.is_empty());
+    retype(&mut h, "At", "9:15 pm");
+    assert!(sees(&h, "It runs once, 30 Dec 2026, 21:15."));
+    press(&mut h, "Schedule");
+    until(&mut h, "it to be saved", |h| {
+        h.state().state.dialog.is_none()
+    });
+    assert_eq!(planned(&h).when, "2026-12-30T21:15");
+    assert_eq!(h.state().state.saved[0].name, "Copy everything in left");
+    h.run_steps(3);
+    assert!(sees(&h, "30 December, 1 task planned"));
+
+    look(&h, 5);
+    assert_eq!(h.state().state.core().unwrap().jobs.jobs().len(), 0);
+    look(&h, 6);
+    assert_eq!(ended(&mut h, 1), JobState::Succeeded);
+    assert!(env.path("right/a.txt").exists() && env.path("left/a.txt").exists());
+    look(&h, 7);
+    look(&h, 370);
+    assert_eq!(h.state().state.core().unwrap().jobs.jobs().len(), 1);
+}
+
+#[test]
+fn a_click_on_a_day_plans_what_repeats() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = calendar(&env);
+    h.get_by_label("30 December").click();
+    h.run_steps(3);
+    places(&env, &mut h);
+    press(&mut h, "Move");
+    press(&mut h, "Repeat");
+    press(&mut h, "Monthly");
+    assert!(sees(&h, "Months without a day 30 are left out"));
+    press(&mut h, "Weekly");
+    fill(&mut h, "Name", "Inbox");
+    // Another first day, from the little calendar.
+    press(&mut h, "Starting");
+    press(&mut h, "Later");
+    press(&mut h, "7 January 2027");
+    assert!(sees(&h, "The next run is 13 Jan 2027, 20:00."));
+    press(&mut h, "Schedule");
+    until(&mut h, "it to be saved", |h| {
+        h.state().state.dialog.is_none()
+    });
+    let plan = planned(&h);
+    let starts = Some(jiff::civil::date(2027, 1, 7));
+    assert_eq!((&plan.when[..], plan.starts()), ("0 20 * * 3", starts));
+    h.run_steps(3);
+    assert!(!sees(&h, "30 December, 1 task"));
+    press(&mut h, "The next month");
+    assert!(sees(&h, "13 January, 1 task planned"));
+
+    // The day leads to what is planned for it, and to its schedule.
+    h.get_by_label_contains("20 January").click();
+    h.run_steps(3);
+    assert!(sees(&h, "Planned for Wednesday, 20 January") && sees(&h, "20:00"));
+    press(&mut h, "Inbox");
+    assert!(sees(&h, "Schedule Inbox"));
+    until(&mut h, "it to be checked", |h| {
+        match &h.state().state.dialog {
+            Some(Dialog::Schedule(d)) => d.places.is_some(),
+            _ => false,
+        }
+    });
+    press(&mut h, "Daily");
+    press(&mut h, "Save");
+    let plan = planned(&h);
+    assert_eq!((&plan.when[..], plan.starts()), ("0 20 * * *", starts));
+}
+
+#[test]
+fn a_planned_sync_repeats_and_is_seen_first() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    env.file("left/kept.txt", "x");
+    env.file("right/kept.txt", "x");
+    env.file("right/old.txt", "x");
+    let mut h = calendar(&env);
+    h.get_by_label("25 December").click();
+    h.run_steps(3);
+    places(&env, &mut h);
+    assert!(sees(&h, "It runs once"));
+    // To keep folders the same takes more than one run.
+    press(&mut h, "Sync");
+    assert!(sees(&h, "The next run is 25 Dec 2026, 20:00."));
+    press(&mut h, "Preview changes");
+    assert!(h.state().state.saved.is_empty());
+    until(&mut h, "what it does", |h| sees(h, "Delete 1 item"));
+    assert!(sees(&h, "Every day at 20:00"));
+    press(&mut h, "Back");
+    // Nothing that was filled in is lost.
+    assert!(sees(&h, "Schedule a task"));
+    press(&mut h, "Preview changes");
+    until(&mut h, "what it does", |h| sees(h, "Delete 1 item"));
+    press(&mut h, "Schedule");
+    assert!(h.state().state.dialog.is_none());
+    let plan = planned(&h);
+    assert_eq!((&plan.when[..], plan.starts()), ("0 20 * * *", None));
+    look(&h, 1);
+    assert_eq!(ended(&mut h, 1), JobState::Succeeded);
+    assert!(env.path("right/a.txt").exists() && !env.path("right/old.txt").exists());
+}
+
+#[test]
+fn a_saved_task_can_be_planned_for_a_day() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = calendar(&env);
+    save(&mut h.state_mut().state, spec(&env, JobKind::Copy));
+    h.state_mut().state.screen = Screen::Dashboard;
+    h.run_steps(3);
+    h.get_by_label("31 December").click();
+    h.run_steps(3);
+    press(&mut h, "Task");
+    press(&mut h, "Work");
+    assert!(sees(&h, "Schedule Work"));
+    assert!(sees(&h, "It runs once, 31 Dec 2026, 20:00."));
+    until(&mut h, "it to be checked", |h| {
+        match &h.state().state.dialog {
+            Some(Dialog::Schedule(d)) => d.places.is_some(),
+            _ => false,
+        }
     });
     press(&mut h, "Save");
-    assert!(h.state().state.saved[0].schedule.is_none());
+    assert_eq!(planned(&h).when, "2026-12-31T20:00");
+    assert_eq!(h.state().state.saved.len(), 1);
+    h.state_mut().state.screen = Screen::Tasks;
+    h.run_steps(3);
+    assert!(sees(&h, "Runs once, 31 Dec 2026, 20:00."));
 }
 
 #[test]
@@ -320,7 +512,7 @@ fn a_schedule_for_a_whole_remote_needs_its_name() {
     let mut spec = spec(&env, JobKind::Sync);
     spec.to = Location::remote("box");
     let id = save(&mut h.state_mut().state, spec);
-    h.state_mut().state.ask_schedule(id);
+    h.state_mut().state.ask_schedule(id, None);
     until(&mut h, "what it does", |h| sees(h, "Type box to continue"));
     assert!(sees(&h, "will be made identical to") && sees(&h, "replaces files that differ"));
     press(&mut h, "Save");

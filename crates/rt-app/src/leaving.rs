@@ -61,7 +61,11 @@ impl State {
             };
             move |s: &mut Self| {
                 let shares = s.shared();
-                let on = |t: &&rt_core::tasks::Task| t.schedule.as_ref().is_some_and(|s| s.on);
+                let now = s.now();
+                let on = |t: &&rt_core::tasks::Task| {
+                    let schedule = t.schedule.as_ref();
+                    schedule.is_some_and(|s| s.next(&now).is_some())
+                };
                 let schedules = s.saved.iter().filter(on).count();
                 if transfers || uploads != Some(0) || commands + shares + schedules > 0 {
                     s.show_window();

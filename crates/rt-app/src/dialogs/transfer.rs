@@ -1,7 +1,11 @@
 //! Dialogs about transfers: starting one, syncing, and saving one as a task.
-use super::{Done, buttons, choose, limit_box, list, problem, risk, row, title, waiting};
+use super::{
+    Done, buttons, choose, limit_box, list, problem, risk, row, schedule::unasked, times::Times,
+    title, waiting,
+};
 use crate::widgets::glass::{picks, radio};
 use crate::{
+    dashboard::on_day,
     folders::Folders,
     format,
     screens::shell::{danger_button, primary_button},
@@ -9,20 +13,21 @@ use crate::{
     theme::{Tokens, semibold},
     transfers::Start,
     widgets::{
-        option_form::{error_text, input},
+        option_form::{dropdown, error_text, input},
         place_field::{Want, place},
         transfer_options::Draft,
     },
 };
 use eframe::egui::{CollapsingHeader, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as icon;
+use jiff::{ZonedDateTime, civil::Date};
 use rt_core::{
     import::Imported,
     jobs::{Existing, JobId, JobKind, JobSpec},
     location::Location,
     options::Options,
     preview::{Conflict, Preview},
-    tasks::Task,
+    tasks::{Task, TaskId},
     two_way::Prefer,
 };
 use std::time::Instant;
@@ -126,8 +131,22 @@ pub struct Edit {
     from: String,
     to: String,
     pub draft: Draft,
+    /// For a task that is made to run by itself.
+    pub plan: Option<Day>,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+/// A day of the calendar, on which something is to run.
+pub struct Day {
+    pub times: Times,
+    day: Date,
+    /// What runs then already: when, and which task.
+    there: Vec<(String, TaskId, String)>,
+    /// Saved tasks that never run by themselves so far.
+    idle: Vec<(TaskId, String)>,
+    /// Whether the kind of transfer still decides if it repeats.
+    follows: bool,
 }
 
 impl Edit {
@@ -137,9 +156,24 @@ impl Edit {
             to: task.spec.to.display(),
             draft: Draft::new(&task.spec.options),
             task,
+            plan: None,
             error: None,
             busy: false,
         }
+    }
+    /// For a click on a day that is not over.
+    pub fn on(day: Date, tasks: &[Task], now: &ZonedDateTime) -> Self {
+        let runs = |t: &Task| t.schedule.as_ref().is_some_and(|s| s.next(now).is_some());
+        let idle = tasks.iter().filter(|t| !runs(t));
+        let mut e = Self::blank();
+        e.plan = Some(Day {
+            times: Times::once(day, now),
+            day,
+            there: on_day(tasks, day, now),
+            idle: idle.map(|t| (t.id, t.name.clone())).collect(),
+            follows: true,
+        });
+        e
     }
     /// Where nothing is filled in yet.
     pub fn blank() -> Self {
@@ -160,10 +194,13 @@ impl Edit {
     pub fn finish(&self) -> Result<Task, String> {
         let mut task = self.task.clone();
         task.name = task.name.trim().to_owned();
-        if task.name.is_empty() {
+        if task.name.is_empty() && self.plan.is_none() {
             return Err("Give the task a name.".into());
         }
         task.spec = self.filled()?;
+        if task.name.is_empty() {
+            task.name = job_title(&task.spec);
+        }
         Ok(task)
     }
 
@@ -544,7 +581,16 @@ fn existing(ui: &mut Ui, spec: &mut JobSpec) -> bool {
     spec.existing != before
 }
 
-pub(super) fn edit(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) -> Done {
+pub(super) fn edit(
+    ui: &mut Ui,
+    d: &mut Edit,
+    from: &Folders,
+    first: bool,
+    now: &ZonedDateTime,
+) -> Done {
+    if d.plan.is_some() {
+        return planned(ui, d, from, now);
+    }
     title(
         ui,
         if d.task.id == 0 {
@@ -553,7 +599,10 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) -> Do
             "Edit task"
         },
     );
-    scrolled(ui, 30.0, |ui| filling(ui, d, from, first));
+    scrolled(ui, 30.0, |ui| {
+        named(ui, d, "Photo backup", first);
+        filling(ui, d, from, now);
+    });
     if let Some(e) = &d.error {
         error_text(ui, e);
     }
@@ -575,14 +624,94 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) -> Do
     choose(done, Done::SaveTask { run })
 }
 
-fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
-    let spec = &mut d.task.spec;
+/// A new task and its schedule in one.
+fn planned(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) -> Done {
+    title(ui, "Schedule a task");
+    let mut done = None;
+    scrolled(ui, 30.0, |ui| {
+        done = d.plan.as_ref().and_then(|p| around(ui, p));
+        filling(ui, d, from, now);
+        let hint = d.filled().map(|s| job_title(&s));
+        named(ui, d, hint.as_deref().unwrap_or("Photo backup"), false);
+        let t = Tokens::of(ui);
+        let mut text = "It runs while Remotarium is open, also without its window, or else as \
+                        soon as you open it."
+            .to_owned();
+        if !d.task.spec.kind.is_sync() {
+            text = format!("{} {text}", unasked(&d.task.spec));
+        }
+        ui.label(RichText::new(text).color(t.muted));
+    });
+    if let Some(done) = done {
+        return done;
+    }
+    if let Some(e) = &d.error {
+        error_text(ui, e);
+    }
+    let text = match d.task.spec.kind.is_sync() {
+        true => "Preview changes",
+        false => "Schedule",
+    };
+    let done = buttons(ui, |ui| {
+        if d.busy {
+            ui.spinner();
+        }
+        let save = ui.add_enabled_ui(!d.busy, |ui| primary_button(ui, text));
+        save.inner.clicked()
+    });
+    choose(done, Done::SaveTask { run: false })
+}
+
+/// What runs on that day already, and what else could.
+fn around(ui: &mut Ui, p: &Day) -> Option<Done> {
+    let mut done = None;
+    if !p.there.is_empty() {
+        let day = p.day.strftime("%A, %-d %B");
+        ui.label(RichText::new(format!("Planned for {day}")).font(semibold(14.0)));
+        for (at, id, name) in &p.there {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(at).color(Tokens::of(ui).muted));
+                if ui.link(name).on_hover_text("Change its schedule").clicked() {
+                    done = Some(Done::AskSchedule { id: *id, day: None });
+                }
+            });
+        }
+        ui.add_space(10.0);
+    }
+    if !p.idle.is_empty() {
+        ui.horizontal(|ui| {
+            let label = ui.label(RichText::new("Task").font(semibold(14.0)));
+            let list = dropdown("idle", "A new one")
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    let _ = ui.selectable_label(true, "A new one");
+                    for (id, name) in &p.idle {
+                        if ui.selectable_label(false, name).clicked() {
+                            done = Some(Done::AskSchedule {
+                                id: *id,
+                                day: Some(p.day),
+                            });
+                        }
+                    }
+                });
+            list.response.labelled_by(label.id);
+        });
+        ui.add_space(4.0);
+    }
+    done
+}
+
+fn named(ui: &mut Ui, d: &mut Edit, hint: &str, first: bool) {
     let label = ui.label(RichText::new("Name").font(semibold(14.0)));
-    let name = input(ui, &mut d.task.name, "Photo backup", false).labelled_by(label.id);
+    let name = input(ui, &mut d.task.name, hint, false).labelled_by(label.id);
     ui.add_space(4.0);
     if first {
         name.request_focus();
     }
+}
+
+fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
+    let spec = &mut d.task.spec;
     let all = [
         (JobKind::Copy, icon::COPY, "Copy"),
         (JobKind::Move, icon::ARROW_RIGHT, "Move"),
@@ -596,6 +725,10 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
     let texts: Vec<_> = all.iter().map(|x| (x.1, x.2)).collect();
     if let Some(i) = picks(ui, &texts, on.unwrap_or(usize::MAX)) {
         spec.kind = all[i].0;
+        // Keeping folders the same takes more than one run.
+        if let Some(p) = d.plan.as_mut().filter(|p| p.follows) {
+            p.times.repeat(spec.kind.is_sync());
+        }
     }
     ui.add_space(6.0);
     if spec.kind == JobKind::Move && spec.existing == Existing::ReplaceOlder {
@@ -609,6 +742,12 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
     let t = Tokens::of(ui);
     let names: Vec<_> = spec.items.iter().map(|i| i.name.as_str()).collect();
     let what = match (&names[..], spec.kind) {
+        ([], JobKind::Sync) if d.plan.is_some() => {
+            "Each run makes “To” identical to “From”. You see what that changes first.".into()
+        }
+        ([], JobKind::TwoWay) if d.plan.is_some() => {
+            "Each run makes changes on either side on the other one. You see them first.".into()
+        }
         ([], JobKind::Sync) => {
             "Makes “To” identical to “From”, and shows what it would change first.".into()
         }
@@ -619,6 +758,39 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
         (names, _) => format!("Only: {}", names.join(", ")),
     };
     ui.label(RichText::new(what).color(t.muted));
+    let brief = d.plan.is_some();
+    match &mut d.plan {
+        Some(p) => {
+            ui.add_space(6.0);
+            ui.label(RichText::new("When").font(semibold(14.0)));
+            let before = p.times.repeats();
+            p.times.show(ui, now);
+            p.follows &= p.times.repeats() == before;
+        }
+        None => choices(ui, spec),
+    }
+    let title = match d.draft.options() {
+        Ok(o) if o.is_empty() => "More options".into(),
+        Ok(o) => format!("More options ({} set)", o.iter().count()),
+        Err(_) => "More options (one can't be read)".into(),
+    };
+    CollapsingHeader::new(title)
+        .id_salt("more_options")
+        .show(ui, |ui| {
+            if brief {
+                choices(ui, spec);
+                ui.add_space(6.0);
+            }
+            if spec.kind == JobKind::Sync {
+                existing(ui, spec);
+                ui.add_space(6.0);
+            }
+            d.draft.show(ui, spec.kind);
+        });
+}
+
+/// What happens to files that are on both sides, and how fast it goes.
+fn choices(ui: &mut Ui, spec: &mut JobSpec) {
     if spec.kind == JobKind::TwoWay {
         prefer(ui, spec, false);
     }
@@ -629,20 +801,6 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, first: bool) {
     }
     ui.add_space(4.0);
     limit(ui, spec);
-    let title = match d.draft.options() {
-        Ok(o) if o.is_empty() => "More options".into(),
-        Ok(o) => format!("More options ({} set)", o.iter().count()),
-        Err(_) => "More options (one can't be read)".into(),
-    };
-    CollapsingHeader::new(title)
-        .id_salt("more_options")
-        .show(ui, |ui| {
-            if spec.kind == JobKind::Sync {
-                existing(ui, spec);
-                ui.add_space(6.0);
-            }
-            d.draft.show(ui, spec.kind);
-        });
 }
 
 pub(super) fn import(ui: &mut Ui, found: &Imported) -> Done {

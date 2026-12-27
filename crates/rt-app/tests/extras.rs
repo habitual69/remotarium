@@ -241,7 +241,9 @@ fn get(url: &str) -> usize {
     let ask = format!("GET /{path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
     stream.write_all(ask.as_bytes()).unwrap();
     let mut all = vec![];
-    // The end of a connection may look like an error here.
+    // Windows sometimes loses the end of a connection, or makes an error of it.
+    let patience = Some(Duration::from_secs(5));
+    stream.set_read_timeout(patience).unwrap();
     let _ = stream.read_to_end(&mut all);
     all.len()
 }
