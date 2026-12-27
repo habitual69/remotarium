@@ -80,11 +80,15 @@ impl Real {
                 .into(),
             config: Some(self.path("rclone.conf")),
             config_password: Default::default(),
-            // Mounts and streams must not touch the user's own cache.
-            env: vec![(
-                "RCLONE_CACHE_DIR".into(),
-                self.path("cache").to_string_lossy().into(),
-            )],
+            env: vec![
+                // Mounts and streams must not touch the user's own cache.
+                (
+                    "RCLONE_CACHE_DIR".into(),
+                    self.path("cache").to_string_lossy().into(),
+                ),
+                // macOS copies within a disk at once, too fast to be stopped halfway.
+                ("RCLONE_LOCAL_NO_CLONE".into(), "true".into()),
+            ],
         };
         let data = self.path("data");
         harness(Theme::Dark, move |ctx| {

@@ -24,11 +24,15 @@ impl Env {
                 memory: dir.path().join("two-way"),
                 config: Some(config),
                 config_password: Default::default(),
-                // Mounts and streams must not touch the user's own cache.
-                env: vec![(
-                    "RCLONE_CACHE_DIR".into(),
-                    dir.path().join("cache").to_string_lossy().into(),
-                )],
+                env: vec![
+                    // Mounts and streams must not touch the user's own cache.
+                    (
+                        "RCLONE_CACHE_DIR".into(),
+                        dir.path().join("cache").to_string_lossy().into(),
+                    ),
+                    // macOS copies within a disk at once, too fast to be stopped halfway.
+                    ("RCLONE_LOCAL_NO_CLONE".into(), "true".into()),
+                ],
             },
             dir,
         }
