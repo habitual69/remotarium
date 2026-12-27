@@ -12,7 +12,7 @@ A native desktop app for [rclone](https://rclone.org), built in Rust.
 ![Tested on Windows 11](https://img.shields.io/badge/tested_on-Windows_11-2FA36B?style=flat-square)
 ![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT_or_Apache--2.0-9A78F0?style=flat-square)
 
-[**Download**](../../releases/latest) &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Install](#install) &nbsp;&nbsp; [Keyboard](#keyboard-and-mouse) &nbsp;&nbsp; [Android and TV](#android-and-android-tv) &nbsp;&nbsp; [Build it](#build-it-yourself)
+[**Download**](https://habitual69.github.io/remotarium/) &nbsp;&nbsp; [Features](#features) &nbsp;&nbsp; [Install](#install) &nbsp;&nbsp; [Keyboard](#keyboard-and-mouse) &nbsp;&nbsp; [Android and TV](#android-and-android-tv) &nbsp;&nbsp; [Build it](#build-it-yourself)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="site/img/dashboard-light.webp">
@@ -96,7 +96,7 @@ All pictures show sample data.
 
 ## Install
 
-Take the file for your system from the [latest release](../../releases/latest).
+Take the file for your system from the [download page](https://habitual69.github.io/remotarium/).
 
 | System | File | Mounting drives needs |
 |---|---|---|
@@ -104,7 +104,7 @@ Take the file for your system from the [latest release](../../releases/latest).
 | macOS | `…-macos-arm64.dmg` (Apple chip) or `…-macos-x64.dmg` (Intel) | macFUSE or FUSE-T |
 | Linux | `…-linux-x64.AppImage` | FUSE |
 
-- The packages are **not signed**, so Windows and macOS warn before they open them. `SHA256SUMS` in the release lets you check a file.
+- The packages are **not signed**, so Windows and macOS warn before they open them. `SHA256SUMS` on the same page lets you check a file.
 - If rclone 1.72 or newer isn't there, the app downloads the official build and checks it.
 - `rclone.conf` is backed up before the first change in each session.
 - Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits.
@@ -185,7 +185,7 @@ cargo packager --config Packager.toml --formats nsis   # or appimage, dmg
 bash packaging/portable.sh                             # Windows zip
 ```
 
-Pushing a tag such as `v0.2.0` builds all of them on GitHub and puts them in a draft release. The version is in `Cargo.toml` and `Packager.toml`.
+Pushing a tag such as `v0.2.0` builds all of them on GitHub and puts them in a draft release. The workflow "Installer" tries the Windows installer of that draft on a clean machine. Once the release is published, its files and a list of them go to the download page. The version is in `Cargo.toml` and `Packager.toml`.
 
 **Notes:** the [design](docs/superpowers/specs/2026-12-25-remotarium-design.md), the [plans](docs/superpowers/plans), and [what was decided and checked](docs/notes).
 

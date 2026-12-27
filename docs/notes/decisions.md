@@ -265,3 +265,9 @@ Postponed:
 - the forms for a new and an old task also say when it runs, as people looked for it there; "Schedule…" in the menu stays for the rest, such as the limit for deletes — cost if wrong: two ways to the same
 - saving that form agrees to what a copy or move does by itself, since it says so right there; a sync still shows what it would do first — cost if wrong: `Edit::keeps`
 - "By hand" turns a schedule off and keeps its times — cost if wrong: none
+
+## The download page
+
+- the repository is private, so the page carries a copy of the latest release's files, and `release.json` beside them — cost if wrong: GitHub limits a page to 1 GB and about 100 GB of downloads a month
+- the app looks for newer versions in that same file, since GitHub would not answer it — cost if wrong: a new address of the page needs a new build, as old ones keep asking the old address
+- a plain push is only checked on Windows and Linux with the current rclone; pull requests, releases and runs by hand check everything — cost if wrong: a fault on macOS is found later

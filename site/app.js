@@ -115,8 +115,8 @@ function show(release) {
     $('main').lastElementChild.textContent = `Download for ${mine[0].name}`
     $('about').textContent = `Version ${version}, ${mine[0].size}`
   } else {
-    $('main').href = files.length ? '#files' : release.html_url
-    $('main').lastElementChild.textContent = files.length ? 'Choose your download' : 'See the release'
+    $('main').href = '#files-title'
+    $('main').lastElementChild.textContent = 'Choose your download'
   }
 
   const sums = release.assets.find(a => a.name === 'SHA256SUMS')
@@ -127,7 +127,8 @@ function show(release) {
 }
 
 async function latest() {
-  const answer = await fetch(`https://api.github.com/repos/${document.body.dataset.repo}/releases/latest`)
+  // Made by .github/workflows/pages.yml, which also puts the files next to this page.
+  const answer = await fetch('release.json', { cache: 'no-cache' })
   if (answer.status === 404) {
     $('state').textContent = 'The first version isn’t out yet. It will appear here as soon as it is.'
     $('main').hidden = true
@@ -137,5 +138,5 @@ async function latest() {
   show(await answer.json())
 }
 latest().catch(() => {
-  $('state').textContent = 'The list can’t be loaded right now. The button opens the same files on GitHub.'
+  $('state').textContent = 'The list can’t be loaded right now. Reload the page to try again.'
 })

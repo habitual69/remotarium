@@ -1,0 +1,50 @@
+name: Pages
+# The download page, with the files of the latest release next to it. The repository is
+# private, so nobody else could download them from the release itself.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/pages.yml"]
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Add the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          # The same names as in GitHub's own answer. The app reads this file as well.
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json; then
+            # Only "there is none" is fine. Otherwise the page stays as it is.
+            grep -q '"404"' latest.json && exit 0
+            exit 1
+          fi
+          mkdir site/files
+          gh release download "$(jq -r .tag_name latest.json)" --dir site/files
+          jq --arg page "${PAGE%/}/" '{tag_name, published_at, html_url: $page,
+            assets: [.assets[] | {name, size, browser_download_url: ("files/" + .name)}]}' \
+            latest.json > site/release.json
+          cat site/release.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deploy

@@ -128,7 +128,7 @@ pub struct State {
     /// Off in tests, which must not use the internet.
     pub check_for_updates: bool,
     /// Where new versions of this app appear: a service, and `owner/name` on it.
-    pub releases: Option<(String, String)>,
+    pub releases: Option<String>,
     /// A newer version of this app, and its page.
     pub newer_app: Option<(String, String)>,
     /// A released rclone that is newer than ours.
@@ -603,8 +603,7 @@ impl State {
         let releases = self.releases.clone();
         self.tasks.run(async move {
             let app = async {
-                let (base, repository) = releases?;
-                let new = installer::app_release(&base, &repository, &proxy).await;
+                let new = installer::app_release(&releases?, &proxy).await;
                 let own = concat!("v", env!("CARGO_PKG_VERSION"));
                 new.ok().filter(|(v, _)| installer::is_newer(v, own))
             };

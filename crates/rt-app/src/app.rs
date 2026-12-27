@@ -52,8 +52,7 @@ impl App {
         app.state.portable = paths.portable;
         app.state.check_for_updates = true;
         // Only a build that was made for a release knows where the next one will be.
-        app.state.releases = option_env!("REMOTARIUM_REPOSITORY")
-            .map(|r| ("https://api.github.com".into(), r.into()));
+        app.state.releases = option_env!("REMOTARIUM_RELEASES").map(Into::into);
         if !paths.portable {
             app.state.secrets = Arc::new(secrets::System);
         }

@@ -16,8 +16,7 @@
     saved || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
 </script>
 </head>
-<!-- The repository whose releases are offered here. -->
-<body data-repo="habitual69/remotarium">
+<body>
 
 <svg hidden>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
@@ -59,7 +58,7 @@
     <h1>All your cloud storage in one window</h1>
     <p class="lead">Remotarium puts a proper desktop app on top of <a href="https://rclone.org">rclone</a>. Browse Google Drive, Dropbox, S3 and dozens more beside your own disks, then copy, sync, schedule and mount them without typing a command.</p>
     <p class="get">
-      <a id="main" class="button" href="https://github.com/habitual69/remotarium/releases/latest"><svg><use href="#i-down"/></svg><span>Get the latest release</span></a>
+      <a id="main" class="button" href="#files-title"><svg><use href="#i-down"/></svg><span>Choose your download</span></a>
       <span id="about" class="muted">Free, for Windows, macOS and Linux</span>
     </p>
     <div class="shot hero-shot">
@@ -73,7 +72,7 @@
     <p id="state" class="muted" role="status">Looking for the latest version…</p>
     <ul id="files"></ul>
     <p class="muted small" id="sums" hidden>Compare what you downloaded with <a href="#">SHA256SUMS</a>.</p>
-    <noscript><p><a href="https://github.com/habitual69/remotarium/releases/latest">See the files on GitHub</a></p></noscript>
+    <noscript><p>This list needs JavaScript.</p></noscript>
     <div class="box">
       <h3>It's not signed yet</h3>
       <p class="muted small">Windows and macOS warn before opening it. On Windows, choose “More info”, then “Run anyway”.</p>

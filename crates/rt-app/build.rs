@@ -1,7 +1,7 @@
 //! Gives the Windows program its icon and the name that Task Manager shows.
 fn main() {
     println!("cargo::rerun-if-changed=../../packaging/icon.ico");
-    println!("cargo::rerun-if-env-changed=REMOTARIUM_REPOSITORY");
+    println!("cargo::rerun-if-env-changed=REMOTARIUM_RELEASES");
     #[cfg(windows)]
     {
         let mut about = winresource::WindowsResource::new();

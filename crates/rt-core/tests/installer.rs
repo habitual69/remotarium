@@ -207,12 +207,15 @@ async fn a_newer_release_is_found() {
         ResponseTemplate::new(200).set_body_json(body)
     };
     for (name, url) in [("a/good", "https://example.com/r"), ("a/bad", "file:///x")] {
-        Mock::given(path(format!("/repos/{name}/releases/latest")))
+        Mock::given(path(format!("/{name}/release.json")))
             .respond_with(answer(url))
             .mount(&server)
             .await;
     }
-    let ask = async |name| app_release(&server.uri(), name, &Proxy::default()).await;
+    let ask = async |name| {
+        let url = format!("{}/{name}/release.json", server.uri());
+        app_release(&url, &Proxy::default()).await
+    };
     let found = ask("a/good").await.unwrap();
     assert_eq!(found, ("v9.0.0".into(), "https://example.com/r".into()));
     assert!(ask("a/bad").await.is_err() && ask("a/none").await.is_err());

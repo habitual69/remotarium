@@ -135,20 +135,15 @@ async fn newest(http: &reqwest::Client, base: &str) -> Result<String, InstallErr
     Ok(version.to_owned())
 }
 
-/// The newest release of this app: its version and its page. `repository` is `owner/name` on
-/// the service at `base`.
-pub async fn app_release(
-    base: &str,
-    repository: &str,
-    proxy: &Proxy,
-) -> Result<(String, String), InstallError> {
+/// The newest release of this app: its version and its page. `url` answers like GitHub does
+/// for its latest release.
+pub async fn app_release(url: &str, proxy: &Proxy) -> Result<(String, String), InstallError> {
     #[derive(serde::Deserialize)]
     struct Release {
         tag_name: String,
         html_url: String,
     }
-    let url = format!("{base}/repos/{repository}/releases/latest");
-    let reply = get(&http(base, proxy)?, &url).await?;
+    let reply = get(&http(url, proxy)?, url).await?;
     let text = reply.text().await.map_err(failed)?;
     let release: Release =
         serde_json::from_str(&text).map_err(|e| InstallError::Download(e.to_string()))?;

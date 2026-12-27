@@ -281,7 +281,9 @@ fn rclone(ui: &mut Ui, s: &mut State, busy: bool) {
     let mut on = s.flag(UPDATES_KEY, true);
     let text = match s.releases {
         None => "Ask downloads.rclone.org once a day for a newer version",
-        Some(_) => "Ask downloads.rclone.org and github.com once a day for newer versions",
+        Some(_) => {
+            "Ask downloads.rclone.org and Remotarium's download page once a day for newer versions"
+        }
     };
     if switch(ui, &mut on, text).changed() {
         s.set_flag(UPDATES_KEY, on);

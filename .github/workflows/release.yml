@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 env:
-  # Lets the app look for newer versions here.
-  REMOTARIUM_REPOSITORY: ${{ github.repository }}
+  # Lets the app look for newer versions on the download page, see pages.yml.
+  REMOTARIUM_RELEASES: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/release.json
   # The tools for AppImages need no FUSE this way.
   APPIMAGE_EXTRACT_AND_RUN: 1
 jobs:
