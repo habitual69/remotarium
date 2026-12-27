@@ -229,3 +229,4 @@ Postponed:
 - special commands and storage classes come from what rclone tells about the type of storage; Azure's four classes are written down here, since rclone has no list of them — cost if wrong: typing still works
 - a storage type is built on others if rclone calls its option `remote` or `upstreams`; a test holds this against the descriptions of all types — cost if wrong: a plain text field
 - a place without a colon or a slash is refused there, because rclone would silently use a folder of that name next to itself — cost if wrong: `./name` has to be typed for such a folder
+- the entries of the sidebar begin right below the logo, and what is left over is above “Quit” — cost if wrong: one line in `sidebar`

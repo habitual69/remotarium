@@ -90,10 +90,9 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                 Rect::from_x_y_ranges(across, y..=y + height)
             };
             let quit = row(rect.bottom() - 50.0, STEP);
-            let room = rect.top() + 94.0..=quit.top();
-            let count = NAV.len() as f32;
-            let step = ((room.end() - room.start()) / count).min(STEP);
-            let first = (room.start() + room.end() - count * step) / 2.0;
+            // Right below the button, which is next to the logo in a wide sidebar.
+            let first = rect.top() + lerp(94.0..=58.0, open);
+            let step = ((quit.top() - first) / NAV.len() as f32).min(STEP);
             for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
                 let count = match screen {
                     Screen::Transfers => s.active_jobs(),
