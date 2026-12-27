@@ -50,10 +50,10 @@ jobs:
           mkdir out
           for f in target/packages/*; do
             case "$f" in
-              *-setup.exe) to=setup.exe ;; *-portable.zip) to=portable.zip ;;
-              *.AppImage) to=AppImage ;; *.dmg) to=dmg ;; *) continue ;;
+              *-setup.exe) to=-setup.exe ;; *-portable.zip) to=-portable.zip ;;
+              *.AppImage) to=.AppImage ;; *.dmg) to=.dmg ;; *) continue ;;
             esac
-            cp "$f" "out/Remotarium-${GITHUB_REF_NAME#v}-${{ matrix.name }}-$to"
+            cp "$f" "out/Remotarium-${GITHUB_REF_NAME#v}-${{ matrix.name }}$to"
           done
           cd out
           for f in *; do

@@ -3,8 +3,12 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
   # For a release.
   workflow_call:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -12,9 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Minutes are limited while the repository is private, and those of a Mac count ten
+        # times. So a plain push checks less than a pull request, a release or a run by hand.
+        os: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'branch' && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
         # The oldest version we support, and the newest.
-        rclone: [v1.72.0, current]
+        rclone: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'branch' && '["current"]' || '["v1.72.0","current"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +48,7 @@ jobs:
           cargo test --workspace --exclude rt-app
           cargo test -p rt-app --lib --test flows --test desktop --test extras --test automation --test tools --test widget
   android:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
