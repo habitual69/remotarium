@@ -44,11 +44,11 @@ jobs:
           echo "RCLONE_BIN=$dir/$name/$exe" >> "$GITHUB_ENV"
       # Snapshots need a GPU or software renderer and are recorded on Windows.
       - if: runner.os == 'Windows'
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - if: runner.os != 'Windows'
         run: |
-          cargo test --workspace --exclude rt-app
-          cargo test -p rt-app --lib --test flows --test desktop --test extras --test automation --test tools --test widget
+          cargo test --workspace --exclude rt-app --no-fail-fast
+          cargo test -p rt-app --no-fail-fast --lib --test flows --test desktop --test extras --test automation --test tools --test widget
   android:
     if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest

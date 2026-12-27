@@ -47,10 +47,10 @@ async fn encrypted_config_asks_until_the_password_is_right() {
         .command()
         .args(["config", "encryption", "set"])
         .env("RCLONE_PASSWORD_COMMAND", echo)
-        .status()
+        .output()
         .await
         .unwrap();
-    assert!(done.success());
+    assert!(done.status.success());
     assert!(
         std::fs::read_to_string(&conf)
             .unwrap()
