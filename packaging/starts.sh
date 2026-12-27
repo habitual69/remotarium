@@ -14,7 +14,8 @@ case "$package" in
     "$package" & ;;
   *.dmg)
     at=$(mktemp -d)
-    hdiutil attach "$package" -nobrowse -readonly -mountpoint "$at"
+    # It shows the licence first and asks for a yes.
+    yes | PAGER=cat hdiutil attach "$package" -nobrowse -readonly -mountpoint "$at" > /dev/null
     cp -R "$at"/*.app /tmp/
     hdiutil detach "$at"
     codesign --verify --verbose /tmp/Remotarium.app || echo "The signature is not complete."
