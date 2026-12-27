@@ -103,6 +103,8 @@ fn closing_hides_only_if_there_is_a_tray() {
     until(&mut h, "the end", |h| h.state().state.quitting);
 }
 
+// macOS has its own.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn our_own_title_bar_controls_the_window() {
     use egui::ViewportCommand as C;
