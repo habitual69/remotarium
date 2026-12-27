@@ -37,7 +37,6 @@ const QUIET: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// A folder here is listed this often even if nothing was heard, as network drives may be mute.
 const SAFETY: Duration = Duration::from_secs(10 * 60);
-const AFTER_TROUBLE: Duration = Duration::from_secs(30);
 /// Enough new files to see whether some are still being written.
 const SAMPLE: usize = 1000;
 
@@ -200,7 +199,7 @@ impl Inner {
                 Ok(seen) => seen,
                 Err(e) => {
                     self.trouble(id, e.told(&sides));
-                    bell.wait(AFTER_TROUBLE).await;
+                    bell.wait(self.minute / 2).await;
                     continue;
                 }
             };

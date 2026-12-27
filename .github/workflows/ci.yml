@@ -42,6 +42,9 @@ jobs:
           chmod +x "$name/$exe"
           dir=$PWD; if [ "$os" = windows ]; then dir=$(cygpath -m "$PWD"); fi
           echo "RCLONE_BIN=$dir/$name/$exe" >> "$GITHUB_ENV"
+      # For the tests that mount drives, and the pictures that would tell that it is missing.
+      - if: runner.os == 'Windows'
+        run: choco install winfsp -y --no-progress
       # Snapshots need a GPU or software renderer and are recorded on Windows.
       - if: runner.os == 'Windows'
         run: cargo test --workspace --no-fail-fast

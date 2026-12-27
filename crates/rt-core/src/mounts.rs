@@ -257,7 +257,7 @@ impl Mounts {
             (None, Target::Path(p)) => self.turn(p).await,
             (None, Target::Auto) if cfg!(windows) => self.free_letter().await?,
             (None, Target::Auto) => {
-                let name = format!("{}-{}", spec.from.root_name(), spec.id);
+                let name = folder_name(spec.from.root_name(), spec.id);
                 self.turn(&self.0.folders.join(name).to_string_lossy())
                     .await
             }
@@ -605,6 +605,16 @@ pub fn folder(at: &str) -> PathBuf {
     at.into()
 }
 
+/// Where a mount goes that has no letter. The disk of this computer is called `/`, which must
+/// not become a part of the path.
+fn folder_name(root: &str, id: MountId) -> String {
+    let kept: String = root.chars().filter(|c| !r"/\:".contains(*c)).collect();
+    match kept.trim_matches(['.', ' ']) {
+        "" => format!("disk-{id}"),
+        name => format!("{name}-{id}"),
+    }
+}
+
 /// The name of the drive in the file manager. Windows allows 32 characters and few signs.
 fn label(from: &Location) -> String {
     let name = if from.is_root() {
@@ -632,5 +642,20 @@ fn plain(e: RcError) -> String {
     match e {
         RcError::Api { message, .. } => message,
         e => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mount_stays_in_its_folder() {
+        assert_eq!(folder_name("gdrive", 3), "gdrive-3");
+        assert_eq!(folder_name("My drive", 3), "My drive-3");
+        for root in ["/", "..", "", r"\\"] {
+            assert_eq!(folder_name(root, 1), "disk-1");
+        }
+        assert_eq!(folder_name("C:", 1), "C-1");
     }
 }
