@@ -1,7 +1,6 @@
 //! Tray, quitting and the single instance. Nothing here touches the real desktop.
 mod common;
 use common::{Real, Ui, until};
-use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     desktop::instance::{Claim, Instance, claim},
@@ -107,7 +106,7 @@ fn closing_hides_only_if_there_is_a_tray() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn our_own_title_bar_controls_the_window() {
-    use egui::ViewportCommand as C;
+    use eframe::egui::{self, ViewportCommand as C};
     let env = Real::new("");
     let mut h = open(&env);
     fn frames(h: &mut Ui) -> Vec<C> {
