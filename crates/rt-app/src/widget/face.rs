@@ -22,6 +22,10 @@ const ROW: f32 = 80.0;
 /// More rows than this scroll.
 const ROWS: usize = 4;
 const LINE: f32 = 21.0;
+/// The medium size: its places, and the column of all of them together.
+const MEDIUM: Vec2 = vec2(420.0, 236.0);
+const PLACE: f32 = 44.0;
+const SUM: f32 = 116.0;
 
 const LEFT: Align2 = Align2::LEFT_CENTER;
 const RIGHT: Align2 = Align2::RIGHT_CENTER;
@@ -31,8 +35,8 @@ const MIDDLE: Align2 = Align2::CENTER_CENTER;
 pub fn size(board: &Board, o: &Options) -> Vec2 {
     match o.size {
         Size::Small => vec2(196.0, 206.0),
-        Size::Medium => vec2(420.0, 212.0),
-        Size::Large if board.message.is_some() => vec2(420.0, 212.0),
+        Size::Medium => MEDIUM,
+        Size::Large if board.message.is_some() => MEDIUM,
         Size::Large => {
             let rows = board.rows.len().clamp(1, ROWS) as f32;
             let doing = board.doing.len().max(1) as f32;
@@ -73,7 +77,9 @@ pub fn show(ui: &mut Ui, board: &Board, o: &Options, ink: Ink, clear: bool, out:
         (_, Size::Medium) => face.medium(rect),
         (_, Size::Large) => face.large(rect),
     }
-    face.corner(rect);
+    if board.message.is_some() || o.size != Size::Medium {
+        face.corner(rect.right_top() + vec2(-24.0, 22.0));
+    }
     // Anywhere, also above a button.
     let menu = ui.input(|i| {
         let at = i.pointer.interact_pos();
@@ -186,50 +192,263 @@ impl Face<'_> {
         let row = self.board.picked(self.o.pick.as_deref()).clone();
         let top = pos2(rect.center().x, rect.top() + 20.0);
         self.column(top, rect.width() - 2.0 * PAD, 78.0, &row);
-        self.network(pos2(rect.center().x, rect.bottom() - 21.0), true);
+        self.network(pos2(rect.center().x, rect.bottom() - 21.0), MIDDLE, true);
     }
 
+    /// All places together on the left, each of them on the right, and what goes on below.
     fn medium(&mut self, rect: Rect) {
-        let n = self.board.rows.len();
-        let pages = n.div_ceil(3);
-        let id = Id::unique("widget_page");
-        let page = self.ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
-        let page = page.min(pages.saturating_sub(1));
-        let rows = &self.board.rows[page * 3..n.min(page * 3 + 3)];
-        // As many columns as there are places, so that they are in the middle.
-        let columns = n.min(3) as f32;
-        let width = (rect.width() - 2.0 * PAD) / columns;
-        for (i, row) in rows.iter().enumerate() {
-            let x = rect.left() + PAD + (i as f32 + 0.5) * width;
-            self.column(
-                pos2(x, rect.top() + 18.0),
-                width.min(180.0) - 10.0,
-                62.0,
-                row,
-            );
-        }
-        let y = rect.bottom() - 28.0;
-        if pages > 1 {
-            // Dots for the pages. Clicking them shows the next one.
-            let start = rect.center().x - (pages - 1) as f32 * 5.0;
-            let y = y - 24.0;
-            for i in 0..pages {
-                let color = match i == page {
-                    true => self.pen.ink.text,
-                    false => self.pen.ink.track,
-                };
-                let at = pos2(start + i as f32 * 10.0, y);
-                self.pen.p.circle_filled(at, 2.5, color);
-            }
-            let size = vec2(pages as f32 * 10.0 + 24.0, 18.0);
-            let area = Rect::from_center_size(pos2(rect.center().x, y), size);
-            if self.button(area, "Show more places").clicked() {
-                let next = (page + 1) % pages;
-                self.ui.data_mut(|d| d.insert_temp(id, next));
+        let ink = self.pen.ink;
+        let (left, right) = (rect.left() + PAD, rect.right() - PAD);
+        let top = rect.top() + 20.0;
+        let end = top + 3.0 * PLACE;
+        let list = left + SUM + 24.0;
+        let board = self.board;
+        match &board.rows[..] {
+            [only] => self.alone(Rect::from_x_y_ranges(left..=right, top..=end), only),
+            all => {
+                self.sum(
+                    Rect::from_x_y_ranges(left..=left + SUM, top..=end),
+                    &board.all,
+                );
+                let pages = all.len().div_ceil(3);
+                let id = Id::unique("widget_page");
+                let page = self.ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+                let page = page.min(pages - 1);
+                // The last page is as full as the others.
+                let first = (page * 3).min(all.len().saturating_sub(3));
+                let rows = &all[first..all.len().min(first + 3)];
+                let mut y = (top + end - rows.len() as f32 * PLACE) / 2.0;
+                for row in rows {
+                    let area = Rect::from_x_y_ranges(list..=right, y..=y + PLACE);
+                    self.place(area, row);
+                    y += PLACE;
+                }
+                if pages > 1 {
+                    let middle = pos2(rect.right() - 10.0, (top + end) / 2.0);
+                    self.pages(middle, pages, page, id);
+                }
             }
         }
-        self.network(pos2(rect.left() + PAD, y), false);
-        self.pause(pos2(rect.right() - PAD, y));
+        let line = end + 10.0;
+        self.pen.p.hline(left..=right, line, (1.0, ink.line));
+        self.now(Rect::from_x_y_ranges(
+            left..=right,
+            line + 11.0..=rect.bottom() - 17.0,
+        ));
+    }
+
+    /// Dots for the pages. Clicking them shows the next one.
+    fn pages(&mut self, middle: Pos2, pages: usize, page: usize, id: Id) {
+        let start = middle.y - (pages - 1) as f32 * 5.0;
+        for i in 0..pages {
+            let color = match i == page {
+                true => self.pen.ink.text,
+                false => self.pen.ink.track,
+            };
+            let at = pos2(middle.x, start + i as f32 * 10.0);
+            self.pen.p.circle_filled(at, 2.5, color);
+        }
+        let area = Rect::from_center_size(middle, vec2(20.0, pages as f32 * 10.0 + 24.0));
+        if self.button(area, "Show more places").clicked() {
+            let next = (page + 1) % pages;
+            self.ui.data_mut(|d| d.insert_temp(id, next));
+        }
+    }
+
+    /// How full everything is, large.
+    fn sum(&mut self, rect: Rect, row: &Row) {
+        let ink = self.pen.ink;
+        let (text, strong) = ink.tone(row.tone);
+        let part = self.part(row);
+        let percent = row.said_large();
+        let x = rect.center().x;
+        let mut y = rect.top();
+        match self.o.gauge {
+            Gauge::Rings => {
+                let ring = 88.0;
+                let middle = pos2(x, y + ring / 2.0);
+                self.pen.ring(middle, ring, part, strong);
+                self.pen
+                    .text(middle, MIDDLE, &percent, regular(23.0), ink.text, 62.0);
+                y += ring + 14.0;
+            }
+            Gauge::Bars => {
+                let at = pos2(x, y + 40.0);
+                self.pen
+                    .text(at, MIDDLE, &percent, regular(38.0), ink.text, SUM);
+                let size = vec2(SUM - 12.0, 9.0);
+                let bar = Rect::from_center_size(pos2(x, y + 76.0), size);
+                self.pen.bar(bar, part, strong);
+                y += 102.0;
+            }
+        }
+        // What runs is said further below.
+        let free = if row.note.is_empty() {
+            &row.brief
+        } else {
+            &row.note
+        };
+        for (line, size, color) in [(&row.name, 13.5, ink.text), (free, 12.5, text)] {
+            self.pen
+                .text(pos2(x, y), MIDDLE, line, regular(size), color, SUM);
+            y += 17.0;
+        }
+        self.open(rect, row);
+    }
+
+    /// One of several places, in two lines.
+    fn place(&mut self, rect: Rect, row: &Row) {
+        let ink = self.pen.ink;
+        let (said, strong) = (ink.tone(row.said).0, ink.tone(row.tone).1);
+        let part = self.part(row);
+        self.open(rect.expand2(vec2(6.0, 0.0)), row);
+        let ring = 32.0;
+        let middle = pos2(rect.left() + ring / 2.0, rect.center().y);
+        let left = rect.left() + ring + 12.0;
+        let right = rect.right();
+        let percent = |face: &Self, y: f32| {
+            let at = pos2(right, y);
+            let text = match row.full {
+                Some(_) => row.percent(),
+                None => String::new(),
+            };
+            face.pen
+                .text(at, RIGHT, &text, regular(14.0), ink.soft, 44.0);
+            // The same for all, so that what is beside it lines up.
+            right - 46.0
+        };
+        let (name, small) = (regular(14.5), regular(12.5));
+        match self.o.gauge {
+            Gauge::Rings => {
+                self.pen.ring(middle, ring, part, strong);
+                self.pen
+                    .text(middle, MIDDLE, row.glyph, regular(13.0), ink.text, ring);
+                let room = percent(self, middle.y) - left;
+                let at = pos2(left, middle.y - 8.5);
+                self.pen.text(at, LEFT, &row.name, name, ink.text, room);
+                let at = pos2(left, middle.y + 8.5);
+                self.pen.text(at, LEFT, &row.brief, small, said, room);
+            }
+            Gauge::Bars => {
+                let glyph = regular(21.0);
+                self.pen
+                    .text(middle, MIDDLE, row.glyph, glyph, ink.text, ring);
+                let y = middle.y - 6.0;
+                let end = percent(self, y);
+                let at = pos2(end, y);
+                let brief = self.pen.text(at, RIGHT, &row.brief, small, said, 92.0);
+                let room = brief.left() - 10.0 - left;
+                let at = pos2(left, y);
+                self.pen.text(at, LEFT, &row.name, name, ink.text, room);
+                let y = middle.y + 10.0;
+                let bar = Rect::from_x_y_ranges(left..=right, y - 3.0..=y + 3.0);
+                self.pen.bar(bar, part, strong);
+            }
+        }
+    }
+
+    /// The only place there is, with room for everything about it.
+    fn alone(&mut self, rect: Rect, row: &Row) {
+        let ink = self.pen.ink;
+        let (said, strong) = (ink.tone(row.said).0, ink.tone(row.tone).1);
+        let part = self.part(row);
+        let ring = 108.0;
+        let middle = pos2(rect.left() + SUM / 2.0, rect.center().y);
+        let left = rect.left() + SUM + 24.0;
+        let room = rect.right() - left;
+        let mut y = rect.center().y;
+        let bars = self.o.gauge == Gauge::Bars;
+        if bars {
+            let percent = row.said_large();
+            self.pen
+                .text(middle, MIDDLE, &percent, regular(42.0), ink.text, SUM);
+            y -= 38.0;
+        } else {
+            self.pen.ring(middle, ring, part, strong);
+            let percent = row.said_large();
+            self.pen
+                .text(middle, MIDDLE, &percent, regular(28.0), ink.text, 78.0);
+            y -= 25.0;
+        }
+        let at = pos2(left, y);
+        let glyph = self
+            .pen
+            .text(at, LEFT, row.glyph, regular(19.0), ink.text, 24.0);
+        let at = pos2(glyph.right() + 8.0, y);
+        let rest = rect.right() - at.x;
+        self.pen
+            .text(at, LEFT, &row.name, regular(18.0), ink.text, rest);
+        y += 27.0;
+        if bars {
+            let bar = Rect::from_x_y_ranges(left..=rect.right(), y - 4.5..=y + 4.5);
+            self.pen.bar(bar, part, strong);
+            y += 25.0;
+        }
+        let at = pos2(left, y);
+        self.pen
+            .text(at, LEFT, &row.status, regular(13.5), said, room);
+        let at = pos2(left, y + 22.0);
+        self.pen
+            .text(at, LEFT, &row.note, regular(12.5), ink.soft, room);
+        self.open(rect, row);
+    }
+
+    /// What goes on or comes next, the network, and a button that holds transfers back.
+    fn now(&mut self, rect: Rect) {
+        const BUTTON: f32 = 32.0;
+        let ink = self.pen.ink;
+        let y = rect.center().y;
+        let (names, glyphs) = (
+            ["Pause waiting transfers", "Let waiting transfers run"],
+            [icon::PAUSE, icon::PLAY],
+        );
+        let paused = usize::from(self.board.paused);
+        let at = pos2(rect.right() - BUTTON / 2.0, y);
+        let area = Rect::from_center_size(at, vec2(BUTTON, BUTTON));
+        let r = self.button(area, names[paused]);
+        let back = if r.hovered() { ink.chosen } else { ink.well };
+        self.pen.p.circle_filled(at, BUTTON / 2.0, back);
+        self.pen
+            .p
+            .text(at, MIDDLE, glyphs[paused], solid(14.0), ink.text);
+        if r.clicked() {
+            self.out.push(Action::Pause(!self.board.paused));
+        }
+
+        // The last minute. Other buttons take its place while the pointer is here.
+        let end = area.left() - 12.0;
+        let graph = Rect::from_x_y_ranges(end - 84.0..=end, y - 15.0..=y + 15.0);
+        let moved = self.board.samples.iter().flatten().any(|n| *n > 0.0);
+        if !self.corner(pos2(end - 13.0, y)) && moved {
+            self.pen.graph(graph, &self.board.samples);
+        }
+
+        let room = graph.left() - 14.0 - rect.left();
+        let (up, down) = (pos2(rect.left(), y - 10.0), pos2(rect.left(), y + 10.0));
+        if let Some(d) = self.board.doing.first() {
+            let glyph = regular(14.0);
+            self.pen.text(up, LEFT, d.glyph, glyph, ink.soft, 18.0);
+            let small = regular(12.5);
+            let wide = self
+                .ui
+                .painter()
+                .layout_no_wrap(d.more.clone(), small.clone(), ink.soft);
+            let more = wide.size().x.min(110.0);
+            let gap = if d.more.is_empty() { 0.0 } else { 8.0 };
+            let at = up + vec2(21.0, 0.0);
+            let left = room - 21.0 - more - gap;
+            let said = self
+                .pen
+                .text(at, LEFT, &d.text, regular(13.5), ink.text, left);
+            let at = pos2(said.right() + gap, up.y);
+            self.pen.text(at, LEFT, &d.more, small, ink.soft, more);
+            let area = Rect::from_x_y_ranges(up.x..=up.x + room, up.y - 9.0..=up.y + 9.0);
+            let id = Id::unique("widget_doing");
+            let r = self.ui.interact(area, id, Sense::hover());
+            let label = format!("{} {}", d.text, d.more);
+            r.widget_info(|| WidgetInfo::labeled(Role::Label, true, label.trim()));
+        }
+        self.network(down, LEFT, true);
     }
 
     fn large(&mut self, rect: Rect) {
@@ -276,7 +495,7 @@ impl Face<'_> {
 
         let (left, right) = (rect.left() + PAD, rect.right() - PAD);
         let mut y = list.bottom() + 18.0;
-        self.network(pos2(left, y), false);
+        self.network(pos2(left, y), LEFT, false);
         let text = "Last minute";
         self.pen
             .text(pos2(right, y), RIGHT, text, regular(12.5), ink.soft, 90.0);
@@ -382,8 +601,8 @@ impl Face<'_> {
         self.open(rect.shrink2(vec2(8.0, 6.0)), row);
     }
 
-    /// Whether there is a network, and how fast it is used.
-    fn network(&mut self, at: Pos2, middle: bool) {
+    /// Whether there is a network, and how fast it is used. In `short`, speeds say that it works.
+    fn network(&mut self, at: Pos2, align: Align2, short: bool) {
         let ink = self.pen.ink;
         let (color, word) = match self.board.network {
             Network::Online => (ink.good.1, "Online"),
@@ -400,8 +619,7 @@ impl Face<'_> {
                 parts.push((glyph, format::speed(speed), color));
             }
         }
-        // Speeds say that it works, and there is little room.
-        let words = parts.is_empty() || self.board.network != Network::Online || !middle;
+        let words = parts.is_empty() || self.board.network != Network::Online || !short;
         let font = regular(12.5);
         let wide = |text: &str| {
             let g = self.ui.painter();
@@ -415,7 +633,7 @@ impl Face<'_> {
         for (_, speed, _) in &parts {
             all += 26.0 + wide(speed);
         }
-        let mut x = if middle { at.x - all / 2.0 } else { at.x };
+        let mut x = align.anchor_size(at, vec2(all, 0.0)).left();
         let start = x;
         let dot = pos2(x + 3.5, at.y);
         self.pen.p.circle_filled(dot, 3.5, color);
@@ -475,20 +693,28 @@ impl Face<'_> {
         }
     }
 
-    /// Buttons that are seen while the pointer is here.
-    fn corner(&mut self, rect: Rect) {
+    /// Buttons that are seen while the pointer is here. The right one is at `end`. Returns
+    /// whether they are.
+    fn corner(&mut self, end: Pos2) -> bool {
         let ink = self.pen.ink;
-        let seen = self.ui.rect_contains_pointer(rect);
+        let card = Rect::from_min_size(self.ui.max_rect().min, size(self.board, self.o));
+        let mut seen = self.ui.rect_contains_pointer(card);
         let pin = match self.o.pinned {
             true => ("Stop keeping on top", solid(14.0), icon::PUSH_PIN),
             false => ("Keep on top", regular(14.0), icon::PUSH_PIN),
         };
         let dots = ("Widget menu", regular(17.0), icon::DOTS_THREE);
-        for (i, (name, font, glyph)) in [dots, pin].into_iter().enumerate() {
-            let at = rect.right_top() + vec2(-24.0 - i as f32 * 28.0, 22.0);
+        let all = [dots, pin];
+        // With the keyboard, too.
+        let focus = self.ui.memory(|m| m.focused());
+        seen |= all
+            .iter()
+            .any(|(name, ..)| focus == Some(self.ui.scope_id().with(*name)));
+        for (i, (name, font, glyph)) in all.into_iter().enumerate() {
+            let at = end - vec2(i as f32 * 28.0, 0.0);
             let area = Rect::from_center_size(at, vec2(26.0, 26.0));
             let r = self.button(area, name);
-            if !seen && !r.has_focus() {
+            if !seen {
                 continue;
             }
             // Text may be below them.
@@ -509,5 +735,6 @@ impl Face<'_> {
                 });
             }
         }
+        seen
     }
 }

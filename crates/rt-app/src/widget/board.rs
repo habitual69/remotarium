@@ -56,6 +56,10 @@ impl Row {
     pub fn percent(&self) -> String {
         self.full.map_or("–".into(), percent)
     }
+    /// In the middle of a large ring: a sign, if there is no number.
+    pub fn said_large(&self) -> String {
+        self.full.map_or(self.glyph.into(), percent)
+    }
 }
 
 /// Something that goes on, or will.
@@ -232,7 +236,7 @@ fn together(rows: &[Row], f: &Facts) -> Row {
     let (said, status) = match (running, full) {
         (0, None) if f.asking => (Tone::Quiet, "Asking…".into()),
         (0, None) => (Tone::Quiet, "Size unknown".into()),
-        (0, _) => (tone(full), free),
+        (0, _) => (tone(full), free.clone()),
         (n, _) => (Tone::Busy, format::count(n, "transfer")),
     };
     Row {
@@ -244,6 +248,7 @@ fn together(rows: &[Row], f: &Facts) -> Row {
         brief: status.clone(),
         status,
         said,
+        note: full.map(|_| free).unwrap_or_default(),
         ..Row::default()
     }
 }

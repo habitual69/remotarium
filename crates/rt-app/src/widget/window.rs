@@ -180,6 +180,17 @@ fn settle(ui: &Ui, title: &str, shared: &Mutex<Shared>, _: Vec2) -> Option<[i32;
     Some(at)
 }
 
+#[cfg(windows)]
+fn drag(_: &Ui) {
+    if let Some(window) = crate::desktop::backdrop::find(TITLE) {
+        window.drag();
+    }
+}
+#[cfg(not(windows))]
+fn drag(ui: &Ui) {
+    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+}
+
 fn card(ui: &mut Ui, shared: &Arc<Mutex<Shared>>, tasks: &Tasks) {
     let (board, options, clear, app_is_dark) = {
         let mut s = lock(shared);
@@ -203,7 +214,7 @@ fn card(ui: &mut Ui, shared: &Arc<Mutex<Shared>>, tasks: &Tasks) {
     }
     for action in did {
         match action {
-            Action::Drag => ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag),
+            Action::Drag => drag(ui),
             Action::Menu(p) => {
                 let scale = if cfg!(windows) {
                     ui.pixels_per_point()

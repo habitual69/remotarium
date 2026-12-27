@@ -251,7 +251,9 @@ Postponed:
 - it stays behind other windows but above those that cover the desktop, such as a program that replaces it; at the very bottom it was below them and could not be seen — cost if wrong: `is_desktop`
 - a hidden start has to show the main window once, because eframe does so with the first picture; it is cloaked for that moment — cost if wrong: a flash at login
 - "No answer" is learned from the app's own transfers during the last 15 minutes; no server is asked, so nothing about the person is sent — cost if wrong: it says "Online" until a transfer fails
-- Medium shows three places and pages through the rest; Small shows all places together or one that was picked — cost if wrong: layout only
+- on Windows the app starts a drag itself (`backdrop::Window::drag`): `ViewportCommand::StartDrag` does nothing for a window without the keyboard, and the widget never takes it from someone's work. So it could only be dragged while Remotarium was in front; tests in a real window have to have another program there — cost if wrong: none
+- Medium shows all places together as one large ring, then three of them, what goes on, and the last minute; a single place gets all the room. Its pin and menu buttons take the place of the graph while the pointer is there, so they cover nothing — cost if wrong: layout only
+- Medium pages through more than three places; Small shows all places together or one that was picked — cost if wrong: layout only
 - drives of this computer are off at first, because the widget is about remotes — cost if wrong: one switch
 
 ## Running when files change

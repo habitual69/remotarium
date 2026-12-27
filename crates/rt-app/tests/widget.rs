@@ -70,6 +70,7 @@ fn board() -> Board {
     all.at = None;
     all.status = "1.8 TB free".into();
     all.brief = all.status.clone();
+    all.note = all.status.clone();
     let wave = |i: u32| {
         let i = f64::from(i);
         let down = 1.2e6 * (1.0 + (i / 7.0).sin() * 0.4);
@@ -203,9 +204,20 @@ fn everything_on_the_widget_can_be_used() {
         let gdrive = "gdrive: 73% used, Copy Photos · 42%, 3 min left";
         let at = Some(Location::remote("gdrive"));
         assert_eq!(click(&mut h, gdrive), [Action::Open(at)]);
-        assert_eq!(click(&mut h, "Paused"), [Action::Pause(true)]);
-        // It is what it is already.
-        assert_eq!(click(&mut h, "Running"), []);
+        if size == Size::Large {
+            assert_eq!(click(&mut h, "Paused"), [Action::Pause(true)]);
+            // It is what it is already.
+            assert_eq!(click(&mut h, "Running"), []);
+        } else {
+            let label = "Pause waiting transfers";
+            assert_eq!(click(&mut h, label), [Action::Pause(true)]);
+            h.state_mut().board.paused = true;
+            h.run_steps(3);
+            let label = "Let waiting transfers run";
+            assert_eq!(click(&mut h, label), [Action::Pause(false)]);
+            let all = "All storage: 35% used, 1.8 TB free";
+            assert_eq!(click(&mut h, all), [Action::Open(None)]);
+        }
         let mut pinned = h.state().o.clone();
         pinned.pinned = true;
         assert_eq!(click(&mut h, "Keep on top"), [Action::Change(pinned)]);
@@ -243,6 +255,11 @@ fn more_places_than_fit_have_pages() {
     assert!(h.query_by_label(backup).is_none());
     assert_eq!(click(&mut h, "Show more places"), []);
     assert!(h.query_by_label(backup).is_some());
+    // The first one makes room, and is there again after the last page.
+    let photos = "photos: 98% used, Full, only 310 MB free";
+    assert!(h.query_by_label(photos).is_none());
+    click(&mut h, "Show more places");
+    assert!(h.query_by_label(photos).is_some());
 }
 
 #[test]
@@ -365,6 +382,42 @@ fn pictures() {
         o.gauge = Gauge::Bars;
         shot(&mut desk(o, true, false), &format!("{name}_bars"));
     }
+    // With fewer places, with more, and while the pointer is there.
+    let mut h = desk(of(Size::Medium, Look::Glass), true, false);
+    h.state_mut().board.rows.truncate(2);
+    h.run_steps(3);
+    shot(&mut h, "medium_two");
+    for (gauge, name) in [
+        (Gauge::Rings, "medium_one"),
+        (Gauge::Bars, "medium_one_bars"),
+    ] {
+        let mut o = of(Size::Medium, Look::Dark);
+        o.gauge = gauge;
+        let mut h = desk(o, true, false);
+        h.state_mut().board.rows.drain(..1);
+        h.state_mut().board.rows.truncate(1);
+        h.run_steps(60);
+        shot(&mut h, name);
+    }
+    // Nothing goes on, and nothing is known.
+    let mut h = desk(of(Size::Medium, Look::Dark), true, false);
+    let board = &mut h.state_mut().board;
+    board.rows.drain(..3);
+    board.samples.clear();
+    board.speeds = [0.0; 2];
+    board.doing = vec![Doing {
+        glyph: icon::CHECK,
+        text: "Nothing is being transferred.".into(),
+        more: String::new(),
+    }];
+    h.run_steps(3);
+    shot(&mut h, "medium_idle");
+    let mut h = desk(of(Size::Medium, Look::Dark), true, false);
+    click(&mut h, "Show more places");
+    h.state_mut().board.paused = true;
+    h.state_mut().board.speeds = [0.0; 2];
+    h.run_steps(60);
+    shot(&mut h, "medium_pointed");
     let mut h = desk(of(Size::Medium, Look::Glass), true, true);
     shot(&mut h, "menu");
     let mut h = desk(of(Size::Medium, Look::Light), true, true);

@@ -66,15 +66,18 @@ mod system {
                     DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
                 },
             },
-            UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON},
+            UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, ReleaseCapture, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON,
+            },
             UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             UI::WindowsAndMessaging::{
                 EnumThreadWindows, GW_HWNDLAST, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
-                GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HWND_BOTTOM,
-                HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, STYLESTRUCT,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WM_NCACTIVATE, WM_NCCALCSIZE,
-                WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
+                GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTCAPTION,
+                HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+                PostMessageW, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+                WM_EXITSIZEMOVE, WM_LBUTTONUP, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+                WM_NCLBUTTONDOWN, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
                 WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
             },
@@ -191,6 +194,10 @@ mod system {
                 WM_STYLECHANGING if w.0 as i32 == GWL_STYLE.0 => {
                     let style = &mut *(l.0 as *mut STYLESTRUCT);
                     style.styleNew = style.styleNew & !FRAME | WS_POPUP.0;
+                }
+                // The system kept the end of the drag for itself.
+                WM_EXITSIZEMOVE => {
+                    let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
                 }
                 WM_NCDESTROY => {
                     let _ = RemoveWindowSubclass(h, Some(frameless), id);
@@ -312,15 +319,26 @@ mod system {
             let _ = unsafe { SetForegroundWindow(self.0) };
         }
 
+        /// Lets the mouse move it until the button is released. `ViewportCommand::StartDrag`
+        /// only does that for the window with the keyboard, which this one never takes.
+        pub fn drag(self) {
+            let (at, held) = mouse();
+            if !held {
+                // Otherwise it would stick to the mouse until the next click.
+                return;
+            }
+            let place = (at.y as u16 as usize) << 16 | at.x as u16 as usize;
+            // SAFETY: these only take numbers.
+            unsafe {
+                let _ = ReleaseCapture();
+                let bar = WPARAM(HTCAPTION as usize);
+                let _ = PostMessageW(Some(self.0), WM_NCLBUTTONDOWN, bar, LPARAM(place as isize));
+            }
+        }
+
         /// A mouse button is held down somewhere outside this window.
         pub fn pressed_elsewhere(self) -> bool {
-            let mut at = POINT::default();
-            // SAFETY: `at` is ours.
-            let held = unsafe {
-                let _ = GetCursorPos(&mut at);
-                let down = |key: VIRTUAL_KEY| GetAsyncKeyState(key.0.into()) < 0;
-                down(VK_LBUTTON) || down(VK_RBUTTON)
-            };
+            let (at, held) = mouse();
             let over = self
                 .rect()
                 .is_some_and(|[l, t, r, b]| (l..r).contains(&at.x) && (t..b).contains(&at.y));
@@ -367,6 +385,18 @@ mod system {
             let n: f32 = all.iter().map(|a| a.1).sum();
             (n > 0.0).then(|| all.iter().map(|(light, n)| light * n).sum::<f32>() / n)
         }
+    }
+
+    /// Where the mouse is, and whether one of its buttons is held down.
+    fn mouse() -> (POINT, bool) {
+        let mut at = POINT::default();
+        let down = |key: VIRTUAL_KEY| {
+            // SAFETY: only takes a number.
+            unsafe { GetAsyncKeyState(key.0.into()) < 0 }
+        };
+        // SAFETY: `at` is ours.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        (at, down(VK_LBUTTON) || down(VK_RBUTTON))
     }
 
     /// Whether a window belongs to the desktop: it can't be seen, or is over a whole screen
