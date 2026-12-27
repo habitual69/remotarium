@@ -419,6 +419,7 @@ mod tests {
             seen.append(&mut rest);
             // Says "arrived" without knowing the code.
             s.write_all(&[0; 17]).await.unwrap();
+            heard(&mut s).await;
             seen
         });
         let r = send(&at, "ABCDEFGHJKLM", config()).await;

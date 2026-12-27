@@ -202,6 +202,7 @@ fn calendar(env: &Real) -> Ui {
     let s = &mut h.state_mut().state;
     // It would start what is due by now.
     s.core().unwrap().clock.stop();
+    s.core().unwrap().watcher.stop();
     let noon = jiff::civil::date(2026, 12, 25).at(12, 0, 0, 0);
     let noon = noon.to_zoned_datetime(jiff::tz::TimeZone::system());
     s.pretend_now = Some(noon.unwrap());
@@ -315,6 +316,72 @@ fn a_click_on_a_day_plans_what_repeats() {
     press(&mut h, "Save");
     let plan = planned(&h);
     assert_eq!((&plan.when[..], plan.starts()), ("0 20 * * *", starts));
+}
+
+#[test]
+fn a_task_can_run_when_files_change() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = calendar(&env);
+    h.get_by_label("25 December").click();
+    h.run_steps(3);
+    press(&mut h, "When files change");
+    places(&env, &mut h);
+    assert!(sees(&h, "as soon as files are added or changed in “From”"));
+    assert!(sees(&h, "The first run starts right away"));
+    // This computer tells by itself, so there is nothing to choose.
+    assert!(!sees(&h, "Look for changes every") && !sees(&h, "Cloud storage can't tell"));
+    fill(&mut h, "Name", "Inbox");
+    press(&mut h, "Schedule");
+    until(&mut h, "it to be saved", |h| {
+        h.state().state.dialog.is_none()
+    });
+    assert_eq!(planned(&h).when, "changes/5");
+    assert_eq!(planned(&h).watches(), Some(5));
+
+    h.state_mut().state.screen = Screen::Tasks;
+    h.run_steps(3);
+    assert!(sees(&h, "Runs when files change."));
+    // It is offered as it was saved, and can get a time instead.
+    let id = h.state().state.saved[0].id;
+    h.state_mut().state.ask_schedule(id, None);
+    until(&mut h, "it to be checked", |h| {
+        match &h.state().state.dialog {
+            Some(Dialog::Schedule(d)) => d.places.is_some(),
+            _ => false,
+        }
+    });
+    assert!(sees(
+        &h,
+        "Also run for changes from while Remotarium was closed"
+    ));
+    assert!(!sees(&h, "The first run starts right away"));
+    press(&mut h, "Repeat");
+    press(&mut h, "Save");
+    assert_eq!(planned(&h).when, "0 20 * * *");
+}
+
+/// With everything as the app itself starts it.
+#[test]
+fn a_new_file_starts_a_saved_task() {
+    let env = Real::new("");
+    env.file("left/a.txt", "x");
+    let mut h = open(&env);
+    let today = h.state().state.now().date();
+    h.state_mut().state.plan_day(today);
+    h.run_steps(3);
+    press(&mut h, "When files change");
+    places(&env, &mut h);
+    press(&mut h, "Schedule");
+    let copied = |file: &str| {
+        let path = env.path(file);
+        move |_: &Ui| path.exists()
+    };
+    until(&mut h, "the first run", copied("right/a.txt"));
+    assert_eq!(ended(&mut h, 1), JobState::Succeeded);
+    env.file("left/b.txt", "y");
+    until(&mut h, "the second run", copied("right/b.txt"));
+    assert_eq!(ended(&mut h, 2), JobState::Succeeded);
 }
 
 #[test]

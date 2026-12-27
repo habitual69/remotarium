@@ -244,7 +244,7 @@ Postponed:
 ## Desktop widget
 
 - it is a second window of the app and not an entry in the Widgets panel of Windows or macOS: those need a signed store package or a separate Swift program, and this way it is the same everywhere — cost if wrong: a separate program that asks this one; `widget::board` already holds all it would need
-- Glass and Frosted paint no background, only their edge; text gets an outline there, and is light or dark after what is around the window. What is right behind it can't be read without hiding the widget from screenshots — cost if wrong: people add color to the glass in Settings
+- Glass and Frosted paint no background, only their edge; text is plain there, without outline or shadow as the user asked, and is light or dark after what is around the window. What is right behind it can't be read without hiding the widget from screenshots — cost if wrong: people add color to the glass in Settings
 - blur comes from `CreateHostBackdropBrush` of Windows.UI.Composition: `DWMWA_SYSTEMBACKDROP_TYPE` turns solid as soon as another window is in front, and `SetWindowCompositionAttribute` can't have large round corners — cost if wrong: Frosted looks like Glass, as it does before Windows 11 and on other systems
 - for see-through windows the app draws with DX12 and `present_above_child_windows`, which egui keeps for special cases; without DX12 the looks without a background are solid — cost if wrong: two lines in `main.rs`
 - the window refuses every frame of the system (`frameless`): the title bar showed through the glass whenever its focus changed — cost if wrong: none
@@ -253,3 +253,12 @@ Postponed:
 - "No answer" is learned from the app's own transfers during the last 15 minutes; no server is asked, so nothing about the person is sent — cost if wrong: it says "Online" until a transfer fails
 - Medium shows three places and pages through the rest; Small shows all places together or one that was picked — cost if wrong: layout only
 - drives of this computer are off at first, because the widget is about remotes — cost if wrong: one switch
+
+## Running when files change
+
+- "as occurs" became a third choice beside Once and Repeat; it follows the folder that files come from, and both folders of a two-way sync — cost if wrong: `watching::sides`
+- folders on this computer tell by themselves through `notify` (CC0); cloud storage is listed every 5 minutes, or as often as people choose, because rclone passes on such messages only to drives — cost if wrong: more or fewer requests to the cloud
+- a run starts when the list of files differs (names, sizes, times), and not when a message arrives, so what a task changed itself does not start it again; only a sync cares for deleted files — cost if wrong: a run that finds nothing to do
+- files must be the same for 2 seconds, and on Windows not held by another program, but after 5 minutes it runs anyway, since some files are never at rest — cost if wrong: `QUIET` and `PATIENCE`
+- the first run starts right away with everything there is, as the first change would have copied all of it too — cost if wrong: one line in `follow`
+- what a sync may delete keeps its limits, and a folder that is gone starts nothing and is told in Tasks — cost if wrong: none

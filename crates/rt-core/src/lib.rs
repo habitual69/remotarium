@@ -34,5 +34,7 @@ pub mod tally;
 pub mod tasks;
 pub mod two_way;
 pub mod usage;
+#[cfg(not(target_os = "android"))]
+pub mod watching;
 
 pub use rt_rc as rc;

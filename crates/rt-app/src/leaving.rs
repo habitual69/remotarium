@@ -65,7 +65,7 @@ impl State {
                 let now = s.now();
                 let on = |t: &&rt_core::tasks::Task| {
                     let schedule = t.schedule.as_ref();
-                    schedule.is_some_and(|s| s.next(&now).is_some())
+                    schedule.is_some_and(|s| s.is_live(&now))
                 };
                 let schedules = s.saved.iter().filter(on).count();
                 if transfers || uploads != Some(0) || commands + shares + schedules > 0 {
@@ -174,6 +174,7 @@ pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
     }
     let Some(core) = core else { return };
     core.clock.stop();
+    core.watcher.stop();
     core.commands.stop_all().await;
     core.streams.stop_all().await;
     core.shares.stop_all().await;

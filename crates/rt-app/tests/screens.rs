@@ -245,6 +245,7 @@ fn schedule(h: &mut Ui) {
     let s = &mut h.state_mut().state;
     // It would run what is due by now.
     s.core().unwrap().clock.stop();
+    s.core().unwrap().watcher.stop();
     s.pretend_now = Some(noon());
     for (i, when) in [(0, "0 20 * * 1,3,5"), (1, "30 2 L * *")] {
         let mut task = s.saved[i].clone();
@@ -488,6 +489,11 @@ fn plans(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
     shot(h, "plan_small");
     h.set_size(egui::vec2(1280.0, 800.0));
     h.run_steps(4);
+    h.get_by_label("When files change").click();
+    h.run_steps(3);
+    shot(h, "plan_changes");
+    h.get_by_label("Repeat").click();
+    h.run_steps(3);
     h.get_by_label("Two-way sync").click();
     h.run_steps(3);
     h.get_by_label("Weekly").click();
@@ -522,6 +528,7 @@ fn the_dashboard_answers_what_is_asked() {
     let mut h = app(Theme::Dark);
     let s = &mut h.state_mut().state;
     s.core().unwrap().clock.stop();
+    s.core().unwrap().watcher.stop();
     days(s);
     s.pretend_now = Some(noon());
     h.get_by_label("Dashboard").click();

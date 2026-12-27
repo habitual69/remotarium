@@ -16,6 +16,7 @@ use rt_core::{
     shares::Shares,
     store::{Store, StoreError},
     streams::Streams,
+    watching::{Troubles, Watcher},
 };
 use std::{
     future::Future,
@@ -155,6 +156,9 @@ pub struct Core {
     pub commands: Commands,
     /// Starts scheduled tasks.
     pub clock: Arc<Clock>,
+    /// Starts tasks when files change.
+    pub watcher: Arc<Clock>,
+    pub troubles: watch::Receiver<Troubles>,
     /// Missing in tests that fake rclone's replies.
     pub daemon: Option<Arc<Daemon>>,
 }
@@ -203,6 +207,11 @@ impl Core {
         let clock = tasks
             .handle
             .spawn(Scheduler::new(store.clone(), jobs.clone()).run());
+        let (d, saved) = (daemon_state.clone(), store.clone());
+        let watcher = Watcher::new(saved, jobs.clone(), client.clone(), d);
+        let troubles = watcher.troubles();
+        tasks.repaint_on(troubles.clone());
+        let watcher = tasks.handle.spawn(watcher.run());
         tasks.repaint_on(daemon_state.clone());
         tasks.repaint_on(jobs.changes());
         tasks.repaint_on(mounts.changes());
@@ -221,6 +230,8 @@ impl Core {
             mounts,
             shares,
             clock: Arc::new(Clock(clock.abort_handle())),
+            watcher: Arc::new(Clock(watcher.abort_handle())),
+            troubles,
             rclone,
             client,
             daemon_state,

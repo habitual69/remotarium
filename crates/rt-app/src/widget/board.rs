@@ -17,6 +17,7 @@ use rt_core::{
     network::Network,
     remotes::RemoteInfo,
     tasks::Task,
+    watching::sides,
 };
 use std::collections::VecDeque;
 
@@ -186,6 +187,8 @@ fn row(at: Location, kind: &str, f: &Facts) -> Row {
     });
     if let Some(next) = next.min() {
         note.push(format!("next run {}", when(&next, f.now)));
+    } else if (f.tasks.iter()).any(|t| follows(t) && sides(&t.spec).iter().any(mine)) {
+        note.push("watched for changes".into());
     }
     if note.is_empty() {
         note.push("Nothing planned".into());
@@ -207,6 +210,12 @@ fn row(at: Location, kind: &str, f: &Facts) -> Row {
         speeds: [speed(|j| &j.spec.to), speed(|j| &j.spec.from)],
         at: Some(at),
     }
+}
+
+/// Whether it runs when files change.
+fn follows(t: &Task) -> bool {
+    let schedule = t.schedule.as_ref().filter(|s| s.covers(&t.spec));
+    schedule.is_some_and(|s| s.watches().is_some())
 }
 
 /// All places that say how full they are, as one.
@@ -273,6 +282,12 @@ impl Board {
             text: name.clone(),
             more: when(&at, f.now),
         });
+        let watched = f.tasks.iter().filter(|t| follows(t)).map(|t| Doing {
+            glyph: icon::LIGHTNING,
+            text: t.name.clone(),
+            more: "on changes".into(),
+        });
+        let next: Vec<_> = next.chain(watched).collect();
         let mut doing = f.doing.clone();
         if doing.is_empty() {
             let text = news(f.jobs, f.paused, None, f.now).swap_remove(0);
@@ -281,7 +296,7 @@ impl Board {
             doing.push(Doing { glyph, text, more });
         }
         // Two that run leave room for what comes next.
-        let keep = if next.len() > 0 { 2 } else { 3 };
+        let keep = if !next.is_empty() { 2 } else { 3 };
         doing.truncate(keep);
         doing.extend(next);
         doing.truncate(3);
@@ -515,6 +530,25 @@ mod tests {
                 ("Late", "23:00 today")
             ]
         );
+    }
+
+    #[test]
+    fn what_runs_on_changes_is_told_after_times() {
+        let mut given = Given::new();
+        given.tasks = vec![task("Inbox", "changes/5", "b")];
+        // Only where files are read from.
+        assert!(given.row("a").note.ends_with("watched for changes"));
+        assert_eq!(given.row("b").note, "Nothing planned");
+        given.tasks.push(task("Soon", "0 13 * * *", "b"));
+        let doing = given.board().doing;
+        let lines: Vec<_> = doing.iter().map(|d| (&*d.text, &*d.more)).collect();
+        assert_eq!(
+            lines[1..],
+            [("Soon", "13:00 today"), ("Inbox", "on changes")]
+        );
+        given.tasks.truncate(1);
+        given.tasks[0].schedule.as_mut().unwrap().on = false;
+        assert!(!given.row("a").note.contains("watched"));
     }
 
     #[test]

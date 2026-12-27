@@ -11,7 +11,12 @@ use crate::{
 use eframe::egui::{Response, RichText, Ui};
 use egui_phosphor::regular as icon;
 use jiff::{ZonedDateTime, civil::Date};
-use rt_core::schedule::{Clock, Schedule, WEEKDAYS, When, next_from};
+use rt_core::{
+    jobs::{JobKind, JobSpec},
+    location::Location,
+    schedule::{Clock, Schedule, WEEKDAYS, When, next_from},
+    watching::sides,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Shape {
@@ -22,6 +27,8 @@ enum Shape {
     Hours,
     Minutes,
     Custom,
+    /// Not at any time, but when files change.
+    Changes,
 }
 
 impl Shape {
@@ -48,6 +55,10 @@ pub struct Times {
     hours: u8,
     minutes: u8,
     custom: String,
+    /// How often to look for changes in cloud storage.
+    look: u8,
+    /// Whether it runs on changes already, so saving it starts nothing.
+    follows: bool,
 }
 
 const USUAL: &str = "20:00";
@@ -71,6 +82,8 @@ impl Times {
             hours: 6,
             minutes: 30,
             custom: "0 20 * * *".into(),
+            look: 5,
+            follows: false,
         };
         if date == now.date() && now.hour() >= 20 {
             t.clock = match now.hour() {
@@ -113,6 +126,11 @@ impl Times {
                 (t.shape, t.day) = (Shape::Monthly, day);
                 Some(c)
             }
+            When::Changes(n) => {
+                (t.shape, t.look, t.follows) = (Shape::Changes, n, schedule.on);
+                t.custom = "0 20 * * *".into();
+                None
+            }
             When::Custom(_) => {
                 t.shape = Shape::Custom;
                 None
@@ -139,6 +157,11 @@ impl Times {
         self.shape = if on { Shape::Daily } else { Shape::Once };
     }
 
+    /// Whether it runs when files change, and not at a time.
+    pub fn on_changes(&self) -> bool {
+        self.shape == Shape::Changes
+    }
+
     pub fn when(&self) -> Result<When, String> {
         let clock = || clock(&self.clock).ok_or("Enter a time such as 20:00.".to_owned());
         Ok(match self.shape {
@@ -152,6 +175,7 @@ impl Times {
             Shape::Weekly if self.days == [false; 7] => return Err("Choose a day.".into()),
             Shape::Weekly => When::Weekly(self.days, clock()?),
             Shape::Monthly => When::Monthly(self.day, clock()?),
+            Shape::Changes => When::Changes(self.look),
             Shape::Custom => When::Custom(self.custom.trim().to_owned()),
         })
     }
@@ -161,8 +185,16 @@ impl Times {
         (self.repeats() && self.date > now.date()).then_some(self.date)
     }
 
+    /// Why it would never run, if so.
+    pub fn check(&self, now: &ZonedDateTime) -> Result<(), String> {
+        match self.shape {
+            Shape::Changes => Ok(()),
+            _ => self.first(now).map(drop),
+        }
+    }
+
     /// The first run, or why there is none.
-    pub fn first(&self, now: &ZonedDateTime) -> Result<ZonedDateTime, String> {
+    fn first(&self, now: &ZonedDateTime) -> Result<ZonedDateTime, String> {
         let when = self.when()?;
         next_from(&when.cron(), self.starts(now), now).ok_or_else(|| {
             match self.shape {
@@ -189,13 +221,29 @@ impl Times {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, now: &ZonedDateTime) {
+    /// `spec` says which folders are followed if it runs on changes.
+    pub fn show(&mut self, ui: &mut Ui, spec: &JobSpec, now: &ZonedDateTime) {
         let t = Tokens::of(ui);
-        let kinds = [(icon::CLOCK, "Once"), (icon::REPEAT, "Repeat")];
-        if let Some(i) = picks(ui, &kinds, usize::from(self.repeats())) {
-            self.repeat(i == 1);
+        let kinds = [
+            (icon::CLOCK, "Once"),
+            (icon::REPEAT, "Repeat"),
+            (icon::LIGHTNING, "When files change"),
+        ];
+        let on = match self.shape {
+            Shape::Once => 0,
+            Shape::Changes => 2,
+            _ => 1,
+        };
+        if let Some(i) = picks(ui, &kinds, on) {
+            match i {
+                2 => self.shape = Shape::Changes,
+                i => self.repeat(i == 1),
+            }
         }
         ui.add_space(4.0);
+        if self.on_changes() {
+            return self.changes(ui, spec, now);
+        }
         if self.repeats() {
             let on = Shape::REPEAT.iter().position(|s| s.0 == self.shape);
             let texts = Shape::REPEAT.map(|s| s.1);
@@ -221,7 +269,7 @@ impl Times {
                 let label = ui.label("Minute, hour, day, month and weekday");
                 input(ui, &mut self.custom, "0 20 * * *", false).labelled_by(label.id);
             }
-            Shape::Once | Shape::Daily => {}
+            Shape::Once | Shape::Daily | Shape::Changes => {}
         }
         ui.horizontal(|ui| {
             let on = if self.repeats() { "Starting" } else { "On" };
@@ -250,6 +298,58 @@ impl Times {
                 };
                 ui.label(RichText::new(text).color(t.muted));
             }
+        }
+    }
+
+    fn changes(&mut self, ui: &mut Ui, spec: &JobSpec, now: &ZonedDateTime) {
+        let t = Tokens::of(ui);
+        let sides = sides(spec);
+        let cloud = sides.iter().any(|s| !s.is_local());
+        let here = sides.iter().any(Location::is_local);
+        let what = match spec.kind {
+            JobKind::Sync | JobKind::TwoWay => "added, changed or deleted",
+            _ => "added or changed",
+        };
+        let mut text = match spec.kind {
+            JobKind::TwoWay => format!("It runs as soon as files are {what} on either side."),
+            _ => format!("It runs as soon as files are {what} in “From”."),
+        };
+        if here && !cloud {
+            text.push_str(" That takes a few seconds, or until a file is completely written.");
+        }
+        ui.label(RichText::new(text).color(t.muted));
+        if cloud {
+            ui.horizontal(|ui| {
+                let label = ui.label("Look for changes every");
+                let name = |n: u8| match n {
+                    1 => "minute".to_owned(),
+                    n => format!("{n} minutes"),
+                };
+                let list = dropdown("look", name(self.look)).show_ui(ui, |ui| {
+                    for n in [1, 2, 5, 10, 15, 30, 60] {
+                        ui.selectable_value(&mut self.look, n, name(n));
+                    }
+                });
+                list.response.labelled_by(label.id);
+            });
+            let mut text = "Cloud storage can't tell when files change, so Remotarium lists the \
+                            folder that often. Choose a longer time for very large folders."
+                .to_owned();
+            if here {
+                text.push_str(" Changes on this computer are noticed at once.");
+            }
+            ui.label(RichText::new(text).color(t.muted));
+        }
+        ui.horizontal(|ui| {
+            let label = ui.label("Starting");
+            date_field(ui, &mut self.date, now.date()).labelled_by(label.id);
+        });
+        if !self.follows {
+            let text = match self.starts(now) {
+                Some(_) => "The first run is on that day, for everything that is there by then.",
+                None => "The first run starts right away, for everything that is there already.",
+            };
+            ui.label(RichText::new(text).color(t.muted));
         }
     }
 
@@ -355,6 +455,17 @@ mod tests {
         assert_eq!(cron(&t), "0 20 30 * *");
         let last = Times::once(date(2026, 12, 31), &at(25, 12));
         assert_eq!(last.day, None);
+    }
+
+    #[test]
+    fn running_on_changes_needs_no_time() {
+        let mut t = Times::once(date(2026, 12, 25), &at(25, 12));
+        (t.shape, t.clock) = (Shape::Changes, "never".into());
+        assert_eq!(t.when().unwrap().cron(), "changes/5");
+        assert!(t.check(&at(25, 12)).is_ok());
+        assert_eq!(t.text(&at(25, 12)), "When files change");
+        // It can wait for a day, too.
+        assert!(t.text(&at(24, 12)).ends_with("from 25 Dec 2026 on"));
     }
 
     #[test]

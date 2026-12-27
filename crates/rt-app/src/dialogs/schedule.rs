@@ -79,7 +79,7 @@ impl Plan {
         let agrees = known && matches!(self.places, Some(Ok(_))) && typed();
         // Nothing runs while it is off, so there is nothing to agree to.
         let ok = agrees || (!self.on && self.task.schedule.is_some());
-        ok && self.times.first(now).is_ok()
+        ok && self.times.check(now).is_ok()
     }
 
     /// Both folders were never joined, which a person has to start.
@@ -95,7 +95,7 @@ impl Plan {
     }
 
     pub fn finish(&self, now: &ZonedDateTime) -> Result<Schedule, String> {
-        self.times.first(now)?;
+        self.times.check(now)?;
         let spec = &self.task.spec;
         let text = String::new();
         let mut new = match (&self.places, &self.preview, self.task.schedule.clone()) {
@@ -162,9 +162,12 @@ fn fields(ui: &mut Ui, d: &mut Plan, now: &ZonedDateTime) {
         let text = "It runs while Remotarium is open, also when its window is closed.";
         ui.label(RichText::new(text).color(t.muted));
         ui.add_space(6.0);
-        d.times.show(ui, now);
+        d.times.show(ui, &d.task.spec, now);
         ui.add_space(4.0);
-        let text = "If it could not run in time, run it as soon as possible";
+        let text = match d.times.on_changes() {
+            true => "Also run for changes from while Remotarium was closed",
+            false => "If it could not run in time, run it as soon as possible",
+        };
         check(ui, &mut d.catch_up, text);
     }
     ui.add_space(8.0);

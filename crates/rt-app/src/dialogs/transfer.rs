@@ -163,7 +163,7 @@ impl Edit {
     }
     /// For a click on a day that is not over.
     pub fn on(day: Date, tasks: &[Task], now: &ZonedDateTime) -> Self {
-        let runs = |t: &Task| t.schedule.as_ref().is_some_and(|s| s.next(now).is_some());
+        let runs = |t: &Task| t.schedule.as_ref().is_some_and(|s| s.is_live(now));
         let idle = tasks.iter().filter(|t| !runs(t));
         let mut e = Self::blank();
         e.plan = Some(Day {
@@ -764,8 +764,15 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
             ui.add_space(6.0);
             ui.label(RichText::new("When").font(semibold(14.0)));
             let before = p.times.repeats();
-            p.times.show(ui, now);
-            p.follows &= p.times.repeats() == before;
+            // Which folders are followed depends on what is typed so far.
+            let typed = |text: &str| Location::parse(text).unwrap_or_default();
+            let so_far = JobSpec {
+                from: typed(&d.from),
+                to: typed(&d.to),
+                ..spec.clone()
+            };
+            p.times.show(ui, &so_far, now);
+            p.follows &= p.times.repeats() == before && !p.times.on_changes();
         }
         None => choices(ui, spec),
     }

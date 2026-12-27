@@ -221,6 +221,7 @@ impl Store {
             task.last_run = old.last_run;
             if let (Some(new), Some(old)) = (&mut task.schedule, old.schedule) {
                 new.seen = new.seen.max(old.seen);
+                new.keep_known(old);
             }
         }
         self.put("tasks", task.id, &task)
@@ -240,6 +241,14 @@ impl Store {
     pub(crate) fn task_seen(&self, id: TaskId, at: i64) -> Result<(), StoreError> {
         let sql = "UPDATE tasks SET data = json_set(data, '$.schedule.seen', ?2) WHERE id = ?1";
         self.db().execute(sql, params![id, at])?;
+        Ok(())
+    }
+
+    /// Notes which files a task that runs on changes has dealt with.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn task_known(&self, id: TaskId, files: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE tasks SET data = json_set(data, '$.schedule.known', ?2) WHERE id = ?1";
+        self.db().execute(sql, params![id, files])?;
         Ok(())
     }
 

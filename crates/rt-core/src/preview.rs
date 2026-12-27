@@ -4,7 +4,7 @@ use crate::{
     command_line,
     jobs::{JobKind, JobSpec},
     location::Location,
-    options::{Catalog, OptionError},
+    options::{Catalog, OptionError, Request},
     places,
     runner::Run,
     two_way,
@@ -166,6 +166,20 @@ pub(crate) async fn list(
     recurse: bool,
     filter: &Map<String, Value>,
 ) -> Result<Vec<(String, Entry)>, RcError> {
+    let request = (Map::new(), filter.clone());
+    match list_there(client, at, recurse, &request).await {
+        Err(RcError::NotFound(_)) => Ok(vec![]),
+        r => r,
+    }
+}
+
+/// As [`list`], but it is an error if the folder is not there.
+pub(crate) async fn list_there(
+    client: &Client,
+    at: &Location,
+    recurse: bool,
+    (config, filter): &Request,
+) -> Result<Vec<(String, Entry)>, RcError> {
     #[derive(Deserialize)]
     struct Item {
         #[serde(rename = "Path")]
@@ -176,11 +190,8 @@ pub(crate) async fn list(
     // Listing the folder as its own root makes the paths relative to it.
     let body = json!({ "fs": at.full(), "remote": "",
                        "opt": { "recurse": recurse, "noMimeType": true },
-                       "_filter": filter });
-    let mut reply = match client.raw("operations/list", body).await {
-        Err(RcError::NotFound(_)) => return Ok(vec![]),
-        r => r?,
-    };
+                       "_config": config, "_filter": filter });
+    let mut reply = client.raw("operations/list", body).await?;
     let items: Option<Vec<Item>> =
         serde_json::from_value(reply["list"].take()).map_err(|e| RcError::Decode(e.to_string()))?;
     let items = items.unwrap_or_default();

@@ -33,7 +33,8 @@ pub(crate) fn may_try(tries: u8) -> bool {
 /// When a task runs by itself, and what it may do then.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
-    /// Five fields as in cron, or a day and time such as `2026-12-30T20:00` for a single run.
+    /// Five fields as in cron, a day and time such as `2026-12-30T20:00` for a single run, or
+    /// `changes/5` to run when files change, looking every five minutes in cloud storage.
     /// In this computer's time.
     pub when: String,
     pub on: bool,
@@ -51,6 +52,9 @@ pub struct Schedule {
     starts: Option<String>,
     /// Everything up to this time is dealt with. Seconds since 1970.
     pub(crate) seen: i64,
+    /// Stands for the files that were dealt with, if it runs when files change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) known: Option<String>,
 }
 
 impl Schedule {
@@ -79,6 +83,7 @@ impl Schedule {
             places,
             starts: None,
             seen: now.timestamp().as_second(),
+            known: None,
         })
     }
 
@@ -97,6 +102,21 @@ impl Schedule {
     pub fn next(&self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         let next = || next_from(&self.when, self.starts(), now);
         self.on.then(next).flatten()
+    }
+
+    /// If it runs when files change: after how many minutes to look again in cloud storage.
+    pub fn watches(&self) -> Option<u8> {
+        self.on.then(|| changes(&self.when)).flatten()
+    }
+    /// Whether it still runs by itself at all.
+    pub fn is_live(&self, now: &ZonedDateTime) -> bool {
+        self.watches().is_some() || self.next(now).is_some()
+    }
+    /// The same job was saved again, so it has the same files behind it.
+    pub(crate) fn keep_known(&mut self, old: Self) {
+        if self.agreed == old.agreed {
+            self.known = old.known;
+        }
     }
 
     /// Whether a run is due, after which this counts as dealt with.
@@ -191,6 +211,11 @@ fn single(when: &str) -> Option<DateTime> {
     when.contains('T').then(|| when.parse().ok()).flatten()
 }
 
+fn changes(when: &str) -> Option<u8> {
+    let minutes = when.strip_prefix("changes/")?.parse().ok();
+    minutes.filter(|n| *n > 0)
+}
+
 /// The usual kinds of schedule, for people who don't know cron.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
@@ -203,6 +228,8 @@ pub enum When {
     Weekly([bool; 7], Clock),
     /// `None` is the last day.
     Monthly(Option<u8>, Clock),
+    /// As soon as files change. The minutes are for cloud storage, which doesn't tell.
+    Changes(u8),
     Custom(String),
 }
 
@@ -227,6 +254,9 @@ impl When {
     fn preset(cron: &str) -> Option<Self> {
         if let Some(at) = single(cron) {
             return Some(Self::Once(at));
+        }
+        if let Some(minutes) = changes(cron) {
+            return Some(Self::Changes(minutes));
         }
         let fields: Vec<_> = cron.split(' ').collect();
         let [minute, hour, day, "*", weekday] = fields[..] else {
@@ -279,6 +309,7 @@ impl When {
             }
             Self::Monthly(None, c) => format!("{} L * *", at(c)),
             Self::Monthly(Some(d), c) => format!("{} {d} * *", at(c)),
+            Self::Changes(n) => format!("changes/{n}"),
             Self::Custom(text) => text.clone(),
         }
     }
@@ -308,6 +339,7 @@ impl fmt::Display for When {
             }
             Self::Monthly(None, c) => write!(f, "On the last day of each month at {c}"),
             Self::Monthly(Some(d), c) => write!(f, "On day {d} of each month at {c}"),
+            Self::Changes(_) => write!(f, "When files change"),
             Self::Custom(text) => write!(f, "At the times “{text}”"),
         }
     }
@@ -349,32 +381,39 @@ impl Scheduler {
                 self.store.task_seen(task.id, seen).is_ok()
             };
             if due != Due::No && noted() && due == Due::Now {
-                self.start(&task, schedule, None);
+                start(&self.jobs, &task, schedule, None);
             } else if let Some(old) = latest.filter(|j| schedule.on && is_time(j, now)) {
-                self.start(&task, schedule, Some(old.id));
+                start(&self.jobs, &task, schedule, Some(old.id));
             }
         }
     }
+}
 
-    /// `old` is the run that this one tries again.
-    fn start(&self, task: &Task, schedule: &Schedule, old: Option<JobId>) {
-        let mine = |j: &Job| j.spec.task == Some(task.id) && !j.state.is_finished();
-        if self.jobs.jobs().iter().any(mine) {
-            return;
-        }
-        let mut spec = task.spec.clone();
-        (spec.task, spec.scheduled) = (Some(task.id), true);
-        let why = match Standing::of(schedule, &spec) {
-            Some(s) => match self.jobs.add(old, spec.clone(), Consent::Standing(s)) {
-                Ok(_) => return,
-                Err(e) => e.to_string(),
-            },
-            None => "This task was changed after its schedule was made. Open the schedule and \
-                     save it again to agree to the change."
-                .into(),
-        };
-        self.jobs.refused(spec, &why);
+/// Starts a task that a person agreed to, unless it runs already. `old` is the run that this
+/// one tries again. Whether it was taken care of, even if only by noting why it can't run.
+pub(crate) fn start(
+    jobs: &JobManager,
+    task: &Task,
+    schedule: &Schedule,
+    old: Option<JobId>,
+) -> bool {
+    let mine = |j: &Job| j.spec.task == Some(task.id) && !j.state.is_finished();
+    if jobs.jobs().iter().any(mine) {
+        return false;
     }
+    let mut spec = task.spec.clone();
+    (spec.task, spec.scheduled) = (Some(task.id), true);
+    let why = match Standing::of(schedule, &spec) {
+        Some(s) => match jobs.add(old, spec.clone(), Consent::Standing(s)) {
+            Ok(_) => return true,
+            Err(e) => e.to_string(),
+        },
+        None => "This task was changed after its schedule was made. Open the schedule and save \
+                 it again to agree to the change."
+            .into(),
+    };
+    jobs.refused(spec, &why);
+    true
 }
 
 /// Whether a run that ended early gets its next try now.

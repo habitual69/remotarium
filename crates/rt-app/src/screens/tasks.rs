@@ -97,7 +97,7 @@ impl State {
             }
         };
         if let Some(p) = &d.plan {
-            if let Err(e) = p.times.first(&now) {
+            if let Err(e) = p.times.check(&now) {
                 d.error = Some(e);
                 return;
             }
@@ -368,10 +368,12 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                             ui.label(RichText::new(text).color(t.muted));
                         });
                     }
+                    let troubles = s.core().map(|c| c.troubles.borrow().clone());
+                    let troubles = troubles.unwrap_or_default();
                     for task in &s.saved {
                         let running = s.is_running(task.id);
                         ui.push_id(task.id, |ui| {
-                            if let Some(act) = row(ui, task, running, &now) {
+                            if let Some(act) = row(ui, task, running, troubles.get(&task.id), &now) {
                                 todo = Some((task.clone(), act));
                             }
                         });
@@ -395,7 +397,13 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
 }
 
-fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<Act> {
+fn row(
+    ui: &mut Ui,
+    task: &Task,
+    running: bool,
+    trouble: Option<&String>,
+    now: &ZonedDateTime,
+) -> Option<Act> {
     let t = Tokens::of(ui);
     let mut todo = None;
     let glyph = match task.spec.kind {
@@ -444,7 +452,10 @@ fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<A
                 ui.add(Label::new(route).truncate());
             });
         });
-        let times = [Some(last_run(task, running, t)), next_run(task, now, t)];
+        let times = [
+            Some(last_run(task, running, t)),
+            next_run(task, trouble, now, t),
+        ];
         for (text, color) in times.into_iter().flatten() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 18.0;
@@ -457,12 +468,31 @@ fn row(ui: &mut Ui, task: &Task, running: bool, now: &ZonedDateTime) -> Option<A
     todo
 }
 
-fn next_run(task: &Task, now: &ZonedDateTime, t: Tokens) -> Option<(String, Color32)> {
+fn next_run(
+    task: &Task,
+    trouble: Option<&String>,
+    now: &ZonedDateTime,
+    t: Tokens,
+) -> Option<(String, Color32)> {
     let schedule = task.schedule.as_ref().filter(|s| s.on)?;
     if !schedule.covers(&task.spec) {
         let text =
             "Does not run by itself, because it was changed. Open its schedule to allow it again.";
         return Some((text.into(), t.warn));
+    }
+    if schedule.watches().is_some() {
+        if let Some(why) = trouble {
+            let text = format!("Can't look for changes. {}", sentence(why));
+            return Some((text, t.warn));
+        }
+        let text = match schedule.starts().filter(|day| *day > now.date()) {
+            Some(day) => format!(
+                "Runs when files change, from {} on.",
+                day.strftime("%-d %b %Y")
+            ),
+            None => "Runs when files change.".into(),
+        };
+        return Some((text, t.muted));
     }
     let when = When::read(&schedule.when);
     let at = schedule.next(now);
