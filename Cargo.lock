@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "rt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "auto-launch",
  "eframe",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "rt-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4738,7 +4738,7 @@ dependencies = [
 
 [[package]]
 name = "rt-forms"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rt-rc",
  "serde_json",
@@ -4746,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "rt-mobile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "reqwest",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "rt-rc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -5879,7 +5879,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "uniffi",
 ]
