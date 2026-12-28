@@ -25,6 +25,9 @@ function open(tab) {
     t.tabIndex = on ? 0 : -1
     $(t.getAttribute('aria-controls')).hidden = !on
   }
+  // On a phone they don't all fit in the row, which scrolls. Only sideways, never the page.
+  const row = tab.parentElement
+  row.scrollLeft = tab.offsetLeft - row.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2
 }
 tabs.forEach((t, i) => {
   t.onclick = () => open(t)

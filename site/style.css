@@ -188,8 +188,8 @@ footer { padding: 20px 8px 12px; }
   .hero { padding-bottom: 0; }
   .grid .card:nth-child(n) { grid-column: 1 / -1; }
   .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tabs { display: flex; width: 100%; }
-  .tabs button { flex: 1; padding: 0 4px; }
+  .tabs { display: flex; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .tabs button { flex: 1 0 auto; padding: 0 13px; }
   .widget, .start dl { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

@@ -671,14 +671,18 @@ fn body(
             }
             if downloads.0 > 0 {
                 let n = format::count(downloads.0, "download");
+                let it = if downloads.0 == 1 {
+                    "It goes"
+                } else {
+                    "They go"
+                };
                 let over = match downloads.1 {
                     0 => String::new(),
-                    n if n == downloads.0 => ", from the start".into(),
-                    n => format!(", {n} of them from the start"),
+                    all if all == downloads.0 => ", from the start".into(),
+                    some => format!(", {some} of them from the start"),
                 };
-                ui.label(format!(
-                    "Not complete: {n}. They go on the next time you open Remotarium{over}."
-                ));
+                let when = "on the next time you open Remotarium";
+                ui.label(format!("Not complete: {n}. {it} {when}{over}."));
             }
             if *commands > 0 {
                 let n = format::count(*commands, "command");

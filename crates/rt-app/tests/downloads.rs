@@ -285,6 +285,39 @@ fn a_link_becomes_a_file_on_the_remote() {
 }
 
 #[test]
+fn quitting_asks_every_time() {
+    let mut h = app(Theme::Dark);
+    // Never answers, so the download is still being looked at.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut d = Form::new(Some(&Location::remote("gdrive")), String::new());
+    d.links = format!("http://{}/a.zip", silent.local_addr().unwrap());
+    d.direct = true;
+    let known = Seen::Known(Ok(("a.zip".into(), Some(5))));
+    d.found.insert(d.links.clone(), known);
+    h.state_mut().state.show(Dialog::Download(Box::new(d)));
+    h.run_steps(8);
+    h.get_by_label("Download").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.active_downloads(), 1);
+    let text = "Not complete: 1 download. \
+                It goes on the next time you open Remotarium, from the start.";
+    for _ in 0..3 {
+        h.get_by_label("Quit Remotarium").click();
+        until(&mut h, "the question", |h| h.query_by_label(text).is_some());
+        h.run_steps(8);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.state().state.dialog.is_none());
+    }
+    // With nothing to lose, it ends without a question.
+    let all = h.state().state.core().unwrap().downloads.clone();
+    all.remove(all.list()[0].id);
+    until(&mut h, "an empty list", |_| all.list().is_empty());
+    h.get_by_label("Quit Remotarium").click();
+    until(&mut h, "the end", |h| h.state().state.quitting);
+}
+
+#[test]
 fn what_would_be_lost_is_asked_first() {
     let mut h = app(Theme::Dark);
     h.state_mut().state.pretend_downloads = Some(several());
