@@ -801,7 +801,8 @@ async fn aria2_goes_on_after_a_pause_and_a_restart() {
     }
     let f = Arc::new(data(30 * MB));
     let file = f.clone();
-    let s = Server::start(move |_| Reply::Slow(file.clone(), Duration::from_millis(15))).await;
+    // Slow enough to be seen at work, also with eight connections at once.
+    let s = Server::start(move |_| Reply::Slow(file.clone(), Duration::from_millis(60))).await;
     let w = World::new().await;
     let id = w.add(&s.url("/a.bin"), false);
     w.until(id, |d| d.done > 4 * MB as i64).await;
