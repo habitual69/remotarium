@@ -49,6 +49,11 @@ jobs:
           chmod +x "$name/$exe"
           dir=$PWD; if [ "$os" = windows ]; then dir=$(cygpath -m "$PWD"); fi
           echo "RCLONE_BIN=$dir/$name/$exe" >> "$GITHUB_ENV"
+      # For the tests of downloads.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq aria2
+          echo "ARIA2_BIN=$(which aria2c)" >> "$GITHUB_ENV"
       # For the tests that mount drives, and the pictures that would tell that it is missing.
       - if: runner.os == 'Windows'
         run: choco install winfsp -y --no-progress

@@ -81,6 +81,7 @@
       <button type="button" role="tab" id="t-files" aria-controls="p-files" aria-selected="true">Files</button>
       <button type="button" role="tab" id="t-task" aria-controls="p-task" aria-selected="false" tabindex="-1">Tasks</button>
       <button type="button" role="tab" id="t-transfers" aria-controls="p-transfers" aria-selected="false" tabindex="-1">Transfers</button>
+      <button type="button" role="tab" id="t-downloads" aria-controls="p-downloads" aria-selected="false" tabindex="-1">Downloads</button>
       <button type="button" role="tab" id="t-tools" aria-controls="p-tools" aria-selected="false" tabindex="-1">Tools</button>
     </div>
   </div>
@@ -95,6 +96,10 @@
   <figure id="p-transfers" role="tabpanel" aria-labelledby="t-transfers" hidden>
     <figcaption>Limit the speed, pause the queue, and pick up a transfer that was cut off.</figcaption>
     <div class="shot"><img class="for-dark" loading="lazy" src="img/transfers-dark.webp" width="2560" height="1600" alt="A running transfer with its files, above finished ones that can be retried or resumed"><img class="for-light" loading="lazy" src="img/transfers-light.webp" width="2560" height="1600" alt="A running transfer with its files, above finished ones that can be retried or resumed"></div>
+  </figure>
+  <figure id="p-downloads" role="tabpanel" aria-labelledby="t-downloads" hidden>
+    <figcaption>Paste a link, choose a folder on a remote, and the file goes there. Web links, magnets and torrents.</figcaption>
+    <div class="shot"><img class="for-dark" loading="lazy" src="img/downloads-dark.webp" width="2560" height="1600" alt="Files on their way to a remote, with their speed and step"><img class="for-light" loading="lazy" src="img/downloads-light.webp" width="2560" height="1600" alt="Files on their way to a remote, with their speed and step"></div>
   </figure>
   <figure id="p-tools" role="tabpanel" aria-labelledby="t-tools" hidden>
     <figcaption>Compare folders, find duplicates, see what takes up space. Every other rclone command has a form here too.</figcaption>
@@ -126,6 +131,10 @@
       <li><b class="bad">1</b> file to delete</li>
     </ul>
     <p class="muted small">An example of what you're asked before a sync.</p>
+  </div>
+  <div class="card">
+    <h2>From a link to your cloud</h2>
+    <p class="muted">aria2 downloads web links, magnets and torrents, then rclone puts them on your remote. Links that need a sign-in work with what your browser copies.</p>
   </div>
   <div class="card">
     <h2>Clouds as drives</h2>
@@ -160,6 +169,7 @@
   <dl>
     <div><dt>rclone</dt><dd>Remotarium looks for rclone 1.72 or newer. If you don't have it, the app downloads the official build and checks it for you.</dd></div>
     <div><dt>Mounting drives</dt><dd>Needs <a href="https://winfsp.dev/rel/">WinFsp</a> on Windows, macFUSE or FUSE-T on macOS, and FUSE on Linux. Everything else works without it.</dd></div>
+    <div><dt>Downloads</dt><dd>Need aria2. On Windows the app can fetch it for you. On macOS and Linux, get it with <code>brew install aria2</code> or <code>sudo apt install aria2</code>.</dd></div>
     <div><dt>Schedules</dt><dd>They run while Remotarium is open. Its icon near the clock is enough. What was missed is made up for the next time you open it.</dd></div>
     <div><dt>How ready it is</dt><dd>It's an early version, tested on Windows 11. Keep a second copy of files you can't replace.</dd></div>
   </dl>

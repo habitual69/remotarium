@@ -273,3 +273,18 @@ Postponed:
 - the repository is private, so the page carries a copy of the latest release's files, and `release.json` beside them — cost if wrong: GitHub limits a page to 1 GB and about 100 GB of downloads a month
 - the app looks for newer versions in that same file, since GitHub would not answer it — cost if wrong: a new address of the page needs a new build, as old ones keep asking the old address
 - a plain push is only checked on Windows and Linux with the current rclone; pull requests, releases and runs by hand check everything — cost if wrong: a fault on macOS is found later
+
+## Downloads
+
+- aria2 can only save to a disk, so a download has two steps: aria2 saves into a folder of its own, then a normal Move job sends it on — cost if wrong: disk space for as long as that takes; "Send straight to the remote" needs none
+- straight to the remote is our own request, piped into `rclone rcat --size`. rclone's `copyurl` can't: it fixes its headers when it starts and would send a site's cookies to the cloud as well — cost if wrong: `direct.rs`
+- if such a download fails, rclone is killed and never told that the input has ended, because it would store half a file as if it were whole — cost if wrong: none
+- the final address of a link is found before aria2 starts, because aria2 repeats cookies and passwords after every redirect, also to another site — cost if wrong: one more request for each start
+- cookies, passwords and own headers stay in memory only; after a restart the download asks for them — cost if wrong: people paste them twice
+- a page (`text/html`) in place of a file is never saved; it leads to the form for sign-ins — cost if wrong: people who want a web page can't get it this way
+- nothing on the remote is replaced: a name that is taken becomes "name (2)" — cost if wrong: two copies
+- links to more than one site can't share cookies or a sign-in — cost if wrong: two forms in place of one
+- torrents aren't shared unless people choose to; the form says that others see the internet address, and that a proxy doesn't hide it — cost if wrong: none
+- aria2 1.37.0 can be crashed by a prepared torrent (CVE-2026-71832) and there is no newer version; a crash restarts it and sets aside the download that was running — cost if wrong: `Download::crashed`
+- the app fetches aria2 on Windows only, as there is no official build for other systems — cost if wrong: one command to type
+- `X.aria2` beside `X` means that parts are missing, so nothing is uploaded while there is one — cost if wrong: none

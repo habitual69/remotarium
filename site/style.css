@@ -141,6 +141,7 @@ figcaption { margin: 10px 0 18px; color: var(--muted); max-width: 75ch; }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .grid .card { grid-column: span 2; }
 .grid .card:nth-child(1) { grid-column: span 4; }
+.grid .card:nth-child(n + 3) { grid-column: span 3; }
 .grid h2 + p { margin-top: 8px; }
 .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 18px 0 14px; }
 .choices label {
@@ -172,7 +173,7 @@ footer { padding: 20px 8px 12px; }
 @media (max-width: 1080px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .grid .card, .grid .card:nth-child(1) { grid-column: span 3; }
-  .grid .card:nth-child(1) { grid-column: span 6; }
+  .grid .card:nth-child(-n + 2) { grid-column: span 6; }
 }
 @media (max-width: 800px) { .name span { display: none; } }
 @media (max-width: 720px) {
@@ -185,7 +186,7 @@ footer { padding: 20px 8px 12px; }
   .name span { display: inline; }
   .card { padding: 20px; border-radius: 20px; }
   .hero { padding-bottom: 0; }
-  .grid .card, .grid .card:nth-child(1) { grid-column: 1 / -1; }
+  .grid .card:nth-child(n) { grid-column: 1 / -1; }
   .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tabs { display: flex; width: 100%; }
   .tabs button { flex: 1; padding: 0 4px; }

@@ -46,6 +46,17 @@ Save a transfer as a task and choose when it runs: by hand, once, repeating, or 
   <img src="site/img/task-dark.webp" alt="The form for a task, with the choices By hand, Once, Repeat and On changes">
 </picture>
 
+### From a link to your cloud
+
+Paste web links or magnet links, or open a torrent file, and choose a folder on a remote. [aria2](https://aria2.github.io) downloads in several connections, goes on after a break, and rclone sends the result on. With "Send straight to the remote", a web file never touches your disk.
+
+Links that need a browser or a sign-in work too: choose "Copy as cURL" in your browser's developer tools and paste it as the link.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="site/img/downloads-light.webp">
+  <img src="site/img/downloads-dark.webp" alt="The Downloads page: files on their way to a remote, with their speed and step">
+</picture>
+
 ### A widget for your desktop
 
 How full each cloud is, what is running and what comes next, in three sizes and several looks.
@@ -107,6 +118,7 @@ Take the file for your system from the [download page](https://habitual69.github
 
 - The packages are **not signed**, so Windows and macOS warn before they open them. `SHA256SUMS` on the same page lets you check a file.
 - If rclone 1.72 or newer isn't there, the app downloads the official build and checks it.
+- aria2 is needed only for downloads. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install aria2` or `sudo apt install aria2`.
 - `rclone.conf` is backed up before the first change in each session.
 - Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits.
 - For a portable copy, make a folder named `remotarium-data` next to the program. Everything is then kept there, including `rclone.conf`.
