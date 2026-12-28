@@ -6,6 +6,8 @@ pub mod command_line;
 pub mod commands;
 pub mod compare;
 pub mod daemon;
+#[cfg(not(target_os = "android"))]
+pub mod downloads;
 pub mod export;
 pub mod files;
 pub mod handover;

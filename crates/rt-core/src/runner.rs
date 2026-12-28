@@ -3,7 +3,7 @@ use crate::cli::{Leash, Rclone};
 use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Child,
+    process::{Child, ChildStdin},
     sync::mpsc,
     time::timeout,
 };
@@ -33,9 +33,31 @@ impl Run {
         args: &[String],
         input: Option<Vec<u8>>,
     ) -> std::io::Result<Self> {
+        let (this, pipe) = Self::spawn(rclone, args, input.is_some())?;
+        if let (Some(mut pipe), Some(input)) = (pipe, input) {
+            tokio::spawn(async move {
+                // A command that ends early does not read it all.
+                let _ = pipe.write_all(&input).await;
+            });
+        }
+        Ok(this)
+    }
+
+    /// With a pipe for the input. Dropping the pipe tells the command that this was all.
+    pub fn fed(rclone: &Rclone, args: &[String]) -> std::io::Result<(Self, ChildStdin)> {
+        let (this, pipe) = Self::spawn(rclone, args, true)?;
+        let none = || std::io::Error::other("no input");
+        Ok((this, pipe.ok_or_else(none)?))
+    }
+
+    fn spawn(
+        rclone: &Rclone,
+        args: &[String],
+        reads: bool,
+    ) -> std::io::Result<(Self, Option<ChildStdin>)> {
         let mut command = rclone.command();
         command.args(args);
-        if input.is_some() {
+        if reads {
             command.stdin(Stdio::piped());
         }
         let mut child = command.spawn()?;
@@ -47,18 +69,14 @@ impl Run {
         if let Some(err) = child.stderr.take() {
             tokio::spawn(read(err, true, tx));
         }
-        if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
-            tokio::spawn(async move {
-                // A command that ends early does not read it all.
-                let _ = pipe.write_all(&input).await;
-            });
-        }
-        Ok(Self {
+        let pipe = child.stdin.take();
+        let this = Self {
             child,
             _leash: leash,
             lines,
             last: String::new(),
-        })
+        };
+        Ok((this, pipe))
     }
 
     /// `None` when the command closed its output. Safe to cancel.

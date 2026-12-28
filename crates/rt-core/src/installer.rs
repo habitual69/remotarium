@@ -2,10 +2,12 @@
 use crate::{cli::Rclone, proxy::Proxy};
 use sha2::{Digest, Sha256};
 use std::{
+    fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
+use tempfile::TempPath;
 
 pub const DOWNLOADS: &str = "https://downloads.rclone.org";
 /// First version with every call we depend on (`job/batch`).
@@ -29,15 +31,15 @@ pub enum Located {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    #[error("could not download rclone: {0}")]
+    #[error("the download failed: {0}")]
     Download(String),
     #[error("the download was damaged or changed, so it was not installed")]
     Checksum,
-    #[error("rclone has no download for this computer")]
+    #[error("there is no download for this computer")]
     Unsupported,
-    #[error("could not save rclone: {0}")]
+    #[error("could not save the download: {0}")]
     Io(#[from] std::io::Error),
-    #[error("the downloaded rclone does not run")]
+    #[error("the downloaded program does not run")]
     DoesNotRun,
 }
 
@@ -106,11 +108,16 @@ fn number(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-fn http(base: &str, proxy: &Proxy) -> Result<reqwest::Client, InstallError> {
+pub(crate) fn http(
+    only_https: bool,
+    proxy: &Proxy,
+    redirects: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, InstallError> {
     let mut http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(30))
-        .https_only(base.starts_with("https:"));
+        .redirect(redirects)
+        .https_only(only_https);
     if let Some(url) = proxy.url() {
         let except = reqwest::NoProxy::from_string(&proxy.except);
         let proxy = reqwest::Proxy::all(url).map_err(failed)?;
@@ -119,9 +126,13 @@ fn http(base: &str, proxy: &Proxy) -> Result<reqwest::Client, InstallError> {
     http.build().map_err(failed)
 }
 
+pub(crate) fn client(base: &str, proxy: &Proxy) -> Result<reqwest::Client, InstallError> {
+    http(base.starts_with("https:"), proxy, Default::default())
+}
+
 /// The newest released version, such as `v1.76.1`.
 pub async fn latest(base: &str, proxy: &Proxy) -> Result<String, InstallError> {
-    newest(&http(base, proxy)?, base).await
+    newest(&client(base, proxy)?, base).await
 }
 
 async fn newest(http: &reqwest::Client, base: &str) -> Result<String, InstallError> {
@@ -143,7 +154,7 @@ pub async fn app_release(url: &str, proxy: &Proxy) -> Result<(String, String), I
         tag_name: String,
         html_url: String,
     }
-    let reply = get(&http(url, proxy)?, url).await?;
+    let reply = get(&client(url, proxy)?, url).await?;
     let text = reply.text().await.map_err(failed)?;
     let release: Release =
         serde_json::from_str(&text).map_err(|e| InstallError::Download(e.to_string()))?;
@@ -175,7 +186,7 @@ pub async fn install(
     progress: impl Fn(u64, Option<u64>),
 ) -> Result<RcloneBinary, InstallError> {
     let (os, arch) = platform().ok_or(InstallError::Unsupported)?;
-    let http = http(base, proxy)?;
+    let http = client(base, proxy)?;
     let version = newest(&http, base).await?;
     let name = format!("rclone-{version}-{os}-{arch}");
     let sums = get(&http, &format!("{base}/{version}/SHA256SUMS"))
@@ -192,8 +203,25 @@ pub async fn install(
         .ok_or(InstallError::Unsupported)?;
 
     std::fs::create_dir_all(managed)?;
-    let mut archive = tempfile::tempfile_in(managed)?;
-    let mut reply = get(&http, &format!("{base}/{version}/{archive_name}")).await?;
+    let url = format!("{base}/{version}/{archive_name}");
+    let archive = fetch(&http, &url, &expected, managed, progress).await?;
+    let new = unpack(archive, &format!("{name}/{EXE}"), managed, EXE)?;
+    let version = self::version(&new).await.ok_or(InstallError::DoesNotRun)?;
+    let path = managed.join(EXE);
+    replace(new, &path)?;
+    Ok(RcloneBinary { path, version })
+}
+
+/// Downloads a file without a name into `dir`, and compares it with `sum`.
+pub(crate) async fn fetch(
+    http: &reqwest::Client,
+    url: &str,
+    sum: &str,
+    dir: &Path,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<File, InstallError> {
+    let mut archive = tempfile::tempfile_in(dir)?;
+    let mut reply = get(http, url).await?;
     let total = reply.content_length();
     let (mut hash, mut done) = (Sha256::new(), 0);
     while let Some(chunk) = reply.chunk().await.map_err(failed)? {
@@ -206,18 +234,26 @@ pub async fn install(
         progress(done, total);
     }
     let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if actual != expected {
+    if actual != sum {
         return Err(InstallError::Checksum);
     }
+    Ok(archive)
+}
 
-    // Take one known file. Other names in the archive are never used as paths.
+/// Takes one known file. Other names in the archive are never used as paths.
+pub(crate) fn unpack(
+    archive: File,
+    name: &str,
+    dir: &Path,
+    exe: &str,
+) -> Result<TempPath, InstallError> {
     let bad = |e: zip::result::ZipError| InstallError::Download(e.to_string());
     let mut zip = zip::ZipArchive::new(archive).map_err(bad)?;
-    let entry = zip.by_name(&format!("{name}/{EXE}")).map_err(bad)?;
+    let entry = zip.by_name(name).map_err(bad)?;
     let mut new = tempfile::Builder::new()
         .prefix("new-")
-        .suffix(EXE)
-        .tempfile_in(managed)?;
+        .suffix(exe)
+        .tempfile_in(dir)?;
     std::io::copy(&mut entry.take(MAX_DOWNLOAD), new.as_file_mut())?;
     #[cfg(unix)]
     {
@@ -226,20 +262,23 @@ pub async fn install(
         new.as_file().set_permissions(mode)?;
     }
     // Close it first: Windows and Linux both refuse to run a file open for writing.
-    let new = new.into_temp_path();
-    let version = self::version(&new).await.ok_or(InstallError::DoesNotRun)?;
-    let (path, old) = (managed.join(EXE), managed.join("old"));
+    Ok(new.into_temp_path())
+}
+
+/// Puts the new program in the place of an older one.
+pub(crate) fn replace(new: TempPath, path: &Path) -> Result<(), InstallError> {
+    let old = path.with_file_name("old");
     // Windows does not replace a program that runs, but lets it be renamed.
     let _ = std::fs::remove_file(&old);
-    let moved = cfg!(windows) && std::fs::rename(&path, &old).is_ok();
-    if let Err(e) = new.persist(&path) {
+    let moved = cfg!(windows) && std::fs::rename(path, &old).is_ok();
+    if let Err(e) = new.persist(path) {
         if moved {
-            std::fs::rename(&old, &path)?;
+            std::fs::rename(&old, path)?;
         }
         return Err(e.error.into());
     }
     let _ = std::fs::remove_file(&old);
-    Ok(RcloneBinary { path, version })
+    Ok(())
 }
 
 async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, InstallError> {
@@ -248,12 +287,16 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<reqwest::Response, Ins
 }
 
 fn failed(e: reqwest::Error) -> InstallError {
-    // The useful part ("dns error", "timed out") is in the innermost cause.
-    let mut cause: &dyn std::error::Error = &e;
+    InstallError::Download(cause(&e))
+}
+
+/// The useful part ("dns error", "timed out") is in the innermost cause.
+pub(crate) fn cause(e: &reqwest::Error) -> String {
+    let mut cause: &dyn std::error::Error = e;
     while let Some(next) = cause.source() {
         cause = next;
     }
-    InstallError::Download(cause.to_string())
+    cause.to_string()
 }
 
 fn platform() -> Option<(&'static str, &'static str)> {

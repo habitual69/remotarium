@@ -1,4 +1,6 @@
 //! Job history, saved tasks, mounts, shares and settings, in SQLite.
+#[cfg(not(target_os = "android"))]
+use crate::downloads::{Download, DownloadId};
 use crate::{
     jobs::{Job, JobId},
     mounts::{MountId, MountSpec},
@@ -100,7 +102,9 @@ impl Store {
     fn prepare_days(&self) -> Result<(), StoreError> {
         self.db().execute_batch(
             "CREATE TABLE IF NOT EXISTS traffic (day TEXT PRIMARY KEY, sent INTEGER NOT NULL,
-                received INTEGER NOT NULL);",
+                received INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                data TEXT NOT NULL);",
         )?;
         let sql = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'days'";
         if self.db().query_row(sql, [], |r| r.get::<_, i64>(0))? > 0 {
@@ -274,6 +278,25 @@ impl Store {
     }
     pub fn delete_share(&self, id: ShareId) -> Result<(), StoreError> {
         self.remove("shares", id)
+    }
+
+    /// In the order they were added.
+    #[cfg(not(target_os = "android"))]
+    pub fn downloads(&self) -> Result<Vec<Download>, StoreError> {
+        let read = |(id, mut d): (_, Download)| {
+            d.id = id;
+            d
+        };
+        Ok(self.all("downloads")?.into_iter().map(read).collect())
+    }
+    /// Adds the download if its `id` is 0. Returns the id.
+    #[cfg(not(target_os = "android"))]
+    pub fn save_download(&self, d: &Download) -> Result<DownloadId, StoreError> {
+        self.put("downloads", d.id, d)
+    }
+    #[cfg(not(target_os = "android"))]
+    pub fn delete_download(&self, id: DownloadId) -> Result<(), StoreError> {
+        self.remove("downloads", id)
     }
 
     fn all<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<(i64, T)>, StoreError> {
