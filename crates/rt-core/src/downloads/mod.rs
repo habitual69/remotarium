@@ -13,15 +13,16 @@ use crate::{
 use ::base64::{Engine as _, engine::general_purpose::STANDARD};
 use aria2::{Engine, Program, What};
 use browser::Browser;
-use direct::{Direct, End, News, discard, free_name};
+use direct::{Direct, End, News, discard};
 use look::{Found, LookError};
+use relay::Relay;
 use rt_rc::{Client, RcError};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{Notify, watch},
@@ -34,6 +35,7 @@ pub mod aria2;
 pub mod browser;
 mod direct;
 pub mod look;
+mod relay;
 pub mod torrent;
 
 pub type DownloadId = i64;
@@ -43,8 +45,17 @@ const HISTORY: usize = 200;
 const SETTINGS_KEY: &str = "downloads";
 /// Magnet links that wait for others to tell what is in them.
 const MOST_MAGNETS: usize = 10;
+/// A download that ran for so long did not crash aria2, so others may join it.
+const CALM: Duration = Duration::from_secs(120);
 /// Space that is left free for everything else.
 const SPARE: i64 = 200 << 20;
+
+/// 16 characters that nobody can guess.
+fn random() -> std::io::Result<String> {
+    let mut all = [0; 8];
+    getrandom::fill(&mut all).map_err(std::io::Error::other)?;
+    Ok(all.iter().map(|b| format!("{b:02x}")).collect())
+}
 
 fn base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
@@ -191,7 +202,8 @@ pub struct Download {
     /// Tells whether the file changed since it was begun.
     #[serde(default)]
     tag: String,
-    /// The name of a direct download at the destination, while it may be there in part.
+    /// What it is called at the destination, while only a part of it may be there. Of the
+    /// others, the file or folder that a transfer brings.
     #[serde(default)]
     target: Option<String>,
     #[serde(default)]
@@ -271,12 +283,17 @@ enum Running {
     Found(Box<Result<Found, LookError>>),
     Aria2 {
         gid: String,
+        since: Instant,
+        /// Between aria2 and a server that gets secrets.
+        _relay: Option<Relay>,
     },
     Direct {
         stop: watch::Sender<bool>,
     },
     /// Looks for a free name and starts the move.
     Upload,
+    /// Removes what is left at the destination.
+    Discard,
 }
 
 struct State {
@@ -303,6 +320,8 @@ struct Inner {
     jobs: JobManager,
     data: PathBuf,
     state: Mutex<State>,
+    /// Held from looking for a free name until it is taken.
+    naming: tokio::sync::Mutex<()>,
     changed: watch::Sender<u64>,
     wake: Arc<Notify>,
     /// Told once aria2 has ended.
@@ -352,6 +371,7 @@ impl Downloads {
                 paused: false,
                 closing: false,
             }),
+            naming: tokio::sync::Mutex::default(),
             changed: watch::Sender::new(0),
             wake: Arc::default(),
             closed: watch::Sender::new(false),
@@ -673,6 +693,41 @@ impl Downloads {
         jobs.into_iter().find(|j| j.spec.from == from)
     }
 
+    /// A name for something that is not at the destination yet. It belongs to the download
+    /// from then on.
+    async fn reserve(
+        &self,
+        id: DownloadId,
+        to: &Location,
+        name: &str,
+        is_dir: bool,
+    ) -> Result<String, RcError> {
+        let _turn = self.0.naming.lock().await;
+        let name = self.free_name(id, to, name, is_dir).await?;
+        self.update(id, |d| d.target = Some(name.clone()));
+        Ok(name)
+    }
+
+    /// Only while `naming` is held.
+    async fn free_name(
+        &self,
+        id: DownloadId,
+        to: &Location,
+        name: &str,
+        is_dir: bool,
+    ) -> Result<String, RcError> {
+        let taken = |name: &str| {
+            let name = name.to_lowercase();
+            let s = self.state();
+            let mut others = s.list.iter().filter(|d| d.id != id && d.to == *to);
+            others.any(|d| {
+                let target = d.target.as_ref().filter(|_| !d.stage.is_finished());
+                target.is_some_and(|t| t.to_lowercase() == name)
+            })
+        };
+        direct::free_name(&self.0.client, to, name, is_dir, taken).await
+    }
+
     async fn free_space(&self, at: &Path) -> Option<i64> {
         let ready = matches!(*self.0.daemon.borrow(), DaemonState::Ready { .. });
         if !ready {
@@ -722,9 +777,12 @@ impl Downloads {
                 }
                 continue;
             };
+            // The folder has the last word, because rclone may not have been able to look.
+            let mut items = job.spec.items.iter();
+            let left = !job.left.is_empty() || items.any(|i| d.folder.join(&i.name).exists());
             let (stage, error) = match job.state {
                 s if !s.is_finished() => (Stage::Uploading, None),
-                JobState::Succeeded if job.left.is_empty() => (Stage::Done, None),
+                JobState::Succeeded if !left => (Stage::Done, None),
                 // It is started again below, or by the person.
                 _ if !d.moving => continue,
                 JobState::Succeeded => {
@@ -740,6 +798,10 @@ impl Downloads {
                     // Also when it was tried again from the list of transfers.
                     d.moving = stage == Stage::Uploading;
                     d.clean = stage == Stage::Done;
+                    if left && stage == Stage::Failed && job.state == JobState::Succeeded {
+                        // Another folder is needed the next time.
+                        d.target = None;
+                    }
                 });
             }
         }
@@ -749,7 +811,7 @@ impl Downloads {
         let with_aria2: Vec<_> = {
             let s = self.state();
             let gid = |(id, r): (&DownloadId, &Running)| match r {
-                Running::Aria2 { gid } => Some((*id, gid.clone())),
+                Running::Aria2 { gid, .. } => Some((*id, gid.clone())),
                 _ => None,
             };
             s.running.iter().filter_map(gid).collect()
@@ -890,8 +952,8 @@ impl Downloads {
             let upload = s
                 .list
                 .iter()
-                .find(|d| d.stage == Stage::Uploading && !on(&d.id));
-            if let Some(d) = upload.filter(|d| ready && !self.is_moving(d)).cloned() {
+                .find(|d| d.stage == Stage::Uploading && !on(&d.id) && !self.is_moving(d));
+            if let Some(d) = upload.filter(|_| ready).cloned() {
                 s.running.insert(d.id, Running::Upload);
                 drop(s);
                 let this = self.clone();
@@ -912,13 +974,19 @@ impl Downloads {
             if s.paused {
                 return;
             }
-            let working = |d: &&Download| on(&d.id) && d.stage != Stage::Uploading;
+            // Sharing goes on beside them, as it may take a day.
+            let working =
+                |d: &&Download| on(&d.id) && matches!(d.stage, Stage::Looking | Stage::Downloading);
             let busy: Vec<_> = s.list.iter().filter(working).collect();
             let magnets = busy.iter().filter(|d| d.is_magnet()).count();
             let places = busy.len() - magnets < usize::from(s.settings.at_once.max(1));
             // After a crash of aria2, one at a time shows which download causes it.
-            let suspect = busy.iter().any(|d| d.crashes > 0);
-            let alone = busy.iter().all(|d| d.direct);
+            let calm = |d: &Download| match s.running.get(&d.id) {
+                Some(Running::Aria2 { since, .. }) => since.elapsed() > CALM,
+                _ => d.direct,
+            };
+            let suspect = busy.iter().any(|d| d.crashes > 0 && !calm(d));
+            let alone = busy.iter().all(|d| calm(d));
             let has_aria2 = s.program.is_some();
             let may = |d: &&Download| {
                 let place = if d.is_magnet() {
@@ -1042,7 +1110,7 @@ impl Downloads {
             // aria2 writes in many places at once, and only its own notes tell where. Without
             // them, or if the file on the server is another one now, start over.
             let notes = d.folder.join(format!("{name}.aria2"));
-            let same = d.size == found.size && d.tag == found.tag;
+            let same = d.size == found.size && d.tag == found.tag && found.resumable;
             if !(notes.exists() && same) {
                 name = found.name.clone();
                 empty(&d.folder).map_err(io)?;
@@ -1065,21 +1133,35 @@ impl Downloads {
             let private = self.0.data.join("aria2");
             let program = Program {
                 binary,
-                proxy,
+                proxy: proxy.clone(),
                 private,
             };
             *engine = Some(Engine::start(&program).await.map_err(failed)?);
         }
         let Some(e) = engine else { return Ok(()) };
-        let mut gid = [0; 8];
-        getrandom::fill(&mut gid).map_err(|e| failed(e.to_string()))?;
-        let gid: String = gid.iter().map(|b| format!("{b:02x}")).collect();
+        let gid = random().map_err(|e| failed(e.to_string()))?;
+        let mut relay = None;
         let file;
         let (what, options) = match &d.source {
             Source::Link(_) => {
-                let n = settings.connections;
-                let options = aria2::web_options(&found.browser, &d.folder, &name, n);
-                (What::Address(&found.url), options)
+                let n = if found.resumable {
+                    settings.connections
+                } else {
+                    1
+                };
+                let web = found.url.starts_with("http");
+                if web && found.browser.has_secrets() {
+                    let r = Relay::start(found.clone(), proxy).await.map_err(io)?;
+                    let plain = Browser::default();
+                    let mut o = aria2::web_options(&r.url, &plain, &d.folder, &name, n);
+                    // This address is on this computer.
+                    o.insert("no-proxy".into(), "127.0.0.1".into());
+                    (What::Address(&relay.insert(r).url), o)
+                } else {
+                    let (url, b) = (&found.url, &found.browser);
+                    let o = aria2::web_options(url, b, &d.folder, &name, n);
+                    (What::Address(url), o)
+                }
             }
             Source::Magnet(m) => (What::Address(m), aria2::magnet_options(&d.folder)),
             Source::Torrent(text) => {
@@ -1094,7 +1176,12 @@ impl Downloads {
             }
         };
         e.add(&gid, what, options).await.map_err(failed)?;
-        self.state().running.insert(d.id, Running::Aria2 { gid });
+        let running = Running::Aria2 {
+            gid,
+            since: Instant::now(),
+            _relay: relay,
+        };
+        self.state().running.insert(d.id, running);
         self.update(d.id, |d| {
             // One that was paused just now is taken from aria2 at the next look.
             if d.stage == Stage::Looking && !d.is_magnet() {
@@ -1112,10 +1199,20 @@ impl Downloads {
         self.0.runtime.spawn(async move {
             let Source::Link(url) = &d.source else { return };
             // Something of an earlier try, if the app was closed in the middle.
-            this.discard_target(&d).await;
+            if !this.discard_target(&d).await {
+                this.state().running.remove(&d.id);
+                let why = "could not remove what an earlier try left at the destination";
+                this.update(d.id, |d| {
+                    if d.stage == Stage::Looking {
+                        (d.stage, d.error) = (Stage::Failed, Some(why.into()));
+                    }
+                });
+                return;
+            }
+            this.update(d.id, |d| d.target = None);
             let direct = Direct {
-                client: &this.0.client,
-                rclone: &this.0.rclone,
+                all: &this,
+                id: d.id,
                 proxy: &proxy,
                 url,
                 browser: &d.browser,
@@ -1124,8 +1221,8 @@ impl Downloads {
             };
             let news = |n: News| {
                 this.update(d.id, |d| match n {
-                    News::Begins(name, size) => {
-                        (d.target, d.name, d.size) = (Some(name.clone()), name, size);
+                    News::Begins { target, name, size } => {
+                        (d.target, d.name, d.size) = (Some(target), name, size);
                         if d.stage == Stage::Looking {
                             d.stage = Stage::Downloading;
                         }
@@ -1139,7 +1236,7 @@ impl Downloads {
                 _ => true,
             };
             this.state().running.remove(&d.id);
-            if let Ok(n) = end {
+            if let Ok((_, n)) = end {
                 this.count(n, [if d.to.is_local() { 0 } else { n }, n], 1);
             }
             this.update(d.id, |d| {
@@ -1147,9 +1244,9 @@ impl Downloads {
                     d.target = None;
                 }
                 match end {
-                    Ok(n) => {
+                    Ok((name, n)) => {
                         (d.stage, d.done, d.size) = (Stage::Done, n, Some(n));
-                        d.clean = true;
+                        (d.name, d.clean) = (name, true);
                     }
                     Err(_) if d.stage == Stage::Cancelled => {}
                     Err(End::Stopped) => (d.stage, d.done) = (Stage::Waiting, 0),
@@ -1172,6 +1269,26 @@ impl Downloads {
             .is_ok()
     }
 
+    /// Removes what a direct download left at the destination, once that can be reached.
+    fn discard_later(&self, d: &Download) {
+        self.state().running.insert(d.id, Running::Discard);
+        let (this, d) = (self.clone(), d.clone());
+        self.0.runtime.spawn(async move {
+            if this.discard_target(&d).await {
+                this.update(d.id, |d| d.target = None);
+            } else {
+                for _ in 0..60 {
+                    if this.state().closing {
+                        break;
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+            }
+            this.state().running.remove(&d.id);
+            this.touch();
+        });
+    }
+
     /// Starts the move from the own folder to the remote.
     async fn upload(&self, d: &Download) -> Result<(), String> {
         let mut items = vec![];
@@ -1187,8 +1304,13 @@ impl Downloads {
                 continue;
             }
             let meta = entry.metadata().map_err(|e| e.to_string())?;
+            // The rest of a folder follows the part that is there already.
+            let begun = meta.is_dir() && d.target.as_ref() == Some(&name);
             let new = loop {
-                match free_name(&self.0.client, &d.to, &name, meta.is_dir()).await {
+                if begun {
+                    break name.clone();
+                }
+                match self.reserve(d.id, &d.to, &name, meta.is_dir()).await {
                     Ok(n) => break n,
                     // rclone starts again by itself.
                     Err(RcError::Connection(_)) => sleep(Duration::from_secs(2)).await,
@@ -1221,12 +1343,23 @@ impl Downloads {
         let spec = JobSpec::new(JobKind::Move, from, items, d.to.clone());
         // Fails rather than replaces something that appeared just now.
         let consent = Consent::NOTHING_REPLACED;
+        let wanted = |d: &mut Download| d.stage == Stage::Uploading;
+        if self.update(d.id, wanted) != Some(true) {
+            return Ok(());
+        }
         let r = match self.job(d) {
             Some(old) => self.0.jobs.submit_again(old.id, spec, consent),
             None => self.0.jobs.submit(spec, consent),
         };
-        r.map_err(|e| e.to_string())?;
-        self.update(d.id, |d| d.moving = true);
+        let job = r.map_err(|e| e.to_string())?;
+        // It may have been stopped just now, when there was no transfer to stop yet.
+        let moving = |d: &mut Download| {
+            d.moving = d.stage == Stage::Uploading;
+            d.moving
+        };
+        if self.update(d.id, moving) != Some(true) {
+            self.0.jobs.stop(job);
+        }
         Ok(())
     }
 
@@ -1266,6 +1399,13 @@ impl Downloads {
         for d in done {
             let busy = self.state().running.contains_key(&d.id);
             if busy || self.job(&d).is_some_and(|j| !j.state.is_finished()) {
+                continue;
+            }
+            if d.direct && d.target.is_some() {
+                let ready = matches!(*self.0.daemon.borrow(), DaemonState::Ready { .. });
+                if ready && !self.state().closing {
+                    self.discard_later(&d);
+                }
                 continue;
             }
             // Only ever a folder that was made for this one download.

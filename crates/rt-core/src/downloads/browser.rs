@@ -69,7 +69,10 @@ const NOT_KEPT: [&str; 12] = [
 impl Browser {
     /// Whether it holds something that is forgotten when the app closes.
     pub fn has_secrets(&self) -> bool {
-        !(self.cookies.is_empty() && self.user.is_empty() && self.headers.is_empty())
+        self.has_login() || !(self.cookies.is_empty() && self.headers.is_empty())
+    }
+    pub(super) fn has_login(&self) -> bool {
+        !(self.user.is_empty() && self.password.is_empty())
     }
 
     pub fn agent(&self) -> &str {
@@ -110,7 +113,7 @@ impl Browser {
         };
         add("Referer", &self.referer);
         add("Cookie", &self.cookies);
-        if !self.user.is_empty() {
+        if self.has_login() {
             let login = format!("{}:{}", self.user, self.password);
             add(
                 "Authorization",

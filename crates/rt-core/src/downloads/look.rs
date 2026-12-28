@@ -65,7 +65,7 @@ pub fn address(text: &str) -> Result<Url, LookError> {
 
 /// Moves a login out of the address, which is saved and shown.
 pub fn split_login(url: &mut Url, browser: &mut Browser) {
-    if url.username().is_empty() {
+    if url.username().is_empty() && url.password().is_none() {
         return;
     }
     let plain = |t: &str| percent_decode_str(t).decode_utf8_lossy().into_owned();
@@ -75,18 +75,27 @@ pub fn split_login(url: &mut Url, browser: &mut Browser) {
     let _ = url.set_password(None);
 }
 
+/// A part of the file that was found before.
+pub(super) struct Rest<'a> {
+    pub from: u64,
+    /// The last byte that is wanted, or all.
+    pub to: Option<u64>,
+    /// Which file it was. Empty if the server didn't tell.
+    pub tag: &'a str,
+}
+
 /// Asks for the file, but reads none of it.
 pub async fn look(url: &str, browser: &Browser, proxy: &Proxy) -> Result<Found, LookError> {
     Ok(open(url, browser, proxy, None).await?.0)
 }
 
-/// Starts to read the file, or goes on after the first `from.0` bytes of the one that had the
-/// tag `from.1`. Anything else than the rest of that same file is an error.
+/// Starts to read the file, or only `rest` of it. Anything else than that part of that same
+/// file is an error.
 pub(super) async fn open(
     url: &str,
     browser: &Browser,
     proxy: &Proxy,
-    from: Option<(u64, &str)>,
+    rest: Option<Rest<'_>>,
 ) -> Result<(Found, Response), LookError> {
     // Redirects are followed here, because secrets must not go along to another site.
     let http = installer::http(false, proxy, reqwest::redirect::Policy::none());
@@ -101,11 +110,13 @@ pub(super) async fn open(
         let mut say = browser.at(&first, &now);
         jar.add_to(&mut say.cookies, &now);
         let mut request = http.get(now.clone()).headers(headers(&say)?);
-        match from {
-            Some((n, tag)) => {
-                request = request
-                    .header(RANGE, format!("bytes={n}-"))
-                    .header(IF_RANGE, tag);
+        match &rest {
+            Some(Rest { from, to, tag }) => {
+                let to = to.map_or(String::new(), |n| n.to_string());
+                request = request.header(RANGE, format!("bytes={from}-{to}"));
+                if !tag.is_empty() {
+                    request = request.header(IF_RANGE, *tag);
+                }
             }
             // The answer tells whether the server can go on in the middle.
             None if ranges => request = request.header(RANGE, "bytes=0-"),
@@ -126,11 +137,11 @@ pub(super) async fn open(
         }
         match status {
             // An empty file has no first byte.
-            StatusCode::RANGE_NOT_SATISFIABLE if from.is_none() && ranges => {
+            StatusCode::RANGE_NOT_SATISFIABLE if rest.is_none() && ranges => {
                 ranges = false;
                 continue;
             }
-            StatusCode::OK if from.is_some() => {
+            StatusCode::OK if rest.is_some() => {
                 return Err(LookError::Address("the file changed meanwhile".into()));
             }
             StatusCode::OK | StatusCode::PARTIAL_CONTENT => {}
@@ -151,7 +162,7 @@ pub(super) async fn open(
         let range = text(h, CONTENT_RANGE).unwrap_or_default();
         let start = range.strip_prefix("bytes ").and_then(|r| r.split_once('-'));
         let start = start.and_then(|(n, _)| n.trim().parse::<u64>().ok());
-        if part && start != Some(from.map_or(0, |f| f.0)) {
+        if part && start != Some(rest.as_ref().map_or(0, |r| r.from)) {
             return Err(LookError::Server(status.as_u16()));
         }
         let size = match part {
@@ -423,6 +434,13 @@ mod tests {
         split_login(&mut url, &mut b);
         assert_eq!(url.as_str(), "https://e.com/f");
         assert_eq!((b.user.as_str(), b.password.as_str()), ("me", "p@ss"));
+        // Some services want a key in place of the password, and no name.
+        let (mut url, mut b) = (address("https://:key@e.com/f").unwrap(), Browser::default());
+        split_login(&mut url, &mut b);
+        assert_eq!(url.as_str(), "https://e.com/f");
+        assert!(b.has_secrets());
+        let login = ("Authorization".to_owned(), "Basic OmtleQ==".to_owned());
+        assert!(b.all_headers().contains(&login));
         for bad in ["file:///c:/x", "javascript:1", "e.com/f", "C:/x", ""] {
             assert!(address(bad).is_err(), "{bad}");
         }

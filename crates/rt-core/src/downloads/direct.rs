@@ -1,18 +1,20 @@
 //! From a server straight to a remote, without a copy on this computer.
 use super::{
+    DownloadId, Downloads,
     browser::Browser,
-    look::{self, LookError},
+    look::{self, LookError, Rest},
 };
-use crate::{cli::Rclone, location::Location, proxy::Proxy, runner::Run};
+use crate::{location::Location, proxy::Proxy, runner::Run};
 use rt_rc::{Client, RcError};
+use serde_json::json;
 use std::time::{Duration, Instant};
 use tokio::{io::AsyncWriteExt, sync::watch, time::sleep};
 
 const TRIES: u32 = 5;
 
 pub struct Direct<'a> {
-    pub client: &'a Client,
-    pub rclone: &'a Rclone,
+    pub all: &'a Downloads,
+    pub id: DownloadId,
     pub proxy: &'a Proxy,
     pub url: &'a str,
     pub browser: &'a Browser,
@@ -30,35 +32,65 @@ pub enum End {
 
 /// Something that is known along the way.
 pub enum News {
-    /// The name at the destination, and the size.
-    Begins(String, Option<i64>),
+    Begins {
+        /// What it is called at the destination until it is complete.
+        target: String,
+        name: String,
+        size: Option<i64>,
+    },
     /// Bytes so far, and bytes a second.
     Sent(i64, f64),
 }
 
+/// Recognized later as ours, whatever became of the app meanwhile.
+fn part_name() -> std::io::Result<String> {
+    Ok(format!("remotarium-{}.part", super::random()?))
+}
+fn is_part(name: &str) -> bool {
+    let random = name.strip_prefix("remotarium-");
+    let random = random.and_then(|n| n.strip_suffix(".part"));
+    random.is_some_and(|n| n.len() == 16 && n.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 impl Direct<'_> {
-    /// Gives the number of bytes. If it fails, a part of the file may be at the destination.
+    /// Gives the name and the number of bytes. If it fails, a part of the file may be at the destination.
     pub async fn run(
         &self,
         mut stop: watch::Receiver<bool>,
         news: impl Fn(News),
-    ) -> Result<i64, End> {
+    ) -> Result<(String, i64), End> {
+        let client = &self.all.0.client;
         let opened = tokio::select! {
             r = look::open(self.url, self.browser, self.proxy, None) => r.map_err(End::Look)?,
             _ = stop.wait_for(|s| *s) => return Err(End::Stopped),
         };
         let (found, mut reply) = opened;
-        let name = free_name(self.client, self.to, &found.name, false).await;
-        let name = name.map_err(|e| End::Failed(e.to_string()))?;
-        news(News::Begins(name.clone(), found.size));
+        let odd = |e: RcError| End::Failed(e.to_string());
+        // Where a file can be renamed, it gets its name once it is complete. Other services
+        // show no file before all of it is there.
+        let info = client.info(&self.to.fs).await.map_err(odd)?;
+        let renames = info.features.get("Move") == Some(&true);
+        let (target, name) = if renames {
+            let part = part_name().map_err(|e| End::Failed(e.to_string()))?;
+            (part, found.name.clone())
+        } else {
+            let name = self.all.reserve(self.id, self.to, &found.name, false).await;
+            let name = name.map_err(odd)?;
+            (name.clone(), name)
+        };
+        let at = self.to.join(&target);
+        news(News::Begins {
+            target,
+            name: name.clone(),
+            size: found.size,
+        });
 
-        let at = self.to.join(&name);
         let mut args = vec!["rcat".to_owned()];
         if let Some(n) = found.size {
             args.extend(["--size".into(), n.to_string()]);
         }
         args.extend(["--".into(), at.full()]);
-        let mut rclone = self.rclone.clone();
+        let mut rclone = self.all.0.rclone.clone();
         if let Some(rate) = &self.limit {
             rclone.env.push(("RCLONE_BWLIMIT".into(), rate.clone()));
         }
@@ -107,8 +139,12 @@ impl Direct<'_> {
                 news(News::Sent(sent, 0.0));
                 let again = async {
                     sleep(Duration::from_millis(250 << tries)).await;
-                    let from = Some((sent as u64, found.tag.as_str()));
-                    look::open(self.url, self.browser, self.proxy, from).await
+                    let rest = Rest {
+                        from: sent as u64,
+                        to: None,
+                        tag: &found.tag,
+                    };
+                    look::open(self.url, self.browser, self.proxy, Some(rest)).await
                 };
                 let again = tokio::select! {
                     r = again => r,
@@ -150,35 +186,70 @@ impl Direct<'_> {
         // How much could be there, for whoever tidies up.
         news(News::Sent(sent, 0.0));
         end?;
-        match self.client.stat(&at.fs, &at.path).await {
+        match client.stat(&at.fs, &at.path).await {
             // Some remotes don't know sizes.
             Ok(Some(e)) if e.size >= 0 && e.size != sent => {
-                Err(End::Failed("the file did not arrive whole".into()))
+                return Err(End::Failed("the file did not arrive whole".into()));
             }
-            Ok(None) => Err(End::Failed("the file did not arrive".into())),
-            _ => Ok(sent),
+            Ok(None) => return Err(End::Failed("the file did not arrive".into())),
+            _ => {}
         }
+        if !renames {
+            return Ok((name, sent));
+        }
+        let name = self.name_it(&at, &name, sent).await.map_err(odd)?;
+        Ok((name, sent))
+    }
+
+    /// Gives the complete file at `part` its name, or a similar one that is free.
+    async fn name_it(&self, part: &Location, name: &str, size: i64) -> Result<String, RcError> {
+        let client = &self.all.0.client;
+        // Nobody else may take the name between these two calls.
+        let _turn = self.all.0.naming.lock().await;
+        let name = self.all.free_name(self.id, self.to, name, false).await?;
+        let to = self.to.join(&name);
+        let body = json!({ "srcFs": part.fs, "srcRemote": part.path,
+                           "dstFs": to.fs, "dstRemote": to.path });
+        if let Err(e) = client.raw("operations/movefile", body).await {
+            // Only the answer may have been lost.
+            let there = client.stat(&to.fs, &to.path).await;
+            if !matches!(there, Ok(Some(f)) if f.size == size) {
+                return Err(e);
+            }
+        }
+        Ok(name)
     }
 }
 
 /// Removes the beginning of a file that this app was sending. `most` is how much of it could
-/// be there: anything larger came from someone else.
+/// be there: anything larger came from someone else, unless the name is one of ours.
 pub(super) async fn discard(client: &Client, at: &Location, most: i64) -> Result<(), RcError> {
-    match client.stat(&at.fs, &at.path).await? {
-        Some(e) if !e.is_dir && (0..=most).contains(&e.size) => {
+    let ours = is_part(at.name());
+    match client.stat(&at.fs, &at.path).await {
+        Ok(Some(e)) if !e.is_dir && (ours || (0..=most).contains(&e.size)) => {
             client.operate("deletefile", &at.fs, &at.path).await?;
             Ok(())
         }
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        // Neither the folder nor the remote may be there any more.
+        Err(e)
+            if ["not found", "didn't find section"]
+                .iter()
+                .any(|t| e.to_string().contains(t)) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 
-/// `name`, or `name (2)` and so on if something is there already.
+/// `name`, or `name (2)` and so on if something is there already, or `taken`.
 pub(super) async fn free_name(
     client: &Client,
     to: &Location,
     name: &str,
     is_dir: bool,
+    taken: impl Fn(&str) -> bool,
 ) -> Result<String, RcError> {
     let (stem, end) = match name.rsplit_once('.') {
         Some((s, e)) if !is_dir && !s.is_empty() => (s, format!(".{e}")),
@@ -189,6 +260,9 @@ pub(super) async fn free_name(
             1 => name.to_owned(),
             n => format!("{stem} ({n}){end}"),
         };
+        if taken(&name) {
+            continue;
+        }
         let at = to.join(&name);
         match client.stat(&at.fs, &at.path).await {
             Ok(Some(_)) => {}

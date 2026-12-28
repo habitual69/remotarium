@@ -279,7 +279,11 @@ Postponed:
 - aria2 can only save to a disk, so a download has two steps: aria2 saves into a folder of its own, then a normal Move job sends it on — cost if wrong: disk space for as long as that takes; "Send straight to the remote" needs none
 - straight to the remote is our own request, piped into `rclone rcat --size`. rclone's `copyurl` can't: it fixes its headers when it starts and would send a site's cookies to the cloud as well — cost if wrong: `direct.rs`
 - if such a download fails, rclone is killed and never told that the input has ended, because it would store half a file as if it were whole — cost if wrong: none
-- the final address of a link is found before aria2 starts, because aria2 repeats cookies and passwords after every redirect, also to another site — cost if wrong: one more request for each start
+- the final address of a link is found before aria2 starts, because it may have another name, size or login — cost if wrong: one more request for each start
+- aria2 repeats cookies and passwords after every redirect, also to another site, and saves a sign-in page as if it were the file. So with secrets it gets an address on this computer (`relay.rs`), and our own requests behind it send them only where they belong — cost if wrong: `relay.rs`
+- a direct download is called `remotarium-….part` until it is complete, where the remote can rename files; elsewhere it has its name from the start, because such services show no file before all of it is there — cost if wrong: one more request for each
+- the folder of a torrent keeps its name at the destination when the upload is tried again, so that it isn't split over two — cost if wrong: `Download::target`
+- shared torrents don't take a place in the queue and end after a day, whatever the ratio — cost if wrong: one number in `aria2.rs`
 - cookies, passwords and own headers stay in memory only; after a restart the download asks for them — cost if wrong: people paste them twice
 - a page (`text/html`) in place of a file is never saved; it leads to the form for sign-ins — cost if wrong: people who want a web page can't get it this way
 - nothing on the remote is replaced: a name that is taken becomes "name (2)" — cost if wrong: two copies

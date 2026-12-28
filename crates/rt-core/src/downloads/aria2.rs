@@ -327,20 +327,34 @@ impl Status {
     }
 }
 
-/// What every web download is told.
-pub fn web_options(b: &Browser, dir: &Path, name: &str, connections: u8) -> Map<String, Value> {
+/// What every download from `url` is told.
+pub fn web_options(
+    url: &str,
+    b: &Browser,
+    dir: &Path,
+    name: &str,
+    connections: u8,
+) -> Map<String, Value> {
     let n = connections.clamp(1, 16).to_string();
     let headers = b.all_headers();
     let headers: Vec<_> = headers.iter().map(|(n, v)| format!("{n}: {v}")).collect();
-    let all = json!({
+    let mut all = object(json!({
         "dir": dir.to_string_lossy(), "out": name, "continue": "true",
         "auto-file-renaming": "false", "split": n, "max-connection-per-server": n,
         "min-split-size": "1M", "timeout": "30", "connect-timeout": "20", "max-tries": "5", "retry-wait": "5",
         "user-agent": b.agent(), "header": headers,
         // Neither may turn into other downloads behind the person's back.
         "follow-torrent": "false", "follow-metalink": "false",
-    });
-    object(all)
+    }));
+    if !url.starts_with("http") {
+        // FTP and SFTP know nothing of headers.
+        all.remove("header");
+        if b.has_login() {
+            all.insert("ftp-user".into(), b.user.as_str().into());
+            all.insert("ftp-passwd".into(), b.password.as_str().into());
+        }
+    }
+    all
 }
 
 /// What every torrent is told. `take` counts from 1, and is empty for all files.
@@ -355,7 +369,11 @@ pub fn torrent_options(dir: &Path, take: &[usize], ratio: Option<f32>) -> Map<St
         all.insert("select-file".into(), take.join(",").into());
     }
     match ratio.filter(|r| *r > 0.0) {
-        Some(r) => all.insert("seed-ratio".into(), format!("{r:.1}").into()),
+        Some(r) => {
+            // Nobody may want it, and it waits here for its remote.
+            all.insert("seed-time".into(), (24 * 60).to_string().into());
+            all.insert("seed-ratio".into(), format!("{r:.1}").into())
+        }
         None => all.insert("seed-time".into(), "0".into()),
     };
     all

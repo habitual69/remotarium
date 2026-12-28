@@ -13,6 +13,7 @@ use rt_core::{
     proxy::Proxy,
     store::Store,
 };
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -569,6 +570,194 @@ async fn secrets_are_asked_for_again_after_a_restart() {
     assert_eq!(all[0].stage, Stage::Paused);
 }
 
+impl World {
+    /// A download as an earlier run of the app left it. `set` replaces what was saved.
+    async fn found_again(self, url: &str, direct: bool, set: Value) -> (Self, DownloadId) {
+        let settings = Settings {
+            aria2: Some("none".into()),
+            ..self.all.settings()
+        };
+        self.all.set_settings(settings).unwrap();
+        self.all.set_paused(true);
+        let id = self.add(url, direct);
+        let mut saved = serde_json::to_value(self.all.get(id).unwrap()).unwrap();
+        for (key, value) in set.as_object().unwrap() {
+            saved[key] = value.clone();
+        }
+        let d: Download = serde_json::from_value(saved).unwrap();
+        self.store.save_download(&d).unwrap();
+        (self.restart(false).await, id)
+    }
+    /// The folder of a download on this computer.
+    fn folder(&self, id: DownloadId) -> PathBuf {
+        let name = format!("dätä/unfinished/remotarium-download-{id}");
+        self.env.dir.path().join(name)
+    }
+}
+
+#[tokio::test]
+async fn two_files_with_one_name_both_arrive() {
+    let (a, b) = (Arc::new(data(6 * MB)), Arc::new(vec![7; 6 * MB]));
+    let files = (a.clone(), b.clone());
+    let s = Server::start(move |r| {
+        let f = if r.path.starts_with("/v1") {
+            &files.0
+        } else {
+            &files.1
+        };
+        Reply::Slow(f.clone(), Duration::from_millis(8))
+    })
+    .await;
+    let w = World::new().await;
+    let ids = [
+        w.add(&s.url("/v1/app.bin"), true),
+        w.add(&s.url("/v2/App.bin"), true),
+    ];
+    for id in ids {
+        w.until(id, |d| d.done > MB as i64).await;
+    }
+    // Nothing looks complete before it is.
+    let now = w.arrived();
+    assert!(!now.iter().any(|n| n.ends_with(".bin")), "{now:?}");
+    let mut found = vec![];
+    for id in ids {
+        let d = w.ends(id).await;
+        assert_eq!(d.stage, Stage::Done, "{d:?}");
+        found.push(w.read(&d.name));
+    }
+    assert_eq!(w.arrived().len(), 2);
+    assert!(found == [(*a).clone(), (*b).clone()]);
+}
+
+#[tokio::test]
+async fn what_an_ended_app_left_on_the_remote_goes() {
+    let f = Arc::new(data(MB));
+    let s = Server::start(move |_| whole(&f)).await;
+    let part = "remotarium-0123456789abcdef.part";
+    // Of unknown size, so nothing tells how much of it could be there.
+    for stage in ["Waiting", "Failed"] {
+        let w = World::new().await;
+        w.env.file(&format!("remote/{part}"), &data(3 * MB));
+        w.env.file("remote/other.part", b"mine");
+        let set = json!({ "target": part, "stage": stage });
+        let (w, id) = w.found_again(&s.url("/a.bin"), true, set).await;
+        if stage == "Failed" {
+            w.all.remove(id);
+            for _ in 0..200 {
+                if w.all.get(id).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(w.all.get(id).is_none());
+            assert_eq!(w.arrived(), ["other.part"]);
+        } else {
+            assert_eq!(w.ends(id).await.stage, Stage::Done);
+            assert_eq!(w.arrived(), ["a.bin", "other.part"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_goes_on_into_the_same_folder() {
+    let fill = |at: PathBuf, names: &[&str]| {
+        std::fs::create_dir_all(&at).unwrap();
+        for name in names {
+            std::fs::write(at.join(name), name).unwrap();
+        }
+    };
+    let w = World::new().await;
+    let remote = |w: &World, name: &str| w.env.dir.path().join("remote").join(name);
+    fill(remote(&w, "Set"), &["mine"]);
+    let mut set = json!({ "stage": "Paused", "fetched": true, "name": "Set" });
+    let (w, id) = w
+        .found_again("https://e.invalid/x", false, set.clone())
+        .await;
+    fill(w.folder(id).join("Set"), &["a", "b"]);
+    w.all.resume(id);
+    let d = w.ends(id).await;
+    assert_eq!((d.stage, d.name.as_str()), (Stage::Done, "Set (2)"));
+    let saved = serde_json::to_value(&w.store.downloads().unwrap()[0]).unwrap();
+    assert_eq!(saved["target"], "Set (2)");
+
+    // The same, but the app ended when half of it was there.
+    set["target"] = "Set (2)".into();
+    let (w, id) = w.found_again("https://e.invalid/x", false, set).await;
+    fill(w.folder(id).join("Set (2)"), &["c"]);
+    w.all.resume(id);
+    assert_eq!(w.ends(id).await.stage, Stage::Done);
+    assert_eq!(w.arrived(), ["Set", "Set (2)"]);
+    assert_eq!(names(&remote(&w, "Set")), ["mine"]);
+    assert_eq!(names(&remote(&w, "Set (2)")), ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn an_upload_does_not_hold_up_older_ones() {
+    let w = World::new().await;
+    let set = json!({ "stage": "Paused", "fetched": true });
+    let (w, a) = w
+        .found_again("https://e.invalid/a", false, set.clone())
+        .await;
+    let (w, b) = w.found_again("https://e.invalid/b", false, set).await;
+    w.jobs.set_paused(true);
+    for id in [b, a] {
+        std::fs::create_dir_all(w.folder(id)).unwrap();
+        std::fs::write(w.folder(id).join(format!("{id}.bin")), b"x").unwrap();
+        w.all.resume(id);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    for id in [a, b] {
+        assert!(w.all.job(&w.all.get(id).unwrap()).is_some(), "{id}");
+    }
+}
+
+/// The server leads to another site only after aria2 has begun, as when a login ends.
+#[tokio::test]
+async fn aria2_never_takes_secrets_to_another_site() {
+    if aria2().is_none() {
+        return;
+    }
+    let f = Arc::new(data(12 * MB));
+    let file = f.clone();
+    let other = Server::start(move |_| whole(&file)).await;
+    let (to, file) = (other.url("/real.bin"), f.clone());
+    let counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    let first = Server::start(move |r| {
+        if !r.head.contains("cookie: sid=topsecret") {
+            return say(401, "");
+        }
+        let ends = r.path == "/ends.bin";
+        match counts[usize::from(ends)].fetch_add(1, SeqCst) {
+            i if ends && i > 0 => say(200, "Content-Type: text/html\r\n"),
+            i if i % 3 == 2 => say(302, &format!("Location: {to}\r\n")),
+            _ => whole(&file),
+        }
+    })
+    .await;
+    let w = World::new().await;
+    let mut new = w.new_link(&first.url("/ends.bin"), false);
+    new.browser = secret_browser();
+    let id = w.all.add(new.clone()).unwrap();
+    let d = w.ends(id).await;
+    assert_eq!(d.stage, Stage::Needs(Need::SignIn), "{d:?}");
+    new.source = Source::Link(first.url("/a.bin"));
+    let id = w.all.add(new).unwrap();
+    let d = w.ends(id).await;
+    assert_eq!(d.stage, Stage::Done, "{d:?}");
+    assert!(w.read("a.bin") == *f);
+    assert!(!other.seen().is_empty(), "nobody was sent there");
+    for r in other.seen() {
+        assert!(!r.head.contains("topsecret"), "{}", r.head);
+        assert!(!r.head.contains("authorization"), "{}", r.head);
+    }
+    let parts = first
+        .seen()
+        .iter()
+        .filter(|r| r.from.is_some_and(|n| n > 0))
+        .count();
+    assert!(parts >= 2, "{parts}");
+}
+
 // From here on with the real aria2.
 
 #[tokio::test]
@@ -802,6 +991,7 @@ async fn torrents_and_magnets() {
     // The whole file, shared afterwards until the person has enough.
     let settings = Settings {
         ratio: Some(5.0),
+        at_once: 1,
         ..w.all.settings()
     };
     w.all.set_settings(settings).unwrap();
@@ -810,6 +1000,11 @@ async fn torrents_and_magnets() {
     (new.source, new.files, new.name) = (source, Part::all(&t), Some(t.name));
     let id = w.all.add(new).unwrap();
     w.until(id, |d| d.stage == Stage::Sharing).await;
+    // Others don't wait for that.
+    let s = Server::start(|_| whole(&Arc::new(data(MB)))).await;
+    let other = w.add(&s.url("/other.bin"), false);
+    assert_eq!(w.ends(other).await.stage, Stage::Done);
+    assert_eq!(w.all.get(id).unwrap().stage, Stage::Sharing);
     w.all.stop_sharing(id);
     let d = w.ends(id).await;
     assert_eq!(

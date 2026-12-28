@@ -285,7 +285,8 @@ fn downloads(ui: &mut Ui, s: &mut State) {
         }
     });
     divide(ui);
-    let text = "Give parts of a torrent to others before it goes to your remote.";
+    let text =
+        "Give parts of a torrent to others, for a day at most, before it goes to your remote.";
     setting(ui, "Share torrents", text, |ui| {
         const ALL: [Option<f32>; 3] = [None, Some(1.0), Some(2.0)];
         let on = ALL.iter().position(|r| *r == old.ratio);
