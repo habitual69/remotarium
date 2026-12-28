@@ -23,11 +23,16 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 pub type JobId = i64;
 
 const POLL: Duration = Duration::from_millis(500);
+/// rclone answers at once how it is doing. Later than this, the answer was lost.
+const PATIENCE: Duration = Duration::from_secs(5);
 const MAX_RUNNING: usize = 2;
 const HISTORY: u32 = 200;
 const LIMIT_KEY: &str = "total_speed_limit";
@@ -657,14 +662,14 @@ impl JobManager {
             };
             if stop_now {
                 asked = true;
-                let _ = client.stop_job(started.jobid).await;
+                let _ = soon(client.stop_job(started.jobid)).await;
             }
-            match client.job_status(started.jobid).await {
+            match soon(client.job_status(started.jobid)).await {
                 // The same number after a restart belongs to some other job.
                 Ok(s) if s.execute_id != started.execute_id => return End::interrupted(),
                 Ok(s) => {
                     silent = 0;
-                    if let Ok(stats) = client.stats(&group).await {
+                    if let Ok(stats) = soon(client.stats(&group)).await {
                         self.update(id, |j| j.stats = stats);
                     }
                     if s.finished {
@@ -1114,6 +1119,12 @@ fn inputs(spec: &JobSpec, guard: &Guard) -> Vec<Map<String, Value>> {
         })
     });
     each.collect()
+}
+
+/// For questions that may be asked again.
+async fn soon<T>(answer: impl Future<Output = Result<T, RcError>>) -> Result<T, RcError> {
+    let lost = |_| RcError::Connection("no answer".into());
+    timeout(PATIENCE, answer).await.map_err(lost)?
 }
 
 fn now() -> u64 {

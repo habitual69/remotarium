@@ -162,6 +162,11 @@ impl Stage {
     pub fn is_finished(self) -> bool {
         matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
+    /// aria2 may work on it. A choice of the person ends that, and comes before whatever
+    /// aria2 still says.
+    fn with_aria2(self) -> bool {
+        matches!(self, Self::Looking | Self::Downloading | Self::Sharing)
+    }
     /// Uses the network now.
     pub fn is_running(self) -> bool {
         matches!(
@@ -794,6 +799,9 @@ impl Downloads {
             };
             if stage != d.stage {
                 self.update(d.id, |d| {
+                    if d.clean {
+                        return;
+                    }
                     (d.stage, d.error) = (stage, error);
                     // Also when it was tried again from the list of transfers.
                     d.moving = stage == Stage::Uploading;
@@ -842,10 +850,7 @@ impl Downloads {
                 let s = self.state();
                 s.paused || s.closing
             };
-            let wanted = matches!(
-                d.stage,
-                Stage::Looking | Stage::Downloading | Stage::Sharing
-            );
+            let wanted = d.stage.with_aria2();
             if held || !wanted {
                 e.remove(&gid).await;
                 self.state().running.remove(&id);
@@ -873,8 +878,10 @@ impl Downloads {
                     let why = status.error();
                     let need = (status.error_code == "24").then_some(Need::SignIn);
                     self.update(id, |d| {
-                        d.stage = need.map_or(Stage::Failed, Stage::Needs);
-                        d.error = Some(why);
+                        if d.stage.with_aria2() {
+                            d.stage = need.map_or(Stage::Failed, Stage::Needs);
+                            d.error = Some(why);
+                        }
                     });
                 }
                 _ if d.is_magnet() => {}
@@ -882,7 +889,8 @@ impl Downloads {
                     self.update(id, |d| {
                         d.done = status.completed_length;
                         d.speed = status.download_speed as f64;
-                        if status.seeder == "true" && d.size.is_none_or(|n| n <= d.done) {
+                        let all = status.seeder == "true" && d.size.is_none_or(|n| n <= d.done);
+                        if all && d.stage == Stage::Downloading {
                             d.stage = Stage::Sharing;
                             d.speed = 0.0;
                         }
@@ -900,6 +908,7 @@ impl Downloads {
             let _ = std::fs::remove_file(&file);
             let read = read.and_then(|b| Source::torrent(&b));
             self.update(d.id, |d| match read {
+                _ if !d.stage.with_aria2() => {}
                 Ok((source, t)) => {
                     d.source = source;
                     d.files = Part::all(&t);
@@ -920,7 +929,9 @@ impl Downloads {
             d.size = Some(done);
             d.fetched = true;
             d.crashes = 0;
-            d.stage = Stage::Uploading;
+            if d.stage.with_aria2() {
+                d.stage = Stage::Uploading;
+            }
         });
         self.count(done, [0, done], 0);
     }
@@ -1042,7 +1053,9 @@ impl Downloads {
             s.running.insert(d.id, running);
             drop(s);
             self.update(d.id, |d| {
-                (d.stage, d.error) = (Stage::Looking, None);
+                if d.stage == Stage::Waiting {
+                    (d.stage, d.error) = (Stage::Looking, None);
+                }
             });
         }
     }
@@ -1078,7 +1091,11 @@ impl Downloads {
             let found = match found {
                 Ok(f) => f,
                 Err(e) => {
-                    self.update(id, |d| d.not_found(&e));
+                    self.update(id, |d| {
+                        if d.stage == Stage::Looking {
+                            d.not_found(&e);
+                        }
+                    });
                     continue;
                 }
             };

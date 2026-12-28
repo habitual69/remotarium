@@ -262,7 +262,9 @@ impl World {
             if ok(&d) {
                 return d;
             }
-            assert!(start.elapsed() < Duration::from_secs(100), "stuck: {d:?}");
+            if start.elapsed() > Duration::from_secs(100) {
+                panic!("stuck: {d:?}, transfer: {:?}", self.all.job(&d));
+            }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }

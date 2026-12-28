@@ -86,6 +86,36 @@ async fn finished(m: &JobManager, id: JobId) -> Job {
     wait(m, id, |j| j.state.is_finished()).await
 }
 
+/// Never answers the first question of each kind that tells how a transfer is doing.
+struct Forgetful(Client, [AtomicUsize; 2]);
+
+impl Transport for Forgetful {
+    fn call(&self, path: &str, body: Value) -> CallFuture<'_> {
+        let path = path.to_owned();
+        Box::pin(async move {
+            let kinds = ["job/status", "core/stats"];
+            let kind = kinds.iter().position(|k| *k == path);
+            if kind.is_some_and(|i| self.1[i].fetch_add(1, SeqCst) == 0) {
+                std::future::pending::<()>().await;
+            }
+            self.0.raw(&path, body).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_does_not_hold_up_a_transfer() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let client = Client::new(Arc::new(Forgetful(d.client(), Default::default())));
+    let store = Arc::new(Store::in_memory().unwrap());
+    let m = JobManager::new(client, env.rclone.clone(), d.state(), store).unwrap();
+    env.file("src/a.txt", b"hello");
+    let s = spec(&env, JobKind::Copy, vec![item("a.txt", false)]);
+    let id = m.submit(s, Consent::NOTHING_REPLACED).unwrap();
+    assert_eq!(finished(&m, id).await.state, JobState::Succeeded);
+}
+
 #[tokio::test]
 async fn copies_files_and_folders_keeping_the_folder_name() {
     let env = Env::new();
