@@ -5,8 +5,8 @@ use crate::{
     dialogs::{self, Dialog},
     leaving, palette,
     screens::{
-        dashboard, files, frame, header, mounts, remotes, settings, setup, shares, shell, tasks,
-        tools, transfers,
+        dashboard, downloads, files, frame, header, mounts, remotes, settings, setup, shares,
+        shell, tasks, tools, transfers,
     },
     state::{Screen, State},
     theme::{self, Tokens},
@@ -193,6 +193,7 @@ impl eframe::App for App {
                 Screen::Dashboard | Screen::Files => {}
                 Screen::Remotes => remotes::show(ui, s),
                 Screen::Transfers => transfers::show(ui, s),
+                Screen::Downloads => downloads::show(ui, s),
                 Screen::Mounts => mounts::show(ui, s),
                 Screen::Shares => shares::show(ui, s),
                 Screen::Tasks => tasks::show(ui, s),

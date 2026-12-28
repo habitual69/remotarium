@@ -39,6 +39,7 @@ fn title(screen: Screen) -> &'static str {
         Screen::Files => "Files",
         Screen::Remotes => "Remotes",
         Screen::Transfers => "Transfers",
+        Screen::Downloads => "Downloads",
         Screen::Mounts => "Mounts",
         Screen::Shares => "Shares",
         Screen::Tasks => "Tasks",
@@ -126,6 +127,9 @@ fn new_menu(ui: &mut Ui, s: &mut State) {
         {
             s.screen = Screen::Files;
             s.transfer(s.active, JobKind::Copy, true);
+        }
+        if ui.button("Download from a link…").clicked() {
+            s.ask_download(None);
         }
         if ui.button("Create a task…").clicked() {
             s.screen = Screen::Tasks;

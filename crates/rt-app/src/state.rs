@@ -18,6 +18,7 @@ use rt_core::{
     cli::Rclone,
     commands::{RunId, RunState},
     daemon::DaemonState,
+    downloads::{Download, DownloadId, Stage},
     export::{self, Format},
     handover::{self, HandoverError},
     installer::{self, Located},
@@ -49,6 +50,7 @@ pub enum Screen {
     Files,
     Remotes,
     Transfers,
+    Downloads,
     Mounts,
     Shares,
     Tasks,
@@ -141,6 +143,10 @@ pub struct State {
     pub options_error: Option<String>,
     /// For the next start of rclone, after the password was changed.
     pub next_password: Option<String>,
+    /// aria2 is being installed: bytes so far, and of how many.
+    pub aria2_progress: Option<(u64, Option<u64>)>,
+    /// For pictures of the app.
+    pub pretend_downloads: Option<Vec<Download>>,
     pub tools: Tools,
     /// The search over everything, while it is open.
     pub palette: Option<Palette>,
@@ -161,6 +167,7 @@ pub struct State {
     seen_jobs: HashMap<JobId, JobState>,
     seen_mounts: HashMap<MountId, MountState>,
     seen_shares: HashMap<ShareId, ShareState>,
+    seen_downloads: HashMap<DownloadId, Stage>,
     next_tab: u64,
     was_ready: bool,
     /// Goes up whenever rclone is looked for anew, perhaps with other settings.
@@ -233,6 +240,8 @@ impl State {
             newer_app: None,
             encrypted: false,
             next_password: None,
+            aria2_progress: None,
+            pretend_downloads: None,
             options_error: None,
             tools: Tools::default(),
             palette: None,
@@ -248,6 +257,7 @@ impl State {
             seen_jobs: HashMap::new(),
             seen_mounts: HashMap::new(),
             seen_shares: HashMap::new(),
+            seen_downloads: HashMap::new(),
             next_tab: 2,
             was_ready: false,
             engine: 0,
@@ -317,11 +327,16 @@ impl State {
     }
 
     pub fn locate(&mut self) {
+        let downloads = self.core().map(|c| c.downloads.clone());
         self.phase = Phase::Locating;
         self.was_ready = false;
         self.engine += 1;
         let (setting, managed) = (self.rclone_setting(), self.data.join("rclone"));
         self.tasks.run(async move {
+            // Two of them would write to the same files.
+            if let Some(d) = downloads {
+                d.close().await;
+            }
             let found = installer::locate(setting, &managed).await;
             move |s: &mut Self| s.located(found)
         });
@@ -625,6 +640,8 @@ impl State {
         let known = jobs.iter().filter(|j| !core.jobs.cut_off().contains(&j.id));
         self.seen_jobs = known.map(|j| (j.id, j.state)).collect();
         self.was_ready = false;
+        core.downloads.set_proxy(self.proxy.clone());
+        self.seen_downloads.clear();
         self.phase = Phase::Running(Box::new(core));
         self.seen_runs.clear();
         self.tools.renew();
@@ -690,19 +707,23 @@ impl State {
         let (mounts, shares) = (core.mounts.list(), core.shares.list());
         let state = core.daemon_state.borrow().clone();
         let ready = matches!(state, DaemonState::Ready { .. });
-        let jobs = core.jobs.jobs();
+        let (jobs, downloads) = (core.jobs.jobs(), core.downloads.clone());
         let (mut refresh, mut ended) = (vec![], vec![]);
         for job in &jobs {
             let before = self.seen_jobs.insert(job.id, job.state);
             if before != Some(job.state) && job.state.is_finished() {
                 refresh.extend([job.spec.to.clone(), job.spec.from.clone()]);
                 // Of a schedule, only what went wrong for good is news.
-                if !job.spec.scheduled || !(job.again || job.state == JobState::Succeeded) {
+                let known = job.again || job.state == JobState::Succeeded;
+                // A download tells by itself how it went.
+                let own = downloads.owns(&job.spec.from);
+                if !own && !(job.spec.scheduled && known) {
                     ended.push(job);
                 }
             }
         }
         self.tell_about(&ended);
+        self.look_at_downloads();
         let missed = ended
             .iter()
             .find(|j| j.spec.scheduled && j.state != JobState::Succeeded);
@@ -755,6 +776,32 @@ impl State {
             self.load_places();
         }
         self.was_ready = ready;
+    }
+
+    /// Tells about downloads that ended or need something.
+    fn look_at_downloads(&mut self) {
+        let all = self.core().map(|c| c.downloads.list()).unwrap_or_default();
+        for d in all {
+            let before = self.seen_downloads.insert(d.id, d.stage);
+            if before.is_none_or(|b| b == d.stage) {
+                continue;
+            }
+            let why = sentence(d.error.as_deref().unwrap_or_default());
+            match d.stage {
+                Stage::Done => {
+                    self.tell("Downloaded", &d.name);
+                    self.refresh_place(&d.to);
+                    self.dashboard.days = None;
+                }
+                Stage::Failed => {
+                    self.tell("Not downloaded", &format!("{}\n{why}", d.name));
+                }
+                Stage::Needs(_) => {
+                    self.tell("A download needs you", &format!("{}\n{why}", d.name));
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Shows what a command changed.
@@ -850,6 +897,10 @@ impl State {
         match self.active_jobs() {
             0 => {}
             n => parts.push(format::count(n, "transfer")),
+        }
+        match self.active_downloads() {
+            0 => {}
+            n => parts.push(format::count(n, "download")),
         }
         match self.commands() {
             0 => {}
@@ -1403,7 +1454,8 @@ impl State {
 
     /// Whether quitting now would leave something unfinished.
     pub fn is_busy(&self) -> bool {
-        self.changing > 0 || self.active_jobs() > 0 || self.commands() > 0
+        let moving = self.active_jobs() > 0 || self.active_downloads() > 0;
+        self.changing > 0 || moving || self.commands() > 0
     }
 
     /// How many commands from the Tools screen run now.

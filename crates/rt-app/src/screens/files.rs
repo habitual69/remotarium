@@ -49,6 +49,7 @@ enum Act {
     /// `true` for the selected folder, `false` for the open one.
     Mount(bool),
     Share(bool),
+    Download,
     Hidden(bool),
     Export,
 }
@@ -147,6 +148,7 @@ fn act(s: &mut State, side: Side, act: Act) {
                 s.show_usage(&at);
             }
         }
+        Act::Download => s.ask_download(s.pane(side).tab().at.clone()),
         Act::Delete => s.ask_delete(side),
         Act::Rename => s.ask_name(side, true),
         Act::NewFolder => s.ask_name(side, false),
@@ -459,6 +461,9 @@ fn more(ui: &mut Ui, s: &State, side: Side, todo: &mut Option<Act>) {
             *todo = Some(Act::Compare);
         }
         ui.separator();
+        if ui.button("Download from a link to here…").clicked() {
+            *todo = Some(Act::Download);
+        }
         if !at.is_local() && ui.button("Mount this folder…").clicked() {
             *todo = Some(Act::Mount(false));
         }

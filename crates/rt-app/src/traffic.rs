@@ -71,7 +71,9 @@ impl State {
             }),
             None => self.core().map(|c| c.activity.speeds()).unwrap_or_default(),
         };
-        [jobs[0] + other[0], jobs[1] + other[1]]
+        let files = self.core().map(|c| c.downloads.speeds());
+        let files = files.unwrap_or_default();
+        [jobs[0] + other[0] + files[0], jobs[1] + other[1] + files[1]]
     }
 
     /// Files that are played, opened or saved on a drive now, then those that were.

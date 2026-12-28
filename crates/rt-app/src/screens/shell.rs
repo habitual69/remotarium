@@ -13,11 +13,12 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::Job};
 
-const NAV: [(Screen, &str, &str); 9] = [
+const NAV: [(Screen, &str, &str); 10] = [
     (Screen::Dashboard, icon::HOUSE, "Dashboard"),
     (Screen::Files, icon::FOLDER, "Files"),
     (Screen::Remotes, icon::CLOUD, "Remotes"),
     (Screen::Transfers, icon::ARROWS_DOWN_UP, "Transfers"),
+    (Screen::Downloads, icon::DOWNLOAD_SIMPLE, "Downloads"),
     (Screen::Mounts, icon::HARD_DRIVE, "Mounts"),
     (Screen::Shares, icon::SHARE_NETWORK, "Shares"),
     (Screen::Tasks, icon::CALENDAR_CHECK, "Tasks"),
@@ -96,6 +97,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
                 let count = match screen {
                     Screen::Transfers => s.active_jobs(),
+                    Screen::Downloads => s.active_downloads(),
                     Screen::Mounts => mounted,
                     Screen::Shares => s.shared(),
                     Screen::Tools => s.commands(),

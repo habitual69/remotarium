@@ -184,19 +184,26 @@ pub struct Download {
     /// Seconds since 1970.
     pub finished_at: Option<u64>,
     /// Its own folder for what is not complete.
+    #[serde(default)]
     folder: PathBuf,
     /// All of it is in the folder.
     pub fetched: bool,
     /// Tells whether the file changed since it was begun.
+    #[serde(default)]
     tag: String,
     /// The name of a direct download at the destination, while it may be there in part.
+    #[serde(default)]
     target: Option<String>,
+    #[serde(default)]
     crashes: u8,
     /// A transfer has it, and tells how it ends.
+    #[serde(default)]
     moving: bool,
     /// The folder is no longer needed.
+    #[serde(default)]
     clean: bool,
     /// Taken off the list as soon as the folder is gone.
+    #[serde(default)]
     hidden: bool,
 }
 
@@ -278,6 +285,10 @@ struct State {
     running: HashMap<DownloadId, Running>,
     settings: Settings,
     program: Option<(PathBuf, String)>,
+    /// The search for it has ended.
+    looked: bool,
+    /// Goes up with every search, so that an older one can't have the last word.
+    search: u32,
     proxy: Proxy,
     paused: bool,
     closing: bool,
@@ -335,6 +346,8 @@ impl Downloads {
                 running: HashMap::new(),
                 settings: settings.unwrap_or_default(),
                 program: None,
+                looked: false,
+                search: 0,
                 proxy: Proxy::default(),
                 paused: false,
                 closing: false,
@@ -363,10 +376,14 @@ impl Downloads {
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.0.changed.subscribe()
     }
-    /// How many are not finished, and don't wait for the person.
+    /// How many work now, or will without anyone's help.
     pub fn active(&self) -> usize {
-        let idle = |s: Stage| s.is_finished() || matches!(s, Stage::Needs(_) | Stage::Paused);
-        self.state().list.iter().filter(|d| !idle(d.stage)).count()
+        let s = self.state();
+        let goes = |d: &&Download| match d.stage {
+            Stage::Waiting => !s.paused && (d.direct || s.program.is_some()),
+            stage => stage.is_running(),
+        };
+        s.list.iter().filter(|d| !d.hidden).filter(goes).count()
     }
     /// Bytes a second, sent and received. Uploads after a download are counted as transfers.
     pub fn speeds(&self) -> [f64; 2] {
@@ -404,16 +421,38 @@ impl Downloads {
     pub fn program(&self) -> Option<(PathBuf, String)> {
         self.state().program.clone()
     }
+    /// For pictures of the app, which must not depend on what this computer has.
+    pub fn pretend_program(&self) {
+        let mut s = self.state();
+        s.search += 1;
+        (s.program, s.looked) = (Some(("aria2c".into(), "1.37.0".into())), true);
+    }
+    /// It was looked for, and is not there.
+    pub fn lacks_program(&self) -> bool {
+        let s = self.state();
+        s.looked && s.program.is_none()
+    }
     /// Where our own copy of aria2 is.
     pub fn managed(&self) -> PathBuf {
         self.0.data.join("aria2")
     }
     pub fn find_program(&self) {
         let this = self.clone();
+        let search = {
+            let mut s = self.state();
+            s.search += 1;
+            s.search
+        };
         self.0.runtime.spawn(async move {
             let chosen = this.settings().aria2;
             let found = aria2::locate(chosen, &this.managed()).await;
-            this.state().program = found;
+            {
+                let mut s = this.state();
+                if s.search != search {
+                    return;
+                }
+                (s.program, s.looked) = (found, true);
+            }
             this.touch();
         });
     }
@@ -496,7 +535,7 @@ impl Downloads {
         store.save_download(&d).map_err(|e| e.to_string())?;
         let id = d.id;
         s.list.insert(0, d);
-        let ended = s.list.iter().filter(|d| d.stage.is_finished() && !d.clean);
+        let ended = s.list.iter().filter(|d| d.is_over() && !d.clean);
         let old: Vec<_> = ended.skip(HISTORY).map(|d| d.id).collect();
         s.list
             .retain(|d| !old.contains(&d.id) || store.delete_download(d.id).is_err());
@@ -586,10 +625,19 @@ impl Downloads {
             self.0.jobs.stop(job.id);
         }
     }
-    /// Takes finished ones off the list, with what is left of failed ones.
+    /// Takes one off the list, with what is on this computer of it.
+    pub fn remove(&self, id: DownloadId) {
+        self.cancel(id);
+        self.hide(|d| d.id == id);
+    }
+    /// Takes complete and stopped ones off the list. Failed ones may still have files here
+    /// that never reached their remote.
     pub fn clear_finished(&self) {
+        self.hide(|d| d.is_over());
+    }
+    fn hide(&self, which: impl Fn(&Download) -> bool) {
         let mut s = self.state();
-        for d in s.list.iter_mut().filter(|d| d.stage.is_finished()) {
+        for d in s.list.iter_mut().filter(|d| which(d)) {
             (d.hidden, d.clean) = (true, true);
             // One that can't be written comes back at the next start.
             let _ = self.0.store.save_download(d);
@@ -619,7 +667,7 @@ impl Downloads {
 
     /// The transfer that takes this download to its remote. Found by its folder, because
     /// trying again gives it another number.
-    fn job(&self, d: &Download) -> Option<Job> {
+    pub fn job(&self, d: &Download) -> Option<Job> {
         let from = Location::local(&d.folder);
         let jobs = self.0.jobs.jobs();
         jobs.into_iter().find(|j| j.spec.from == from)
@@ -1086,12 +1134,18 @@ impl Downloads {
                 });
             };
             let end = direct.run(stopped, news).await;
+            let gone = match (&end, this.get(d.id)) {
+                (Err(_), Some(now)) => this.discard_target(&now).await,
+                _ => true,
+            };
             this.state().running.remove(&d.id);
             if let Ok(n) = end {
                 this.count(n, [if d.to.is_local() { 0 } else { n }, n], 1);
             }
             this.update(d.id, |d| {
-                d.target = None;
+                if gone {
+                    d.target = None;
+                }
                 match end {
                     Ok(n) => {
                         (d.stage, d.done, d.size) = (Stage::Done, n, Some(n));
@@ -1109,11 +1163,13 @@ impl Downloads {
         Running::Direct { stop }
     }
 
-    async fn discard_target(&self, d: &Download) {
-        if let Some(name) = &d.target {
-            let most = d.size.map_or(d.done, |n| n - 1);
-            discard(&self.0.client, &d.to.join(name), most).await;
-        }
+    /// Removes the beginning of a file at the destination. Whether nothing is left there.
+    async fn discard_target(&self, d: &Download) -> bool {
+        let Some(name) = &d.target else { return true };
+        let most = d.size.unwrap_or(d.done);
+        discard(&self.0.client, &d.to.join(name), most)
+            .await
+            .is_ok()
     }
 
     /// Starts the move from the own folder to the remote.
@@ -1290,6 +1346,17 @@ async fn work(inner: Weak<Inner>) {
 }
 
 impl Download {
+    /// Complete or stopped, with nothing left to keep.
+    pub fn is_over(&self) -> bool {
+        matches!(self.stage, Stage::Done | Stage::Cancelled)
+    }
+    pub fn is_torrent(&self) -> bool {
+        !matches!(self.source, Source::Link(_))
+    }
+    /// Something of it is on this computer.
+    pub fn has_files(&self) -> bool {
+        !self.direct && (self.done > 0 || self.fetched) && !self.is_over()
+    }
     fn is_magnet(&self) -> bool {
         matches!(self.source, Source::Magnet(_))
     }

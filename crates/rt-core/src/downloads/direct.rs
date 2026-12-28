@@ -37,7 +37,7 @@ pub enum News {
 }
 
 impl Direct<'_> {
-    /// Gives the number of bytes. Leaves nothing at the destination unless it is complete.
+    /// Gives the number of bytes. If it fails, a part of the file may be at the destination.
     pub async fn run(
         &self,
         mut stop: watch::Receiver<bool>,
@@ -147,28 +147,29 @@ impl Direct<'_> {
                 Err(e)
             }
         };
-        let end = match end {
-            Ok(()) => match self.client.stat(&at.fs, &at.path).await {
-                // Some remotes don't know sizes.
-                Ok(Some(e)) if e.size < 0 || e.size == sent => return Ok(sent),
-                Ok(_) => Err(End::Failed("the file did not arrive whole".into())),
-                Err(_) => return Ok(sent),
-            },
-            e => e,
-        };
-        discard(self.client, &at, sent).await;
-        end.map(|()| sent)
+        // How much could be there, for whoever tidies up.
+        news(News::Sent(sent, 0.0));
+        end?;
+        match self.client.stat(&at.fs, &at.path).await {
+            // Some remotes don't know sizes.
+            Ok(Some(e)) if e.size >= 0 && e.size != sent => {
+                Err(End::Failed("the file did not arrive whole".into()))
+            }
+            Ok(None) => Err(End::Failed("the file did not arrive".into())),
+            _ => Ok(sent),
+        }
     }
 }
 
 /// Removes the beginning of a file that this app was sending. `most` is how much of it could
 /// be there: anything larger came from someone else.
-pub(super) async fn discard(client: &Client, at: &Location, most: i64) {
-    if let Ok(Some(e)) = client.stat(&at.fs, &at.path).await
-        && !e.is_dir
-        && (0..=most).contains(&e.size)
-    {
-        let _ = client.operate("deletefile", &at.fs, &at.path).await;
+pub(super) async fn discard(client: &Client, at: &Location, most: i64) -> Result<(), RcError> {
+    match client.stat(&at.fs, &at.path).await? {
+        Some(e) if !e.is_dir && (0..=most).contains(&e.size) => {
+            client.operate("deletefile", &at.fs, &at.path).await?;
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 

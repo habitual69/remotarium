@@ -4,7 +4,9 @@ use crate::{
     folders::Folders,
     theme::{CONTROL, FIELD, Tokens, regular, semibold},
 };
-use eframe::egui::{self, Align2, AsIdSalt, ComboBox, Response, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{
+    self, Align2, AsIdSalt, ComboBox, Response, RichText, Role, TextEdit, Ui, WidgetInfo, vec2,
+};
 use egui_phosphor::regular as icon;
 use rt_forms::{Field, FieldKind, Values};
 
@@ -18,6 +20,11 @@ pub fn dropdown<'a>(id: impl AsIdSalt, chosen: impl Into<String>) -> ComboBox<'a
             ui.painter()
                 .text(rect.center(), middle, icon::CARET_DOWN, font, color);
         })
+}
+
+/// Tells a screen reader what a dropdown is for, where no label of its own does.
+pub fn named(r: &Response, name: &str) {
+    r.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, name));
 }
 
 /// Draws a field with its label, help and problem.

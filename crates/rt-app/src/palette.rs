@@ -24,6 +24,7 @@ enum Target {
     Place(Location),
     Task(TaskId),
     Command(String),
+    Download,
 }
 
 struct Entry {
@@ -40,11 +41,12 @@ pub fn fits(text: &str, words: &str) -> bool {
     words.split_whitespace().all(|w| text.contains(w))
 }
 
-const SCREENS: [(Screen, &str); 9] = [
+const SCREENS: [(Screen, &str); 10] = [
     (Screen::Dashboard, "Dashboard"),
     (Screen::Files, "Files"),
     (Screen::Remotes, "Remotes"),
     (Screen::Transfers, "Transfers"),
+    (Screen::Downloads, "Downloads"),
     (Screen::Mounts, "Mounts"),
     (Screen::Shares, "Shares"),
     (Screen::Tasks, "Tasks"),
@@ -75,6 +77,9 @@ impl State {
         for (screen, name) in SCREENS {
             all.push(new(name, "Go to", "", Target::Screen(screen)));
         }
+        let also = "web address url magnet torrent aria2";
+        let text = "Download from a link…";
+        all.push(new(text, "Start", also, Target::Download));
         for r in &self.places.remotes {
             let at = Location::remote(&r.name);
             all.push(new(&r.name, "Open", &r.kind, Target::Place(at)));
@@ -123,6 +128,7 @@ impl State {
                 self.run_task(id, false);
             }
             Target::Command(path) => self.open_command(&path),
+            Target::Download => self.ask_download(None),
         }
     }
 }

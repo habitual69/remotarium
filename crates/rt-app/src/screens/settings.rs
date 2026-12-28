@@ -1,18 +1,28 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
-    dialogs::{Dialog, Encrypt},
+    dialogs::{Dialog, Encrypt, download::agents, limit_box},
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
     theme::Tokens,
     widget::options::{Gauge, Look, Size},
     widgets::{
         glass::{GAP, block, divide, grid, heading, pair, picks, segments, setting, switch},
-        option_form::{error_text, input, labelled},
+        option_form::{dropdown, error_text, input, labelled, named},
     },
 };
 use eframe::egui::{Id, RichText, Role, ScrollArea, Slider, ThemePreference, Ui, WidgetInfo, vec2};
 use egui_phosphor::regular as icon;
-use rt_core::proxy::Proxy;
+use rt_core::{
+    downloads::{Settings, aria2, browser::AGENTS},
+    proxy::Proxy,
+};
+use std::path::PathBuf;
+
+/// How people get aria2 where it has no download of its own.
+pub const GET_ARIA2: &str = match cfg!(target_os = "macos") {
+    true => "brew install aria2",
+    false => "sudo apt install aria2",
+};
 
 pub const THEME_KEY: &str = "theme";
 
@@ -97,6 +107,12 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             }
         });
         block(ui, |ui| {
+            let about = "Links, magnets and torrents that go to your remotes.";
+            card(ui, icon::DOWNLOAD_SIMPLE, "Downloads", about, |ui| {
+                downloads(ui, s);
+            });
+        });
+        block(ui, |ui| {
             let about = "Added to every command. Most people leave this empty.";
             let title = "Options for everything that rclone does";
             card(ui, icon::SLIDERS_HORIZONTAL, title, about, |ui| {
@@ -170,6 +186,141 @@ fn desktop_widget(ui: &mut Ui, s: &mut State) {
     if o != s.widget.options {
         s.set_widget(o);
     }
+}
+
+fn downloads(ui: &mut Ui, s: &mut State) {
+    let Some(core) = s.core().map(|c| c.downloads.clone()) else {
+        return;
+    };
+    let old = core.settings();
+    let mut new = old.clone();
+    let text = match core.program() {
+        Some((path, version)) => format!("Uses aria2 {version}, {}", path.display()),
+        None if s.aria2_progress.is_some() => "Installing aria2…".into(),
+        None if old.aria2.is_some() => "The program that you chose is not aria2.".into(),
+        None => match aria2::CAN_INSTALL {
+            true => "aria2 is not on this computer.".into(),
+            false => format!("aria2 is not on this computer. Get it with: {GET_ARIA2}"),
+        },
+    };
+    setting(ui, "Program", &text, |ui| {
+        if ui.button("Choose another aria2…").clicked() {
+            pick(s, "Choose aria2c", false, |d, p| d.aria2 = Some(p));
+        }
+        if old.aria2.is_some() && ui.button("Find aria2 automatically").clicked() {
+            new.aria2 = None;
+        }
+        let ready = s.aria2_progress.is_none() && core.lacks_program();
+        if ready && aria2::CAN_INSTALL && ui.button("Install aria2").clicked() {
+            new.aria2 = None;
+            s.install_aria2();
+        }
+    });
+    divide(ui);
+    let text = match &old.folder {
+        Some(f) => format!("Files wait in {} until they are complete.", f.display()),
+        None => "Files wait next to Remotarium's own data until they are complete.".into(),
+    };
+    setting(ui, "Unfinished files", &text, |ui| {
+        if ui.button("Choose another folder…").clicked() {
+            let title = "Choose a folder for unfinished files";
+            pick(s, title, true, |d, p| d.folder = Some(p));
+        }
+        if old.folder.is_some() && ui.button("Use the usual one").clicked() {
+            new.folder = None;
+        }
+    });
+    divide(ui);
+    let number = |ui: &mut Ui, id: &str, now: &mut u8, all: &[u8]| {
+        let list = dropdown(id, now.to_string()).show_ui(ui, |ui| {
+            for n in all {
+                ui.selectable_value(now, *n, n.to_string());
+            }
+        });
+        named(&list.response, id);
+    };
+    setting(
+        ui,
+        "Downloads at once",
+        "The others wait for their turn.",
+        |ui| {
+            number(
+                ui,
+                "Downloads at once",
+                &mut new.at_once,
+                &[1, 2, 3, 4, 5, 8, 10],
+            );
+        },
+    );
+    divide(ui);
+    let text = "More are often faster. Some servers refuse too many.";
+    setting(ui, "Connections for each file", text, |ui| {
+        number(
+            ui,
+            "Connections for each file",
+            &mut new.connections,
+            &[1, 2, 4, 8, 16],
+        );
+    });
+    divide(ui);
+    let text = "For everything that aria2 downloads, together.";
+    setting(ui, "Speed limit for downloads", text, |ui| {
+        let r = match limit_box(ui, "download_limit", old.limit.as_deref()) {
+            Ok((r, rate)) => {
+                new.limit = rate;
+                r
+            }
+            Err(r) => r,
+        };
+        named(&r, "Speed limit for downloads");
+    });
+    divide(ui);
+    let text = "Some servers give files only to browsers that they know.";
+    setting(ui, "Browser that servers see", text, |ui| {
+        let id = Id::unique("own_agent");
+        let known = new.agent.is_empty() || AGENTS.iter().any(|(_, a)| *a == new.agent);
+        let mut own = ui.data(|d| d.get_temp(id)).unwrap_or(!known);
+        if agents(ui, &mut new.agent, &mut own) {
+            ui.data_mut(|d| d.insert_temp(id, own));
+        }
+    });
+    divide(ui);
+    let text = "Give parts of a torrent to others before it goes to your remote.";
+    setting(ui, "Share torrents", text, |ui| {
+        const ALL: [Option<f32>; 3] = [None, Some(1.0), Some(2.0)];
+        let on = ALL.iter().position(|r| *r == old.ratio);
+        let texts = ["Off", "As much as I got", "Twice as much"];
+        if let Some(i) = segments(ui, &texts, on.unwrap_or_default()) {
+            new.ratio = ALL[i];
+        }
+    });
+    if new != old
+        && let Err(e) = core.set_settings(new)
+    {
+        s.notify(e.to_string());
+    }
+}
+
+/// Asks for a program or a folder, and saves it in the settings for downloads.
+fn pick(s: &State, title: &'static str, folder: bool, set: fn(&mut Settings, PathBuf)) {
+    s.tasks.run(async move {
+        let dialog = rfd::AsyncFileDialog::new().set_title(title);
+        let picked = match folder {
+            true => dialog.pick_folder().await,
+            false => dialog.pick_file().await,
+        };
+        move |s: &mut State| {
+            let core = s.core().map(|c| c.downloads.clone());
+            let (Some(core), Some(p)) = (core, picked) else {
+                return;
+            };
+            let mut new = core.settings();
+            set(&mut new, p.path().to_path_buf());
+            if let Err(e) = core.set_settings(new) {
+                s.notify(e.to_string());
+            }
+        }
+    });
 }
 
 fn data(ui: &mut Ui, s: &State) {

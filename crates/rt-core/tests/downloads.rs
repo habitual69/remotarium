@@ -527,7 +527,10 @@ async fn pages_and_missing_files_are_not_saved() {
     let id = w.add(&s.url("/x"), true);
     assert_eq!(w.ends(id).await.stage, Stage::Failed);
     assert_eq!(w.arrived(), [""; 0]);
+    // What failed stays until someone has seen to it.
     w.all.clear_finished();
+    assert_eq!(w.all.list().len(), 2);
+    w.all.remove(id);
     assert_eq!(w.all.list().len(), 1);
 }
 

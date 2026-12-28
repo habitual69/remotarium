@@ -1,5 +1,6 @@
 pub mod compare;
 pub mod dashboard;
+pub mod downloads;
 pub mod files;
 pub mod frame;
 pub mod header;

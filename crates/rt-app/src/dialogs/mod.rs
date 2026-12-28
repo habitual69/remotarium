@@ -19,6 +19,7 @@ use egui_phosphor::regular as icon;
 use jiff::{ZonedDateTime, civil::Date};
 use mounts::Form;
 use rt_core::{
+    downloads::{DownloadId, Part},
     export::Format,
     import::Imported,
     jobs::{Consent, JobSpec},
@@ -38,6 +39,7 @@ pub use encrypt::Encrypt;
 pub use handover::Handover;
 
 pub mod command;
+pub mod download;
 pub mod encrypt;
 pub mod handover;
 pub mod mounts;
@@ -85,6 +87,17 @@ pub enum Dialog {
         id: ShareId,
         name: String,
     },
+    Download(Box<download::Form>),
+    /// Which files of a magnet link to take.
+    DownloadFiles {
+        id: DownloadId,
+        name: String,
+        files: Vec<Part>,
+    },
+    RemoveDownload {
+        id: DownloadId,
+        name: String,
+    },
     Mount(Box<Form>),
     Unmount {
         id: MountId,
@@ -124,6 +137,8 @@ pub enum Dialog {
         transfers: bool,
         /// Files that mounted drives still have to upload. `None` if rclone can't tell.
         uploads: Option<u64>,
+        /// Downloads that are not complete, and how many of them can't go on later.
+        downloads: (usize, usize),
         /// Commands from the Tools screen.
         commands: usize,
         /// Folders that others can use now.
@@ -206,6 +221,10 @@ enum Done {
     Handover,
     SaveMount,
     SaveShare,
+    Download,
+    TakeFiles,
+    OpenTorrent,
+    InstallAria2,
     SaveSchedule {
         remove: bool,
     },
@@ -231,6 +250,7 @@ enum Done {
 const SIDE: f32 = 24.0;
 
 pub fn show(ctx: &Context, s: &mut State) {
+    s.look_at_links(ctx);
     let Some(dialog) = &mut s.dialog else { return };
     if let Dialog::Transfer(d) = dialog
         && !d.ask
@@ -321,6 +341,10 @@ fn apply(s: &mut State, done: Done) {
         }
         Done::SaveMount => s.save_mount(),
         Done::SaveShare => s.save_share(),
+        Done::Download => s.save_download(),
+        Done::TakeFiles => s.take_files(),
+        Done::OpenTorrent => s.pick_torrent(),
+        Done::InstallAria2 => s.install_aria2(),
         Done::SaveSchedule { remove } => s.save_schedule(remove),
         Done::AskSchedule { id, day } => s.ask_schedule(id, day),
         Done::Back => {
@@ -370,6 +394,7 @@ fn apply(s: &mut State, done: Done) {
                 Dialog::RemoveTask { id, .. } => s.remove_task(id),
                 Dialog::RemoveMount { id, .. } => s.remove_mount(id),
                 Dialog::RemoveShare { id, .. } => s.remove_share(id),
+                Dialog::RemoveDownload { id, .. } => s.remove_download(id),
                 Dialog::Unmount { id, .. } => {
                     s.unmount(id, done == Done::Unmount { now: true });
                 }
@@ -479,6 +504,14 @@ fn body(
         Dialog::Handover(d) => handover::show(ui, d, first),
         Dialog::Mount(d) => mounts::form(ui, d, folders, first),
         Dialog::Share(d) => shares::form(ui, d, folders, first),
+        Dialog::Download(d) => download::form(ui, d, folders, first),
+        Dialog::DownloadFiles { name, files, .. } => download::choosing(ui, name, files),
+        Dialog::RemoveDownload { name, .. } => {
+            title(ui, &format!("Stop downloading {name}?"));
+            ui.label("What is here of it so far is deleted. Your remote is not touched.");
+            let done = buttons(ui, |ui| danger_button(ui, "Stop and delete").clicked());
+            choose(done, Done::Remove)
+        }
         Dialog::Schedule(d) => schedule::show(ui, d, now),
         Dialog::RemoveShare { name, .. } => {
             title(ui, &format!("Remove the share {name}?"));
@@ -608,11 +641,13 @@ fn body(
         Dialog::Quit {
             transfers,
             uploads,
+            downloads,
             commands,
             shares,
             schedules,
         } => {
-            let unfinished = *transfers || *commands > 0 || *uploads != Some(0);
+            let busy = *transfers || *commands > 0 || downloads.0 > 0;
+            let unfinished = busy || *uploads != Some(0);
             title(
                 ui,
                 if unfinished {
@@ -633,6 +668,17 @@ fn body(
             }
             if *transfers {
                 ui.label("Transfers stop, and you can resume them the next time you open Remotarium. A delete or rename that is still running may be left half done.");
+            }
+            if downloads.0 > 0 {
+                let n = format::count(downloads.0, "download");
+                let over = match downloads.1 {
+                    0 => String::new(),
+                    n if n == downloads.0 => ", from the start".into(),
+                    n => format!(", {n} of them from the start"),
+                };
+                ui.label(format!(
+                    "Not complete: {n}. They go on the next time you open Remotarium{over}."
+                ));
             }
             if *commands > 0 {
                 let n = format::count(*commands, "command");

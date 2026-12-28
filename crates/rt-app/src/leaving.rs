@@ -54,6 +54,10 @@ impl State {
         }
         let core = self.core().cloned();
         let transfers = self.changing > 0 || self.active_jobs() > 0;
+        let all = self.downloads();
+        let open = all.iter().filter(|d| d.stage.is_running());
+        let straight = open.clone().filter(|d| d.direct).count();
+        let downloads = (self.active_downloads(), straight);
         let commands = self.commands();
         self.tasks.run(async move {
             let uploads = match &core {
@@ -68,11 +72,13 @@ impl State {
                     schedule.is_some_and(|s| s.is_live(&now))
                 };
                 let schedules = s.saved.iter().filter(on).count();
-                if transfers || uploads != Some(0) || commands + shares + schedules > 0 {
+                let busy = transfers || downloads.0 > 0;
+                if busy || uploads != Some(0) || commands + shares + schedules > 0 {
                     s.show_window();
                     s.show(Dialog::Quit {
                         transfers,
                         uploads,
+                        downloads,
                         commands,
                         shares,
                         schedules,
@@ -176,6 +182,7 @@ pub async fn tidy(core: Option<Core>, wizard: Option<RemoteWizard>) {
     core.clock.stop();
     core.watcher.stop();
     core.commands.stop_all().await;
+    core.downloads.close().await;
     core.streams.stop_all().await;
     core.shares.stop_all().await;
     // A drive that does not go by itself goes with rclone.

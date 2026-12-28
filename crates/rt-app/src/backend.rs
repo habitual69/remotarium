@@ -6,6 +6,7 @@ use rt_core::{
     cli::Rclone,
     commands::Commands,
     daemon::{Daemon, DaemonState},
+    downloads::Downloads,
     files::FileOps,
     jobs::JobManager,
     mounts::Mounts,
@@ -148,6 +149,7 @@ pub struct Core {
     pub daemon_state: watch::Receiver<DaemonState>,
     pub files: FileOps,
     pub jobs: JobManager,
+    pub downloads: Downloads,
     pub remotes: Remotes,
     pub mounts: Mounts,
     pub streams: Streams,
@@ -204,6 +206,10 @@ impl Core {
         let shares = Shares::new(client.clone(), d, saved, secrets)?;
         let (d, saved) = (daemon_state.clone(), store.clone());
         let jobs = JobManager::new(client.clone(), rclone.clone(), d, saved)?;
+        let (d, saved) = (daemon_state.clone(), store.clone());
+        let (c, r) = (client.clone(), rclone.clone());
+        let downloads = Downloads::new(c, r, d, saved, jobs.clone(), data)?;
+        tasks.repaint_on(downloads.changes());
         let clock = tasks
             .handle
             .spawn(Scheduler::new(store.clone(), jobs.clone()).run());
@@ -236,6 +242,7 @@ impl Core {
             client,
             daemon_state,
             jobs,
+            downloads,
             daemon,
         })
     }
