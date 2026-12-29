@@ -3,7 +3,7 @@
 //! A tiny damaged file can ask for more memory than there is, which ends a program written in
 //! Rust, or keep a decoder busy for hours. Here that ends only the helper. It gets the file
 //! through its input and gives plain pixels back, and it ends when nobody waits for it.
-use super::{page, picture};
+use super::{page, picture, player};
 use eframe::egui::ColorImage;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -74,9 +74,26 @@ unsafe impl GlobalAlloc for Limited {
 
 // The helper
 
-/// Does the work of the helper if this program was started for that. Must come first in `main`.
+/// Keeps Windows from opening a black window for a helper.
+pub(super) fn hidden(c: &mut std::process::Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(c, 0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
+/// Does the work of a helper if this program was started for that. Must come first in `main`.
 pub fn serve() -> bool {
-    if std::env::args_os().nth(1).is_none_or(|a| a != ARGUMENT) {
+    let Some(argument) = std::env::args_os().nth(1) else {
+        return false;
+    };
+    if argument == player::ARGUMENT {
+        // It ends when the app does, which is no error.
+        let _ = player::serve();
+        // mpv may still have threads that do something.
+        std::process::exit(0);
+    }
+    if argument != ARGUMENT {
         return false;
     }
     MOST.store(MEMORY, Ordering::Relaxed);
@@ -173,8 +190,7 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        hidden(c.as_std_mut());
         let mut child = c
             .spawn()
             .map_err(|e| format!("could not start the helper that reads files: {e}"))?;

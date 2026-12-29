@@ -232,7 +232,7 @@ pub fn text(bytes: &[u8]) -> Option<String> {
 }
 
 /// How a picture must be turned to stand upright.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
     /// Quarters of a circle, clockwise.
     pub quarters: u8,

@@ -5,6 +5,7 @@ use crate::{
     peek::Turn,
     proxy::Proxy,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_ulong, c_void},
     path::{Path, PathBuf},
@@ -163,6 +164,7 @@ pub struct Mpv(Arc<Loaded>);
 struct Loaded {
     f: Functions,
     version: String,
+    path: PathBuf,
 }
 
 impl Mpv {
@@ -205,11 +207,19 @@ impl Mpv {
         core.destroy();
         let version = version.trim_start_matches("mpv ").trim_start_matches('v');
         let version = version.to_owned();
-        Ok(Self(Arc::new(Loaded { f, version })))
+        Ok(Self(Arc::new(Loaded {
+            f,
+            version,
+            path: path.to_owned(),
+        })))
     }
 
     pub fn version(&self) -> &str {
         &self.0.version
+    }
+    /// The one that works.
+    pub fn path(&self) -> &Path {
+        &self.0.path
     }
     /// Whether photos that phones made come out whole.
     pub fn joins_tiles(&self) -> bool {
@@ -381,7 +391,7 @@ impl<'a> Core<'a> {
 }
 
 /// What to show, and how.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Open {
     /// A full path, or an address of our own rclone.
     pub address: String,
@@ -396,7 +406,7 @@ pub struct Open {
     pub room: [usize; 2],
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Playing {
     /// In seconds.
     pub at: f64,

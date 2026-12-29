@@ -8,10 +8,11 @@ use eframe::egui::{Context, Event, Key, Modifiers, ViewportId};
 use film::Film;
 use page::Pages;
 use picture::Picture;
+use player::Player;
 use rt_core::{
     installer::InstallError,
     location::Location,
-    mpv::{self, Mpv, MpvError, Open, Player},
+    mpv::{self, Mpv, MpvError, Open},
     peek::{self, Kind, LIMIT, Much, Turn},
     streams::Streams,
 };
@@ -24,6 +25,7 @@ pub use view::show;
 pub mod film;
 pub mod page;
 pub mod picture;
+pub mod player;
 mod view;
 pub mod worker;
 
@@ -212,6 +214,7 @@ impl State {
             move |s: &mut Self| {
                 let ctx = s.tasks.context().clone();
                 let (volume, silent, room) = (s.volume(), s.silent, s.peek_room);
+                let exe = s.decoder.clone();
                 let mpv = match &s.mpv {
                     Found::Ready(m) => Some(m.clone()),
                     _ => None,
@@ -233,8 +236,10 @@ impl State {
                             paused: false,
                         };
                         let tell = move || ctx.request_repaint_of(ViewportId::ROOT);
-                        let player = Player::open(&mpv, open, tell);
-                        Shown::Film(Box::new(Film::new(player, photo, turn, volume)))
+                        match Player::open(&exe, &mpv, open, tell) {
+                            Ok(p) => Shown::Film(Box::new(Film::new(p, photo, turn, volume))),
+                            Err(e) => Shown::Nothing(crate::state::sentence(&e)),
+                        }
                     }
                     Err(e) if e.is_empty() => {
                         Shown::Nothing("There is no preview for this kind of file.".into())

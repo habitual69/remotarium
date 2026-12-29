@@ -295,8 +295,10 @@ Postponed:
 
 ## The preview
 
-- mpv is loaded as a library while the app runs, so people without it lose only films, music and new kinds of photos — cost if wrong: a crash of mpv closes the app and its transfers stop. 500 damaged files did not do that; a program of its own would be the way out
-- films are decoded on the processor only (`hwdec=no`). In the trial a damaged film stopped the driver of the graphics card — cost if wrong: more work for the processor, about half of one core for 1080p and 2.5 cores for 4K with 60 pictures a second
+- mpv is loaded as a library, so people without it lose only films, music and new kinds of photos. It plays in a second copy of this program (`peek/player.rs`): mpv 0.42 ends its whole process when it finds a mistake in itself, and an ordinary 4K film made it do that. The app itself loads it only to ask for its version — cost if wrong: about half a core more for 4K with 60 pictures a second, as each picture goes through a pipe
+- mpv draws with its older scaler (`sws-allow-zimg=no`), because the newer one was at fault above: at some sizes of the window it asked for an odd number of columns. Films use the bilinear filter, which is as fast as before — cost if wrong: two options in `mpv.rs`, and `a_large_film_is_drawn_in_every_size`
+- a start of the app waits up to 15 seconds for another one that is quitting — cost if wrong: `QUITTING` in `instance.rs`
+- films are decoded on the processor only (`hwdec=no`). In the trial a damaged film stopped the driver of the graphics card — cost if wrong: more work for the processor, about three quarters of one core for 1080p and up to 4 cores for 4K with 60 pictures a second
 - mpv draws into memory and the app shows that as a texture, so it needs nothing from the graphics card and stays inside the rounded window — cost if wrong: `mpv.rs`
 - mpv gets our own rclone server as its proxy, because a proxy of the system would otherwise be told the secret address, and nothing would play — cost if wrong: one option
 - mpv reads no settings, scripts or playlists and opens only the one address it was given, and no ports for a broadcast that a file describes — cost if wrong: `NEEDED` in `mpv.rs`

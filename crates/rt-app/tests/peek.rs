@@ -330,6 +330,20 @@ fn the_shown_file_counts_and_not_its_place() {
     assert!(name(&h).is_some() && state(&h).dialog.is_none());
 }
 
+fn kill(process: u32) {
+    let id = process.to_string();
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/F", "/PID", &id]);
+        c
+    } else {
+        let mut c = std::process::Command::new("kill");
+        c.args(["-9", &id]);
+        c
+    };
+    assert!(c.output().unwrap().status.success());
+}
+
 #[test]
 fn films_songs_and_new_photos_are_shown_by_mpv() {
     let Some(mpv) = mpv() else { return };
@@ -359,6 +373,13 @@ fn films_songs_and_new_photos_are_shown_by_mpv() {
         h.get_by_label("Play").click();
         until(&mut h, "the end of the pause", |h| {
             film(h).is_some_and(Film::is_playing)
+        });
+
+        // mpv may end its own process. The app goes on, and so does the next file.
+        let helper = film(&h).unwrap().player.as_ref().unwrap().process();
+        kill(helper);
+        until(&mut h, "words about it", |h| {
+            h.query_by_label_contains("mpv stopped working").is_some()
         });
 
         h.key_press(Key::ArrowDown);

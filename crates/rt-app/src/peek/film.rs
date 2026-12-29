@@ -1,11 +1,8 @@
 //! Films, songs and photos that mpv shows.
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
-use rt_core::{
-    mpv::{Player, Playing},
-    peek::Turn,
-};
+use rt_core::{mpv::Playing, peek::Turn};
 
-use super::picture::turned;
+use super::{picture::turned, player::Player};
 
 pub struct Film {
     /// Missing in pictures of the app.
