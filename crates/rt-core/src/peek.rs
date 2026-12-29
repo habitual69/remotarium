@@ -112,7 +112,7 @@ pub async fn read(
     if folder.is_local() {
         return read_here(&folder.join(name).display(), much).await;
     }
-    from_address(&streams.url(folder, name).await?, much).await
+    from_address(&streams.glance(folder, name).await?, much).await
 }
 
 async fn read_here(path: &str, much: Much) -> Result<Vec<u8>, PeekError> {
@@ -241,20 +241,6 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// As cameras note it in JPEG and TIFF files.
-    pub fn noted(orientation: u8) -> Self {
-        let (quarters, mirrored) = match orientation {
-            2 => (0, true),
-            3 => (2, false),
-            4 => (2, true),
-            5 => (1, true),
-            6 => (1, false),
-            7 => (3, true),
-            8 => (3, false),
-            _ => (0, false),
-        };
-        Self { quarters, mirrored }
-    }
     pub fn swaps_sides(self) -> bool {
         self.quarters % 2 == 1
     }
@@ -376,7 +362,7 @@ mod tests {
     #[test]
     fn whatever_plays_in_a_player_plays_here() {
         for end in "mp4 mkv avi mov webm m4v mpg mpeg ts m2ts wmv flv 3gp ogv vob mts mp3 flac m4a \
-                    ogg opus wav aac wma aiff alac ape mka m4b oga"
+                    ogg opus wav aac wma aiff aif alac ape mka m4b oga"
             .split_whitespace()
         {
             let name = format!("a.{end}");
@@ -440,17 +426,5 @@ mod tests {
         assert_eq!(after(false, 0, 1), (1, 0));
         // Mirrored it is at the top right, and a quarter clockwise takes it to the bottom.
         assert_eq!(after(true, 0, 1), (1, 1));
-        let noted = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| corner(Turn::noted(n)));
-        let known = [
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (0, 0),
-            (1, 0),
-            (1, 1),
-            (0, 1),
-        ];
-        assert_eq!(noted, known);
     }
 }

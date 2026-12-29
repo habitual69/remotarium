@@ -116,3 +116,26 @@ async fn playlist_holds_the_address_and_is_removed() {
     let direct = s.streams.playable(&folder, NAMES[1]).await.unwrap();
     assert_eq!(std::fs::read(direct).unwrap(), b"0123456789");
 }
+
+/// Otherwise a drive of the same folder never learns whether uploads wait, and every folder
+/// that was looked at would keep a server.
+#[tokio::test]
+async fn what_only_the_preview_used_ends_with_it() {
+    let s = setup().await;
+    let top = Location::remote("mine");
+    s.env.file("x.txt", b"0123456789");
+    s.streams.looks(true);
+    let film = s.streams.glance(&s.films, NAMES[2]).await.unwrap();
+    let text = s.streams.glance(&top, "x.txt").await.unwrap();
+    assert_eq!(s.streams.folders(), Some(vec![]));
+    // Open again by now.
+    s.streams.stop_glances().await;
+    assert_eq!(read(&text).await.unwrap().0, 206);
+    // A player took this one over.
+    assert_eq!(s.streams.url(&s.films, NAMES[2]).await.unwrap(), film);
+    assert!(s.streams.looks(false));
+    s.streams.stop_glances().await;
+    assert!(read(&text).await.is_err());
+    assert_eq!(read(&film).await.unwrap().0, 206);
+    assert_eq!(s.streams.folders(), Some(vec![s.films.clone()]));
+}

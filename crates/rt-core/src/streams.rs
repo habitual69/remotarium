@@ -13,7 +13,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tempfile::TempDir;
@@ -34,11 +34,15 @@ pub enum StreamError {
 struct Server {
     id: String,
     url: String,
+    /// A player has it, and may go on after us. Otherwise only the preview looked.
+    plays: bool,
 }
 
 struct Inner {
     client: Client,
     servers: Mutex<HashMap<Location, Server>>,
+    /// The preview is open.
+    looks: AtomicBool,
     /// They have the old settings of a remote. Something may be playing from them still.
     old: Mutex<Vec<Server>>,
     /// How often a remote changed. rclone lets servers share what they know of a remote, old
@@ -56,6 +60,7 @@ impl Streams {
         Self(Arc::new(Inner {
             client,
             servers: Mutex::default(),
+            looks: AtomicBool::default(),
             old: Mutex::default(),
             changes: AtomicU64::default(),
             dir: std::sync::Mutex::default(),
@@ -64,6 +69,19 @@ impl Streams {
 
     /// The address of `name` inside `folder`, for a player on this computer.
     pub async fn url(&self, folder: &Location, name: &str) -> Result<String, StreamError> {
+        self.serve(folder, name, true).await
+    }
+    /// The same for our preview. [`Self::stop_glances`] ends it.
+    pub async fn glance(&self, folder: &Location, name: &str) -> Result<String, StreamError> {
+        self.serve(folder, name, false).await
+    }
+
+    async fn serve(
+        &self,
+        folder: &Location,
+        name: &str,
+        plays: bool,
+    ) -> Result<String, StreamError> {
         let mut servers = self.0.servers.lock().await;
         // rclone forgets its servers when it restarts.
         let running = self.running().await?;
@@ -85,10 +103,13 @@ impl Streams {
                 Server {
                     id: part("id")?,
                     url,
+                    plays,
                 },
             );
         }
-        Ok(format!("{}/{}", servers[folder].url, encode(name)))
+        let server = servers.get_mut(folder).expect("made above");
+        server.plays |= plays;
+        Ok(format!("{}/{}", server.url, encode(name)))
     }
 
     async fn running(&self) -> Result<Vec<String>, RcError> {
@@ -109,7 +130,28 @@ impl Streams {
 
     /// The folders that something plays from. `None` while that changes.
     pub fn folders(&self) -> Option<Vec<Location>> {
-        Some(self.0.servers.try_lock().ok()?.keys().cloned().collect())
+        let servers = self.0.servers.try_lock().ok()?;
+        let plays = servers.iter().filter(|(_, s)| s.plays);
+        Some(plays.map(|(at, _)| at.clone()).collect())
+    }
+
+    /// Whether the preview is open. Gives what it was before.
+    pub fn looks(&self, yes: bool) -> bool {
+        self.0.looks.swap(yes, Ordering::Relaxed)
+    }
+    /// Stops what only the preview used, unless it is open again. Otherwise a mounted drive
+    /// can't tell whether uploads wait.
+    pub async fn stop_glances(&self) {
+        let mut servers = self.0.servers.lock().await;
+        if self.0.looks.load(Ordering::Relaxed) {
+            return;
+        }
+        let (keep, stop) = servers.drain().partition(|(_, s)| s.plays);
+        *servers = keep;
+        let stop: HashMap<_, _> = stop;
+        for s in stop.into_values() {
+            let _ = self.0.client.raw("serve/stop", json!({ "id": s.id })).await;
+        }
     }
 
     pub async fn is_empty(&self) -> bool {
@@ -165,10 +207,10 @@ fn encode(name: &str) -> String {
 
 /// Whether a player is the right thing to open this file with.
 pub fn is_media(name: &str) -> bool {
-    const KINDS: [&str; 30] = [
+    const KINDS: [&str; 31] = [
         "mp4", "mkv", "avi", "mov", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "wmv", "flv",
         "3gp", "ogv", "vob", "mts", "mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma",
-        "aiff", "alac", "ape", "mka", "m4b", "oga",
+        "aiff", "aif", "alac", "ape", "mka", "m4b", "oga",
     ];
     let end = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     end.is_some_and(|e| KINDS.contains(&e.as_str()))

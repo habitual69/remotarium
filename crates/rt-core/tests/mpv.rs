@@ -222,6 +222,10 @@ fn files_never_open_other_files() {
             format!("# mpv EDL v0\n%{}%{to},0,3\n", to.len()),
             format!("ffconcat version 1.0\nfile '{to}'\n"),
             format!("[playlist]\nFile1={to}\nNumberOfEntries=1\n"),
+            // Describes a broadcast, and would open a port to wait for it.
+            "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n\
+             m=video 50040 RTP/AVP 96\na=rtpmap:96 H264/90000\n"
+                .into(),
         ];
         for (i, text) in texts.iter().enumerate() {
             for end in ["mp4", "mp3", "heic"] {
@@ -235,6 +239,20 @@ fn files_never_open_other_files() {
         }
     }
     assert!(asked.accept().is_err(), "an address was opened");
+}
+
+/// Such as a photo that was uploaded only by half.
+#[test]
+fn photos_without_a_picture_end() {
+    let Some(mpv) = mpv() else { return };
+    let whole = std::fs::read(media("tiles.heic")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("half.heic");
+    let at = whole.windows(4).position(|w| w == b"mdat").unwrap();
+    std::fs::write(&path, &whole[..at + 40]).unwrap();
+    let mut t = open(&mpv, path.to_string_lossy().into_owned(), true);
+    t.until("an end", |p, _| p.ended || p.error.is_some());
+    assert!(t.last.is_none());
 }
 
 #[test]

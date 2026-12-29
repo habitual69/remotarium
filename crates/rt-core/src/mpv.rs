@@ -85,6 +85,8 @@ async fn install_from(
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MpvError {
+    #[error("mpv is not on this computer")]
+    Missing,
     #[error("mpv does not start: {0}")]
     Library(String),
     #[error("this mpv is too old, version 0.35 or newer is needed")]
@@ -166,7 +168,7 @@ struct Loaded {
 impl Mpv {
     /// The first of these that works. Takes a moment, so not for the thread of the window.
     pub fn load(places: &[PathBuf]) -> Result<Self, MpvError> {
-        let mut last = MpvError::Library("it is not on this computer".into());
+        let mut last = MpvError::Missing;
         for place in places {
             match Self::open(place) {
                 Ok(all) => return Ok(all),
@@ -177,7 +179,18 @@ impl Mpv {
     }
 
     fn open(path: &Path) -> Result<Self, MpvError> {
-        let bad = |e: libloading::Error| MpvError::Library(e.to_string());
+        // On Linux it is looked for by its name, and simply may not be there. The same words
+        // about another library mean that this one is broken.
+        let absent = format!("{}: cannot open shared object file", path.display());
+        let bad = |e: libloading::Error| {
+            // Windows gives its reason only as the cause.
+            let cause = std::error::Error::source(&e).map(|c| format!(" ({c})"));
+            let text = format!("{e}{}", cause.unwrap_or_default());
+            match text.contains(&absent) {
+                true => MpvError::Missing,
+                false => MpvError::Library(text),
+            }
+        };
         // Safety: mpv may be loaded at any time. It is never unloaded, as it has threads.
         let f = unsafe {
             let lib = std::mem::ManuallyDrop::new(library(path).map_err(bad)?);
@@ -231,6 +244,8 @@ const NEEDED: &[(&str, &str)] = &[
     ("config", "no"),
     ("access-references", "no"),
     ("load-unsafe-playlists", "no"),
+    // mpv reads the file itself. A description of a broadcast would open ports.
+    ("demuxer-lavf-o", "protocol_whitelist=none"),
     ("vo", "libmpv"),
     // A damaged film can hang the driver of the graphics card, and with it the computer.
     ("hwdec", "no"),
