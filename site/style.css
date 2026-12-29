@@ -119,6 +119,7 @@ main { display: grid; gap: 12px; }
 }
 .button:hover { opacity: .88; }
 .shot { border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
+.film { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
 .hero-shot { border-bottom: 0; border-radius: 16px 16px 0 0; aspect-ratio: 16 / 8.6; }
 
 .files { display: flex; flex-direction: column; gap: 12px; }
@@ -136,7 +137,7 @@ main { display: grid; gap: 12px; }
 .box p { margin-top: 4px; }
 
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-figcaption { margin: 10px 0 18px; color: var(--muted); max-width: 75ch; }
+figcaption, .film-note { margin: 10px 0 18px; color: var(--muted); max-width: 75ch; }
 
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .grid .card { grid-column: span 2; }
