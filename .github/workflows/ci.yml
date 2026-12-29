@@ -49,21 +49,32 @@ jobs:
           chmod +x "$name/$exe"
           dir=$PWD; if [ "$os" = windows ]; then dir=$(cygpath -m "$PWD"); fi
           echo "RCLONE_BIN=$dir/$name/$exe" >> "$GITHUB_ENV"
-      # For the tests of downloads.
+      # For the tests of downloads and of the preview.
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq aria2
+          sudo apt-get update -qq && sudo apt-get install -y -qq aria2 libmpv2
           echo "ARIA2_BIN=$(which aria2c)" >> "$GITHUB_ENV"
+          echo "MPV_LIB=libmpv.so.2" >> "$GITHUB_ENV"
       # For the tests that mount drives, and the pictures that would tell that it is missing.
       - if: runner.os == 'Windows'
         run: choco install winfsp -y --no-progress
       # Snapshots need a GPU or software renderer and are recorded on Windows.
       - if: runner.os == 'Windows'
         run: cargo test --workspace --no-fail-fast
+      # Otherwise nobody could see what was wrong with a picture.
+      - if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-${{ matrix.rclone }}
+          path: |
+            crates/rt-app/tests/snapshots/*.diff.png
+            crates/rt-app/tests/snapshots/*.new.png
+          if-no-files-found: ignore
+          retention-days: 7
       - if: runner.os != 'Windows'
         run: |
           cargo test --workspace --exclude rt-app --no-fail-fast
-          cargo test -p rt-app --no-fail-fast --lib --test downloads --test flows --test desktop --test extras --test automation --test tools --test widget
+          cargo test -p rt-app --no-fail-fast --lib --test downloads --test flows --test desktop --test extras --test automation --test tools --test widget --test peek
   android:
     if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
