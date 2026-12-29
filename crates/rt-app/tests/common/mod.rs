@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use eframe::egui::Theme;
 use egui_kittest::Harness;
-use remotarium_app::{App, backend::Core};
+use remotarium_app::{App, backend::Core, peek::Found};
 use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
@@ -17,14 +17,27 @@ use std::{
 use tempfile::TempDir;
 use tokio::sync::watch;
 
+thread_local! {
+    /// Seconds from one frame to the next.
+    pub static STEP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.25) };
+}
+
 pub type Ui = Harness<'static, App>;
 
 pub fn harness(theme: Theme, app: impl FnOnce(&eframe::egui::Context) -> App + 'static) -> Ui {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_theme(theme)
+        .with_step_dt(STEP.get())
         .allow_missing_glyphs()
-        .build_eframe(|cc| app(&cc.egui_ctx));
+        .build_eframe(|cc| {
+            let mut app = app(&cc.egui_ctx);
+            // Not whichever one this computer has.
+            app.state.mpv = Found::Missing(None);
+            // This program is only the test.
+            app.state.decoder = env!("CARGO_BIN_EXE_remotarium").into();
+            app
+        });
     h.step();
     h
 }

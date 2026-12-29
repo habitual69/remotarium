@@ -57,7 +57,7 @@ const SCREENS: [(Screen, &str); 10] = [
 impl State {
     /// Opens the search, or closes it.
     pub fn toggle_palette(&mut self) {
-        if self.palette.take().is_none() && self.dialog.is_none() {
+        if self.palette.take().is_none() && !self.is_covered() {
             self.palette = Some(Palette::default());
             if self.tools.all.is_none() {
                 self.tools.all = Some(Ok(vec![]));

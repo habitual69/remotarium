@@ -1,6 +1,7 @@
 //! Remotes that are shown as drives.
 use super::shell::{icon_button, primary_button, top};
 use crate::widgets::glass::tile;
+use crate::widgets::loader;
 use crate::{
     dialogs::{Dialog, mounts::Form},
     format,
@@ -236,7 +237,7 @@ fn row(ui: &mut Ui, m: &Mount) -> Option<Act> {
                     }
                 }
                 MountState::Mounting => {
-                    ui.spinner();
+                    loader::small(ui, loader::Kind::Ring);
                 }
                 MountState::On { at, .. } => {
                     if ui.button("Unmount").clicked() {

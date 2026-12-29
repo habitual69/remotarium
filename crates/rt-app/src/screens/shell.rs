@@ -2,13 +2,14 @@
 use super::frame;
 use crate::{
     dialogs::fold,
+    motion::{self, MOVE, fade},
     state::{Screen, State, job_title},
     theme::{Tokens, display, regular, semibold, solid},
     widgets::{glass::glass, job_row},
 };
 use eframe::egui::{
-    self, Align2, Button, Color32, Frame, Id, Label, Margin, Panel, ProgressBar, Rect, RichText,
-    Sense, Stroke, Ui, lerp, pos2, vec2,
+    self, Align2, Button, Color32, FontId, Frame, Id, Label, Margin, Painter, Panel, ProgressBar,
+    Rect, RichText, Sense, Shape, Stroke, Ui, lerp, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::Job};
@@ -26,6 +27,11 @@ const NAV: [(Screen, &str, &str); 10] = [
     (Screen::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
+/// Where it is in the sidebar, from the top.
+pub fn place(screen: Screen) -> usize {
+    NAV.iter().position(|n| n.0 == screen).unwrap_or_default()
+}
+
 const NARROW: f32 = 66.0;
 const WIDE: f32 = 204.0;
 /// One entry of the sidebar.
@@ -33,7 +39,8 @@ const STEP: f32 = 44.0;
 
 /// From 0 to 1 while the sidebar opens.
 fn opened(ctx: &egui::Context, s: &State) -> f32 {
-    ctx.animate_bool_with_time(Id::unique("sidebar"), s.wide, 0.12)
+    let to = f32::from(u8::from(s.wide));
+    motion::follow(ctx, Id::unique("sidebar"), to, MOVE)
 }
 
 pub fn sidebar_width(ctx: &egui::Context, s: &State) -> f32 {
@@ -60,7 +67,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             glass(ui.painter(), t, rect, (NARROW - 10.0) / 2.0, t.panel);
             let mut top = whole;
             top.set_height(frame::HEIGHT);
-            frame::grip(ui, top, "sidebar", s.dialog.is_some());
+            frame::grip(ui, top, "sidebar", s.is_covered());
             // The pictures stay where they are.
             let x = rect.left() + (NARROW - 10.0) / 2.0;
             let logo = pos2(x, rect.top() + 28.0);
@@ -81,7 +88,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             let square = Rect::from_center_size(at, vec2(34.0, 34.0));
             let r = ui.interact(square, Id::unique("widen"), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            entry(ui, &r, (icon::SIDEBAR_SIMPLE, ""), false, 0.0);
+            entry(ui, &r, (icon::SIDEBAR_SIMPLE, ""), 0.0);
             if r.on_hover_text(label).clicked() {
                 s.widen(!s.wide);
             }
@@ -94,6 +101,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             // Right below the button, which is next to the logo in a wide sidebar.
             let first = rect.top() + lerp(94.0..=58.0, open);
             let step = ((quit.top() - first) / NAV.len() as f32).min(STEP);
+            let mut badges = vec![];
             for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
                 let count = match screen {
                     Screen::Transfers => s.active_jobs(),
@@ -108,10 +116,10 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                 let on = s.screen == screen;
                 let r = ui.interact(item, Id::unique(("sidebar", label)), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
-                entry(ui, &r, (glyph, label), on, open);
+                entry(ui, &r, (glyph, label), open);
                 if count > 0 {
                     let note = (screen != Screen::Settings).then(|| count.to_string());
-                    badge(ui, item, note, open);
+                    badges.push((item, note));
                 }
                 if r.clicked() {
                     s.screen = screen;
@@ -120,10 +128,28 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
                     r.on_hover_text(label);
                 }
             }
+            // One mark for all entries, which slides to the one that is chosen. What is below it
+            // on its way is seen in its colors.
+            let there = row(first + place(s.screen) as f32 * step, step).shrink(3.0);
+            let origin = pos2(0.0, first);
+            let y = motion::glide(ui.ctx(), Id::unique("sidebar mark"), there, origin);
+            let mark = Rect::from_x_y_ranges(there.x_range(), y.y_range());
+            ui.painter().rect_filled(mark, 12, t.fill);
+            let p = ui.painter().with_clip_rect(mark.intersect(ui.clip_rect()));
+            for (i, (_, glyph, label)) in NAV.into_iter().enumerate() {
+                let back = row(first + i as f32 * step, step).shrink(3.0);
+                if back.intersects(mark) {
+                    let look = (solid(19.0), semibold(13.5), t.on_accent);
+                    named(&p, back, (glyph, label), look, open);
+                }
+            }
+            for (item, note) in badges {
+                badge(ui, item, note, open);
+            }
             let label = "Quit Remotarium";
             let r = ui.interact(quit, Id::unique(label), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            entry(ui, &r, (icon::SIGN_OUT, label), false, open);
+            entry(ui, &r, (icon::SIGN_OUT, label), open);
             if r.clicked() {
                 s.ask_quit();
             }
@@ -133,27 +159,29 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
         });
 }
 
-/// A picture with its name, which is as clear as the sidebar is open.
-fn entry(ui: &Ui, r: &egui::Response, what: (&str, &str), on: bool, open: f32) {
+/// An entry that is not chosen.
+fn entry(ui: &Ui, r: &egui::Response, what: (&str, &str), open: f32) {
     let t = Tokens::of(ui);
-    let over = r.hovered() || r.has_focus();
-    let (fill, color) = match (on, over) {
-        (true, _) => (t.fill, t.on_accent),
-        (_, true) => (t.raised, t.text),
-        _ => (Color32::TRANSPARENT, t.muted),
-    };
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
     let back = r.rect.shrink(3.0);
-    ui.painter().rect_filled(back, 12, fill);
-    let font = if on { solid(19.0) } else { regular(19.0) };
+    if over > 0.0 {
+        let fill = t.raised.gamma_multiply(over);
+        ui.painter().rect_filled(back, 12, fill);
+    }
+    let color = t.muted.lerp_to_gamma(t.text, over);
+    let look = (regular(19.0), regular(13.5), color);
+    named(ui.painter(), back, what, look, open);
+}
+
+/// A picture with its name, which is as clear as the sidebar is open.
+fn named(p: &Painter, back: Rect, what: (&str, &str), look: (FontId, FontId, Color32), open: f32) {
     let middle = back.left_center() + vec2(back.width().min(38.0) / 2.0, 0.0);
-    ui.painter()
-        .text(middle, Align2::CENTER_CENTER, what.0, font, color);
+    let (picture, words, color) = look;
+    p.text(middle, Align2::CENTER_CENTER, what.0, picture, color);
     if open > 0.0 {
-        let font = if on { semibold(13.5) } else { regular(13.5) };
         let at = middle + vec2(29.0, 0.0);
-        let color = color.gamma_multiply(open);
-        ui.painter()
-            .text(at, Align2::LEFT_CENTER, what.1, font, color);
+        let color = color.gamma_multiply(open.min(1.0));
+        p.text(at, Align2::LEFT_CENTER, what.1, words, color);
     }
 }
 
@@ -190,25 +218,33 @@ pub fn engine(s: &State) -> String {
 
 /// Below every screen that does not show it anyway: the running transfer.
 pub fn transfer_bar(ui: &mut Ui, s: &State) {
-    if matches!(s.screen, Screen::Transfers | Screen::Dashboard) {
-        return;
-    }
-    let Some((job, waiting)) = running(s) else {
+    let here = !matches!(s.screen, Screen::Transfers | Screen::Dashboard);
+    let now = running(s).filter(|_| here);
+    let id = Id::unique("transfer bar");
+    let to = f32::from(u8::from(now.is_some()));
+    let open = motion::follow(ui.ctx(), id, to, MOVE);
+    // On its way out it still shows the last one.
+    let shown = now.or_else(|| ui.data(|d| d.get_temp(id)).filter(|_| open > 0.0));
+    let Some((job, waiting)) = shown else {
+        ui.data_mut(|d| d.remove::<(Job, usize)>(id));
         return;
     };
+    ui.data_mut(|d| d.insert_temp(id, (job.clone(), waiting)));
     let t = Tokens::of(ui);
     Panel::bottom("transfer_bar")
-        .exact_size(56.0)
+        .exact_size(56.0 * open)
         .resizable(false)
         .show_separator_line(false)
         .frame(Frame::new().inner_margin(Margin {
             left: 10,
             right: 10,
-            top: 0,
-            bottom: 10,
+            ..Margin::ZERO
         }))
         .show(ui, |ui| {
-            let rect = ui.max_rect();
+            // It comes up from below the window.
+            let mut rect = ui.max_rect();
+            rect.set_height(46.0);
+            ui.set_clip_rect(ui.ctx().content_rect());
             glass(ui.painter(), t, rect, rect.height() / 2.0, t.panel);
             let inside = rect.shrink2(vec2(18.0, 0.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
@@ -232,7 +268,7 @@ pub fn top(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
 
 /// One line of text inside `rect`, cut off where it does not fit. For rows that are a button as
 /// a whole, where a label of its own would be read out twice.
-pub fn line(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color: Color32) {
+pub fn line(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let text = ui.painter().layout_job(job);
@@ -340,6 +376,8 @@ pub fn trouble(ui: &mut Ui, s: &mut State) {
 
 pub fn progress(ui: &mut Ui, value: f32, width: f32) {
     let t = Tokens::of(ui);
+    let id = ui.next_auto_id().with("progress");
+    let value = motion::follow(ui.ctx(), id, value, MOVE);
     ui.add(
         ProgressBar::new(value)
             .desired_width(width)
@@ -351,6 +389,7 @@ pub fn progress(ui: &mut Ui, value: f32, width: f32) {
 
 pub fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
     let t = Tokens::of(ui);
+    let below = ui.painter().add(Shape::Noop);
     let button = |ui: &mut Ui| {
         // Smaller than buttons with text.
         ui.spacing_mut().interact_size.y = 0.0;
@@ -361,6 +400,12 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
     };
     let r = ui.scope(button).inner.on_hover_text(tip);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered());
+    if over > 0.0 {
+        let back = t.text.gamma_multiply(0.09 * over);
+        let back = Shape::circle_filled(r.rect.center(), 15.0, back);
+        ui.painter().set(below, back);
+    }
     r
 }
 

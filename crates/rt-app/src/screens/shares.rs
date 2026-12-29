@@ -1,6 +1,7 @@
 //! Folders that other devices can reach.
 use super::shell::{icon_button, primary_button, top};
 use crate::widgets::glass::tile;
+use crate::widgets::loader;
 use crate::{
     dialogs::{Dialog, shares::Form},
     state::{Screen, State, sentence},
@@ -217,7 +218,7 @@ fn row(ui: &mut Ui, m: &Share) -> Option<Act> {
                     }
                 }
                 ShareState::Starting => {
-                    ui.spinner();
+                    loader::small(ui, loader::Kind::Ring);
                 }
                 ShareState::On { url, .. } => {
                     if ui.button("Stop").clicked() {

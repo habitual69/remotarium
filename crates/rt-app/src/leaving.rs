@@ -7,7 +7,7 @@ use crate::{
 };
 use eframe::egui::ViewportCommand::{CancelClose, Close, Focus, Minimized, Visible};
 use rt_core::{mounts::MountState, remotes::RemoteWizard};
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 use tokio::time::timeout;
 
 /// Set once the person knows that closing the window does not quit.
@@ -24,6 +24,8 @@ impl State {
     }
     pub fn hide_window(&mut self) {
         self.hidden = true;
+        // Nobody could stop its sound.
+        self.peek = None;
         self.tasks.window([Visible(false)]);
     }
 
@@ -131,7 +133,9 @@ impl State {
         if std::mem::replace(&mut self.leaving, true) {
             return;
         }
+        self.gone.store(true, Ordering::Relaxed);
         self.dialog = None;
+        let preview = self.end_preview();
         self.hide_window();
         let wizard = self.editor.take().and_then(Editor::into_wizard);
         let core = match std::mem::replace(&mut self.phase, Phase::Locating) {
@@ -139,6 +143,7 @@ impl State {
             _ => None,
         };
         self.tasks.run(async move {
+            preview.await;
             let _ = timeout(Duration::from_secs(40), tidy(core, wizard)).await;
             |s: &mut Self| {
                 s.quitting = true;

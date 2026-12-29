@@ -880,7 +880,9 @@ fn screens_match_their_pictures() {
             vec![],
         );
         until(&mut h, "places", |h| {
-            h.query_by_label("Add a remote").is_some()
+            let right = h.state().state.pane(Side::Right).tab();
+            let done = right.about.is_some() && right.listing == Listing::Ready;
+            done && h.query_by_label("Add a remote").is_some()
         });
         shot(&mut h, "first_run");
 

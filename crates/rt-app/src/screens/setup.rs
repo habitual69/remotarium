@@ -1,6 +1,7 @@
 //! What people see before rclone is ready.
 use super::shell::primary_button;
 use crate::widgets::glass::check;
+use crate::widgets::loader;
 use crate::{
     dialogs::fold,
     format,
@@ -28,7 +29,9 @@ pub fn is_needed(s: &State) -> bool {
 pub fn show(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     match &s.phase {
-        Phase::Locating => page(ui, |ui| busy(ui, "Looking for rclone…")),
+        Phase::Locating => page(ui, |ui| {
+            loader::line(ui, loader::Kind::Dots, "Looking for rclone…")
+        }),
         Phase::NeedRclone(why) => {
             let why = why.clone();
             page(ui, |ui| {
@@ -76,7 +79,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         Phase::Running(core) => {
             let state = core.daemon_state.borrow().clone();
             match state {
-                DaemonState::Starting => page(ui, |ui| busy(ui, "Starting rclone…")),
+                DaemonState::Starting => page(ui, |ui| {
+                    loader::line(ui, loader::Kind::Dots, "Starting rclone…")
+                }),
                 DaemonState::NeedsConfigPassword { wrong } => page(ui, |ui| unlock(ui, s, wrong)),
                 DaemonState::Failed(e) => page(ui, |ui| {
                     ui.heading("rclone could not start");
@@ -131,18 +136,11 @@ fn unlock(ui: &mut Ui, s: &mut State, wrong: bool) {
             .inner
             .clicked();
         if waiting {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         if ready && (clicked || enter) {
             s.unlock();
         }
-    });
-}
-
-fn busy(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spinner();
-        ui.label(text);
     });
 }
 

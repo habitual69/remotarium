@@ -18,9 +18,13 @@ pub mod jobs;
 pub mod live;
 pub mod location;
 pub mod mounts;
+#[cfg(not(target_os = "android"))]
+pub mod mpv;
 pub mod network;
 pub mod options;
 pub mod paths;
+#[cfg(not(target_os = "android"))]
+pub mod peek;
 pub mod places;
 pub mod preview;
 pub mod proxy;

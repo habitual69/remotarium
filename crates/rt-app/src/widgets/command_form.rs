@@ -1,6 +1,7 @@
 //! A form for any rclone command, made from its help, and what the command prints.
 use super::{
     glass::{block, folding, grid, switch},
+    loader,
     option_form::{dropdown, error_text, help_text, input, labelled},
     place_field::{Want, new_file, pick, place, remote, suggest, written},
 };
@@ -157,7 +158,7 @@ pub fn show(ui: &mut Ui, f: &mut Form, from: &Folders) -> Option<String> {
     let help = match &f.help {
         None => {
             let text = "Asking rclone about this command…";
-            block(ui, |ui| crate::dialogs::waiting(ui, text));
+            block(ui, |ui| loader::line(ui, loader::Kind::Dots, text));
             return None;
         }
         Some(Err(e)) => {
@@ -527,7 +528,7 @@ pub fn output(ui: &mut Ui, run: &RunInfo) -> Option<OutputAct> {
         let tried = run.call.dry_run;
         match &run.state {
             RunState::Running => {
-                ui.spinner();
+                loader::small(ui, loader::Kind::Dots);
                 ui.label("Running…");
                 if ui.button("Stop").clicked() {
                     act = Some(OutputAct::Stop);

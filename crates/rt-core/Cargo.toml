@@ -27,6 +27,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 base64 = "0.22"
 keyring = "4"
+libloading = "0.9"
 notify = "9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks", "stream"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -1,8 +1,9 @@
 //! rclone's options for one transfer: fields for the common ones, text for all others.
 use super::option_form::{dropdown, input};
 use crate::widgets::glass::check;
+use crate::widgets::loader;
 use crate::{
-    dialogs::{list, problem, waiting},
+    dialogs::{list, problem},
     format,
     theme::FIELD,
 };
@@ -171,7 +172,7 @@ impl Draft {
             return;
         };
         match &m.found {
-            None => waiting(ui, "Looking at the files…"),
+            None => loader::line(ui, loader::Kind::Ticks, "Looking at the files…"),
             Some(Err(e)) => problem(ui, "The files could not be listed.", e),
             Some(Ok(m)) => {
                 for (id, files, text) in [

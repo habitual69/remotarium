@@ -16,6 +16,9 @@ path = "src/main.rs"
 eframe.workspace = true
 egui-phosphor = { version = "0.15", features = ["fill"] }
 auto-launch = "0.6"
+# PDF pages. Written in Rust without unsafe code.
+hayro = "0.10"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 jiff.workspace = true
 notify-rust = "4"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }

@@ -79,6 +79,7 @@
     <h2>Have a look around</h2>
     <div class="pick tabs" role="tablist" aria-label="Screens">
       <button type="button" role="tab" id="t-files" aria-controls="p-files" aria-selected="true">Files</button>
+      <button type="button" role="tab" id="t-preview" aria-controls="p-preview" aria-selected="false" tabindex="-1">Preview</button>
       <button type="button" role="tab" id="t-task" aria-controls="p-task" aria-selected="false" tabindex="-1">Tasks</button>
       <button type="button" role="tab" id="t-transfers" aria-controls="p-transfers" aria-selected="false" tabindex="-1">Transfers</button>
       <button type="button" role="tab" id="t-downloads" aria-controls="p-downloads" aria-selected="false" tabindex="-1">Downloads</button>
@@ -88,6 +89,10 @@
   <figure id="p-files" role="tabpanel" aria-labelledby="t-files">
     <figcaption>Two places side by side. Drag files across, or press F5 to copy. You see what would be replaced before anything starts.</figcaption>
     <div class="shot"><img class="for-dark" loading="lazy" src="img/files-dark.webp" width="2560" height="1600" alt="A Google Drive folder next to a local folder, with a transfer running below"><img class="for-light" loading="lazy" src="img/files-light.webp" width="2560" height="1600" alt="A Google Drive folder next to a local folder, with a transfer running below"></div>
+  </figure>
+  <figure id="p-preview" role="tabpanel" aria-labelledby="t-preview" hidden>
+    <figcaption>Press Space to look at a photo, film, song, PDF or text without copying it first. The arrow keys go to the next file.</figcaption>
+    <div class="shot"><img class="for-dark" loading="lazy" src="img/preview-dark.webp" width="2560" height="1600" alt="A film from Google Drive playing in the preview, above the list of files"><img class="for-light" loading="lazy" src="img/preview-light.webp" width="2560" height="1600" alt="A film from Google Drive playing in the preview, above the list of files"></div>
   </figure>
   <figure id="p-task" role="tabpanel" aria-labelledby="t-task" hidden>
     <figcaption>Save a transfer once and run it again whenever you like, by hand or by itself.</figcaption>
@@ -141,8 +146,8 @@
     <p class="muted">Mount a remote and open it in Explorer, Finder or any program. The drive comes back if rclone restarts, and quitting waits until your uploads are done.</p>
   </div>
   <div class="card">
-    <h2>Share and play</h2>
-    <p class="muted">Offer a folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server. Watch a film in VLC straight from the cloud.</p>
+    <h2>Look, play and share</h2>
+    <p class="muted">Space opens a photo, film or PDF straight from the cloud, and Enter plays a film in VLC. Offer a folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server.</p>
   </div>
   <div class="card">
     <h2>Your setup stays yours</h2>
@@ -170,6 +175,7 @@
     <div><dt>rclone</dt><dd>Remotarium looks for rclone 1.72 or newer. If you don't have it, the app downloads the official build and checks it for you.</dd></div>
     <div><dt>Mounting drives</dt><dd>Needs <a href="https://winfsp.dev/rel/">WinFsp</a> on Windows, macFUSE or FUSE-T on macOS, and FUSE on Linux. Everything else works without it.</dd></div>
     <div><dt>Downloads</dt><dd>Need aria2. On Windows the app can fetch it for you. On macOS and Linux, get it with <code>brew install aria2</code> or <code>sudo apt install aria2</code>.</dd></div>
+    <div><dt>Preview</dt><dd>Films, music and HEIC photos need mpv. On Windows the app can fetch it for you. On macOS and Linux, get it with <code>brew install mpv</code> or <code>sudo apt install libmpv2</code>.</dd></div>
     <div><dt>Schedules</dt><dd>They run while Remotarium is open. Its icon near the clock is enough. What was missed is made up for the next time you open it.</dd></div>
     <div><dt>How ready it is</dt><dd>It's an early version, tested on Windows 11. Keep a second copy of files you can't replace.</dd></div>
   </dl>

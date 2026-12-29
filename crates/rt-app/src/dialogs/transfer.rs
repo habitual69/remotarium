@@ -1,9 +1,10 @@
 //! Dialogs about transfers: starting one, syncing, and saving one as a task.
 use super::{
     Done, buttons, choose, limit_box, list, problem, risk, row, schedule::unasked, times::Times,
-    title, waiting,
+    title,
 };
 use crate::widgets::glass::{picks, radio};
+use crate::widgets::loader;
 use crate::{
     dashboard::on_day,
     folders::Folders,
@@ -288,7 +289,11 @@ fn found(ui: &mut Ui, d: &mut Transfer) -> bool {
     match &d.check {
         Check::Working => {
             ready = false;
-            waiting(ui, "Checking for files that already exist…");
+            loader::line(
+                ui,
+                loader::Kind::Chase,
+                "Checking for files that already exist…",
+            );
         }
         Check::Refused(e) => {
             ready = changed;
@@ -350,7 +355,7 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
             prefer(ui, &mut d.spec, first);
         }
         match &d.preview {
-            None => waiting(ui, "Checking what would change…"),
+            None => loader::line(ui, loader::Kind::Chase, "Checking what would change…"),
             Some(_) if changed => {
                 ui.label("The options changed. Look at what this sync would do now.");
             }
@@ -630,7 +635,7 @@ pub(super) fn edit(
     let mut run = false;
     let done = buttons(ui, |ui| {
         if d.busy {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         ui.add_enabled_ui(!d.busy, |ui| {
             let save = primary_button(ui, "Save").clicked();
@@ -669,7 +674,7 @@ fn planned(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) -> Do
     };
     let done = buttons(ui, |ui| {
         if d.busy {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         let save = ui.add_enabled_ui(!d.busy, |ui| primary_button(ui, text));
         save.inner.clicked()

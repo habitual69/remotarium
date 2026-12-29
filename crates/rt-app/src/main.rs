@@ -2,16 +2,24 @@
 
 use eframe::egui::{IconData, ViewportBuilder};
 use remotarium_app::{
-    App,
+    App, canvas,
     desktop::{
         instance::{Claim, claim},
         tray::picture,
     },
+    peek::worker,
     screens::frame,
 };
 use rt_core::paths;
 
+/// Limits the memory of the helper that reads files for the preview, and nothing else.
+#[global_allocator]
+static MEMORY: worker::Limited = worker::Limited;
+
 fn main() -> eframe::Result {
+    if worker::serve() {
+        return Ok(());
+    }
     let paths = match paths::find() {
         Ok(p) => p,
         Err(e) => {
@@ -57,6 +65,7 @@ fn main() -> eframe::Result {
         "remotarium",
         options,
         Box::new(move |cc| {
+            canvas::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
             let mut app = App::new(&cc.egui_ctx, paths, instance, hidden)?;
             app.state.widget.clear = can_be_clear(cc);
             Ok(Box::new(app))

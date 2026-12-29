@@ -1,6 +1,6 @@
 //! Fields for a remote, a folder or a file, which are chosen from lists or typed.
 use super::{
-    glass,
+    glass, loader,
     option_form::{dropdown, error_text},
 };
 use crate::{
@@ -331,10 +331,7 @@ fn body(ui: &mut Ui, look: &Look, all: &[Item], moved: bool, want: Want, from: &
         ui.add_space(4.0);
         match from.get(at) {
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Loading…");
-                });
+                loader::line(ui, loader::Kind::Iris, "Opening…");
                 return act;
             }
             Some(Err(e)) => {

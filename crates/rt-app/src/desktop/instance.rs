@@ -5,11 +5,13 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ANSWER: &[u8] = b"shown";
 const PATIENCE: Duration = Duration::from_secs(3);
+/// For one that is quitting. It may still have to let go of drives.
+const QUITTING: Duration = Duration::from_secs(15);
 
 pub enum Claim {
     First(Instance),
@@ -27,20 +29,29 @@ pub struct Instance {
 }
 
 pub fn claim(data: &Path) -> io::Result<Claim> {
+    claim_within(data, QUITTING)
+}
+
+/// Waits this long for another one that neither answers nor ends.
+pub fn claim_within(data: &Path, patience: Duration) -> io::Result<Claim> {
+    let end = Instant::now() + patience;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(data.join("lock"))?;
     let contact = data.join("instance");
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            return Ok(Claim::Second {
-                shown: call(&contact).unwrap_or(false),
-            });
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
         }
-        Err(TryLockError::Error(e)) => return Err(e),
+        let shown = call(&contact).unwrap_or(false);
+        if shown || Instant::now() >= end {
+            return Ok(Claim::Second { shown });
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let token = secret().map_err(io::Error::other)?;
@@ -59,13 +70,13 @@ pub fn claim(data: &Path) -> io::Result<Claim> {
 }
 
 impl Instance {
-    /// Calls `show` whenever another start asks for the window.
-    pub fn serve(self, show: impl Fn() + Send + 'static) {
+    /// Calls `show` whenever another start asks for the window. It tells whether it can: one that
+    /// is quitting can't, and the other start waits for its end.
+    pub fn serve(self, show: impl Fn() -> bool + Send + 'static) {
         std::thread::spawn(move || {
             for stream in self.listener.incoming().flatten() {
                 // Only programs that can read our private file know the token.
-                if self.is_ours(&stream).unwrap_or(false) {
-                    show();
+                if self.is_ours(&stream).unwrap_or(false) && show() {
                     let _ = (&stream).write_all(ANSWER);
                     // Windows sometimes drops the answer if we hang up first.
                     let _ = (&stream).read(&mut [0]);

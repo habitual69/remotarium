@@ -37,6 +37,17 @@ Open remotes and local folders next to each other, in tabs. Drag files across, o
   <img src="site/img/files-dark.webp" alt="A Google Drive folder next to a local folder, with a transfer running below">
 </picture>
 
+### A look without copying
+
+Select a file and press <kbd>Space</kbd>. Photos, films, music, PDFs and text open right there, also from an encrypted remote. The arrow keys go to the next file.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="site/img/preview-light.webp">
+  <img src="site/img/preview-dark.webp" alt="A film from Google Drive playing in the preview, above the list of files">
+</picture>
+
+Films, music and new kinds of photos (HEIC, AVIF, JPEG XL) use [mpv](https://mpv.io).
+
 ### Tasks that run by themselves
 
 Save a transfer as a task and choose when it runs: by hand, once, repeating, or whenever a file is added or changed. Click a day in the calendar to plan one.
@@ -76,13 +87,14 @@ How full each cloud is, what is running and what comes next, in three sizes and 
 | **Sync** | One way or both ways, after listing what changes; a limit on deletes for runs on a schedule |
 | **Mounts** | Remotes as drives, which come back if rclone restarts; quitting waits for uploads |
 | **Shares** | A folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server |
-| **Media** | Films and music play in VLC or another player without downloading them first |
+| **Media** | Films and music also play in VLC or another player, without downloading them first |
 | **Tools** | Compare folders, find duplicates, see what takes up space, make archives and checksums |
 | **Every command** | A form for each rclone command, with a trial run for those that change something |
 | **Remotes** | Add and edit them with forms, including encrypted ones; protect `rclone.conf` with a password |
 | **Filters** | See which files a filter takes before you use it |
 | **RcloneBrowser** | Import the tasks you saved there |
 | **In the background** | Keeps running near the clock, starts when you sign in, tells you what went wrong |
+| **Appearance** | Light or dark, and full or calm movement, as your system has them or as you choose |
 
 <details>
 <summary><b>More pictures</b></summary>
@@ -119,6 +131,7 @@ Take the file for your system from the [download page](https://habitual69.github
 - The packages are **not signed**, so Windows and macOS warn before they open them. `SHA256SUMS` on the same page lets you check a file.
 - If rclone 1.72 or newer isn't there, the app downloads the official build and checks it.
 - aria2 is needed only for downloads. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install aria2` or `sudo apt install aria2`.
+- mpv is needed only for films, music and HEIC photos in the preview. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install mpv` or `sudo apt install libmpv2`. HEIC photos need mpv 0.42 or newer.
 - `rclone.conf` is backed up before the first change in each session.
 - Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits.
 - For a portable copy, make a folder named `remotarium-data` next to the program. Everything is then kept there, including `rclone.conf`.
@@ -132,7 +145,9 @@ Take the file for your system from the [download page](https://habitual69.github
 | <kbd>Alt</kbd>+<kbd>Left</kbd> | Back | <kbd>F7</kbd> | New folder |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Filter | <kbd>F2</kbd> | Rename |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd> | New tab, close tab | <kbd>Del</kbd> | Delete |
-| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Search everything | | |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Search everything | <kbd>Space</kbd> | Preview |
+
+In the preview, <kbd>Up</kbd> and <kbd>Down</kbd> change the file, <kbd>Left</kbd> and <kbd>Right</kbd> go 5 seconds or one page back and on, <kbd>P</kbd> pauses, <kbd>Enter</kbd> opens a film in your own player, and <kbd>Space</kbd> or <kbd>Esc</kbd> closes it.
 
 Drag files onto a folder, a pane, a tab or a part of the path. Within a drive they move; to another drive they are copied. Hold <kbd>Shift</kbd> to always move, or <kbd>Ctrl</kbd> to always copy.
 

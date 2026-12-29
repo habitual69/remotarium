@@ -1,5 +1,6 @@
 //! Sending remotes to Remotarium on a TV or phone.
 use super::{Done, buttons, choose, title};
+use crate::widgets::loader;
 use crate::{
     screens::shell::primary_button,
     state::sentence,
@@ -103,7 +104,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Handover, first: bool) -> Done {
     let ready = !d.busy && d.is_complete();
     let done = buttons(ui, |ui| {
         if d.busy {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         let main = |ui: &mut Ui| primary_button(ui, "Send");
         ui.add_enabled_ui(ready, main).inner.clicked()

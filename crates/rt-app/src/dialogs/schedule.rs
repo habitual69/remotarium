@@ -1,5 +1,6 @@
 //! When a task runs by itself, and what a person agrees to with that.
-use super::{Done, buttons, choose, problem, risk, row, times::Times, title, transfer, waiting};
+use super::{Done, buttons, choose, problem, risk, row, times::Times, title, transfer};
+use crate::widgets::loader;
 use crate::{
     screens::shell::primary_button,
     theme::{Tokens, semibold},
@@ -215,7 +216,7 @@ fn agreement(ui: &mut Ui, d: &mut Plan) {
         return;
     }
     match &d.preview {
-        None => waiting(ui, "Checking what it would do now…"),
+        None => loader::line(ui, loader::Kind::Chase, "Checking what it would do now…"),
         Some(Err(e)) => problem(
             ui,
             "This could not be checked, so it can't be scheduled.",

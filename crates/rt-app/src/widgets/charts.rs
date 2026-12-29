@@ -2,6 +2,7 @@
 use super::glass::hatch;
 use crate::{
     format,
+    motion::{self, MOVE},
     theme::{Tokens, regular, semibold},
     traffic::{KEPT, Speeds},
 };
@@ -35,7 +36,8 @@ pub fn ring(ui: &mut Ui, size: f32, width: f32, parts: &[(f32, Color32)], tip: &
     // A gap between parts, so that they are not told apart by color alone.
     let gap = if parts.len() > 1 { 2.0 / radius } else { 0.0 };
     let mut from = 0.0;
-    for &(part, color) in parts {
+    for (i, &(part, color)) in parts.iter().enumerate() {
+        let part = motion::follow(ui.ctx(), resp.id.with(i), part, MOVE);
         let to = from + part * TAU;
         if to - from > gap {
             arc(p, center, radius, from, to - gap, Stroke::new(width, color));

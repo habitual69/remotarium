@@ -3,7 +3,7 @@ mod common;
 use common::{Real, Ui, until};
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
-    desktop::instance::{Claim, Instance, claim},
+    desktop::instance::{Claim, Instance, claim, claim_within},
     dialogs::Dialog,
     state::State,
 };
@@ -40,6 +40,7 @@ fn a_second_start_shows_the_first() {
     let count = shown.clone();
     first(dir.path()).serve(move || {
         count.fetch_add(1, Relaxed);
+        true
     });
 
     // Another program that only found the port.
@@ -59,11 +60,30 @@ fn the_lock_ends_with_its_owner() {
     let one = first(dir.path());
     // It holds the lock but does not answer yet.
     assert!(matches!(
-        claim(dir.path()).unwrap(),
+        claim_within(dir.path(), Duration::ZERO).unwrap(),
         Claim::Second { shown: false }
     ));
     drop(one);
     drop(first(dir.path()));
+}
+
+#[test]
+fn a_start_waits_for_one_that_is_quitting() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = first(dir.path());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(one);
+    });
+    drop(first(dir.path()));
+}
+
+#[test]
+fn one_that_is_quitting_shows_no_window() {
+    let dir = tempfile::tempdir().unwrap();
+    first(dir.path()).serve(|| false);
+    let second = claim_within(dir.path(), Duration::ZERO).unwrap();
+    assert!(matches!(second, Claim::Second { shown: false }));
 }
 
 fn open(env: &Real) -> Ui {

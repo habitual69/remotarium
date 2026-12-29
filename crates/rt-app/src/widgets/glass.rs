@@ -1,5 +1,8 @@
 //! Surfaces and small controls that all screens share.
-use crate::theme::{CONTROL, EDGE, ROUND, Tokens, display, regular, semibold};
+use crate::{
+    motion::{self, fade},
+    theme::{CONTROL, EDGE, ROUND, Tokens, display, regular, semibold},
+};
 use eframe::egui::{
     self, Align, Align2, Color32, Label, Layout, Mesh, Painter, Pos2, Rect, Response, RichText,
     Sense, Shape, Ui, WidgetText,
@@ -89,8 +92,9 @@ pub fn card<R>(ui: &mut Ui, active: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::of(ui);
     let rect = ui.available_rect_before_wrap();
     glass(ui.painter(), t, rect, f32::from(ROUND), t.panel);
-    if active {
-        let line = (1.0, t.accent.gamma_multiply(0.7));
+    let active = fade(ui.ctx(), ui.scope_id().with("active"), active);
+    if active > 0.0 {
+        let line = (1.0, t.accent.gamma_multiply(0.7 * active));
         let inside = egui::StrokeKind::Inside;
         ui.painter().rect_stroke(rect, ROUND, line, inside);
     }
@@ -351,7 +355,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     }
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, text));
-    let how = ui.ctx().animate_bool_responsive(r.id, *on);
+    let how = fade(ui.ctx(), r.id.with("on"), *on);
     let p = ui.painter();
     let at = pos2(rect.left(), rect.center().y - words.size().y / 2.0);
     p.galley(at, words, t.text);
@@ -428,12 +432,13 @@ pub fn picks(ui: &mut Ui, all: &[(&str, &str)], on: usize) -> Option<usize> {
 /// What is behind something that can be chosen.
 fn choice(ui: &Ui, rect: Rect, on: bool, r: &Response) {
     let t = Tokens::of(ui);
-    let over = r.hovered() || r.has_focus();
-    let (fill, edge) = match (on, over) {
-        (true, _) => (t.selection, t.accent),
-        (_, true) => (t.raised, t.muted),
-        _ => (t.raised.gamma_multiply(0.6), t.line),
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+    let on = fade(ui.ctx(), r.id.with("on"), on);
+    let mix = |off: Color32, near: Color32, chosen| {
+        off.lerp_to_gamma(near, over).lerp_to_gamma(chosen, on)
     };
+    let fill = mix(t.raised.gamma_multiply(0.6), t.raised, t.selection);
+    let edge = mix(t.line, t.muted, t.accent);
     let inside = egui::StrokeKind::Inside;
     ui.painter().rect(rect, EDGE, fill, (1.0, edge), inside);
 }
@@ -443,10 +448,10 @@ pub fn round_button(ui: &mut Ui, glyph: &str, size: f32, tip: &str) -> Response 
     let t = Tokens::of(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    let over = r.hovered() || r.has_focus();
-    let fill = if over { t.raised } else { t.panel };
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+    let fill = t.panel.lerp_to_gamma(t.raised, over);
     glass(ui.painter(), t, rect, size / 2.0, fill);
-    let color = if over { t.text } else { t.muted };
+    let color = t.muted.lerp_to_gamma(t.text, over);
     let font = regular((size * 0.46).round());
     let middle = Align2::CENTER_CENTER;
     ui.painter().text(rect.center(), middle, glyph, font, color);
@@ -456,13 +461,6 @@ pub fn round_button(ui: &mut Ui, glyph: &str, size: f32, tip: &str) -> Response 
 /// A few choices side by side, of which one is on. Returns the one that was clicked.
 pub fn segments(ui: &mut Ui, texts: &[&str], on: usize) -> Option<usize> {
     let t = Tokens::of(ui);
-    let font = |i| {
-        if i == on {
-            semibold(13.0)
-        } else {
-            regular(13.0)
-        }
-    };
     let width = |ui: &Ui, i: usize| {
         let text = texts[i].to_owned();
         // As wide when it is chosen, so nothing moves.
@@ -473,24 +471,40 @@ pub fn segments(ui: &mut Ui, texts: &[&str], on: usize) -> Option<usize> {
     let size = vec2(widths.iter().sum::<f32>() + 6.0, 36.0);
     let (rect, whole) = ui.allocate_exact_size(size, Sense::hover());
     glass(ui.painter(), t, rect, 18.0, t.bg);
-    let mut left = rect.left() + 3.0;
+    let place = |i: usize| {
+        let left = rect.left() + 3.0 + widths[..i].iter().sum::<f32>();
+        Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(widths[i], 30.0))
+    };
     let mut clicked = None;
     for (i, text) in texts.iter().enumerate() {
-        let item = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(widths[i], 30.0));
-        left += widths[i];
+        let item = place(i);
         let r = ui.interact(item, whole.id.with(i), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == on, *text));
-        let over = r.hovered() || r.has_focus();
-        let (fill, color) = match (i == on, over) {
-            (true, _) => (t.fill, t.on_accent),
-            (_, true) => (t.raised, t.text),
-            _ => (Color32::TRANSPARENT, t.muted),
-        };
+        let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+        let color = t.muted.lerp_to_gamma(t.text, over);
         let p = ui.painter();
-        p.rect_filled(item, 15, fill);
-        p.text(item.center(), Align2::CENTER_CENTER, text, font(i), color);
+        if i != on && over > 0.0 {
+            p.rect_filled(item, 15, t.raised.gamma_multiply(over));
+        }
+        p.text(
+            item.center(),
+            Align2::CENTER_CENTER,
+            text,
+            regular(13.0),
+            color,
+        );
         if r.clicked() && i != on {
             clicked = Some(i);
+        }
+    }
+    // The mark covers the texts on its way, and shows what is below it in its own colors.
+    if on < texts.len() {
+        let mark = motion::glide(ui.ctx(), whole.id.with("mark"), place(on), rect.min);
+        ui.painter().rect_filled(mark, 15, t.fill);
+        let p = ui.painter().with_clip_rect(mark.intersect(ui.clip_rect()));
+        for (i, text) in texts.iter().enumerate() {
+            let at = place(i).center();
+            p.text(at, Align2::CENTER_CENTER, text, semibold(13.0), t.on_accent);
         }
     }
     clicked
@@ -537,8 +551,9 @@ pub fn radio<T: PartialEq>(ui: &mut Ui, now: &mut T, this: T, text: impl Into<St
     let p = ui.painter();
     let dot = pos2(rect.left() + 22.0, rect.center().y);
     p.circle_stroke(dot, 8.0, (1.5, if on { t.accent } else { t.muted }));
-    if on {
-        p.circle_filled(dot, 4.5, t.accent);
+    let dotted = fade(ui.ctx(), r.id.with("on"), on);
+    if dotted > 0.0 {
+        p.circle_filled(dot, 4.5 * dotted, t.accent);
     }
     let mut room = rect;
     room.min.x += 40.0;

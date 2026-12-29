@@ -4,8 +4,10 @@ use super::{
     shell::{icon_button, line},
     usage,
 };
+use crate::widgets::loader;
 use crate::{
-    dialogs::{Dialog, Question, problem, waiting},
+    dialogs::{Dialog, Question, problem},
+    motion::swap,
     state::{Screen, State, sentence},
     theme::{CONTROL, EDGE, Tokens, regular, semibold},
     widgets::{
@@ -16,8 +18,8 @@ use crate::{
     },
 };
 use eframe::egui::{
-    self, AsIdSalt, Color32, CornerRadius, Frame, Margin, Panel, Rect, RichText, ScrollArea, Sense,
-    Ui, pos2, text::LayoutJob, vec2,
+    self, AsIdSalt, Color32, CornerRadius, Frame, Id, Margin, Panel, Rect, RichText, ScrollArea,
+    Sense, Ui, pos2, text::LayoutJob, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::commands::{self, Call, Command, Home, home};
@@ -325,22 +327,27 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
     let (menu, main) = halves(ui, 300.0);
     within(ui, menu, |ui| card(ui, false, |ui| list(ui, s)));
-    within(ui, main, |ui| match s.tools.view.clone() {
-        View::Nothing => {
-            if let Some(path) = page(ui, "tools", |ui| start(ui, s)) {
-                s.open_command(path);
+    let view = s.tools.view.clone();
+    let below = |_: &View, _: &View| vec2(0.0, 14.0);
+    let id = Id::unique("tool");
+    within(ui, main, |ui| {
+        swap(ui, id, &view, false, below, |ui| match view.clone() {
+            View::Nothing => {
+                if let Some(path) = page(ui, "tools", |ui| start(ui, s)) {
+                    s.open_command(path);
+                }
             }
-        }
-        View::Compare => compare::show(ui, s),
-        View::Usage => usage::show(ui, s),
-        View::LeftOut(path, why) => page(ui, "left out", |ui| {
-            block(ui, |ui| {
-                heading(ui, icon::PROHIBIT, &format!("rclone {path}"), "", |_| {});
-                ui.add_space(8.0);
-                ui.label(format!("Remotarium does not offer this command. {why}"));
-            });
-        }),
-        View::Command(path) => command(ui, s, &path),
+            View::Compare => compare::show(ui, s),
+            View::Usage => usage::show(ui, s),
+            View::LeftOut(path, why) => page(ui, "left out", |ui| {
+                block(ui, |ui| {
+                    heading(ui, icon::PROHIBIT, &format!("rclone {path}"), "", |_| {});
+                    ui.add_space(8.0);
+                    ui.label(format!("Remotarium does not offer this command. {why}"));
+                });
+            }),
+            View::Command(path) => command(ui, s, &path),
+        })
     });
 }
 
@@ -596,7 +603,9 @@ fn list(ui: &mut Ui, s: &mut State) {
                         problem(ui, "rclone did not list its commands.", e);
                         again = ui.button("Try again").clicked();
                     }
-                    Some(Ok(all)) if all.is_empty() => waiting(ui, "Asking rclone…"),
+                    Some(Ok(all)) if all.is_empty() => {
+                        loader::line(ui, loader::Kind::Dots, "Asking rclone…")
+                    }
                     Some(Ok(all)) => {
                         // The others are above, under a name that says what they do.
                         let own = |c: &&Command| TOOLS.iter().any(|t| t.1 == c.path);
