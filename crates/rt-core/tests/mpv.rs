@@ -92,6 +92,18 @@ fn is(color: [u8; 4], wanted: [u8; 3]) -> bool {
 }
 
 #[test]
+fn a_large_film_is_drawn_in_every_size() {
+    let Some(mpv) = mpv() else { return };
+    let mut t = open(&mpv, media("large.mp4"), false);
+    t.until("a picture", |_, f| f.is_some());
+    // One scaler of mpv ended the whole program at some of these.
+    for w in (320..600).step_by(7) {
+        t.player.set_room([w, 1000]);
+        t.until("another size", |_, f| f.is_some_and(|f| f.size[0] == w));
+    }
+}
+
+#[test]
 fn a_film_plays_pauses_seeks_and_ends() {
     let Some(mpv) = mpv() else { return };
     let mut t = open(&mpv, media("film.mp4"), false);

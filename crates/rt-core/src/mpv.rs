@@ -249,6 +249,8 @@ const NEEDED: &[(&str, &str)] = &[
     ("vo", "libmpv"),
     // A damaged film can hang the driver of the graphics card, and with it the computer.
     ("hwdec", "no"),
+    // Its other scaler ends the whole program at some sizes of the window (mpv 0.42).
+    ("sws-allow-zimg", "no"),
 ];
 /// Not every build has them, or needs them.
 const WANTED: &[(&str, &str)] = &[
@@ -581,6 +583,9 @@ impl Shared {
         if open.photo {
             // Otherwise photos come out a little too bright.
             more.push(("vf", "format=gamma=bt.1886"));
+        } else {
+            // The finer ones are too slow for large films.
+            more.push(("sws-scaler", "bilinear"));
         }
         // An address of our own is never asked from the proxy of this computer. mpv has no way
         // to turn that off, but the server may stand in for the proxy.
