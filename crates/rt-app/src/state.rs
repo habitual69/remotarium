@@ -9,7 +9,7 @@ use crate::{
     palette::Palette,
     pane::{Load, Pane, Side},
     peek::{Found, Peek},
-    screens::{remotes::Editor, tools::Tools},
+    screens::{messages::Note, remotes::Editor, tools::Tools},
     traffic::Traffic,
     transfers::Start,
     widget::Widget,
@@ -99,7 +99,7 @@ pub struct State {
     pub dialog_id: u64,
     pub editor: Option<Editor>,
     pub providers: Option<Arc<Vec<Provider>>>,
-    pub notice: Option<(String, Instant)>,
+    pub notice: Option<(Note, Instant)>,
     /// Typed config password, on the unlock screen.
     pub password: String,
     /// Set while a password is being tried; changes once the answer is known.
@@ -122,7 +122,7 @@ pub struct State {
     pub widget: Widget,
     pub dashboard: Dashboard,
     /// Short messages of this session, newest first, and when they came.
-    pub recent: VecDeque<(String, i64)>,
+    pub recent: VecDeque<Note>,
     /// Some of them came since the list was last open.
     pub unread: bool,
     pub desktop: Desktop,
@@ -288,7 +288,7 @@ impl State {
     pub fn widen(&mut self, wide: bool) {
         self.wide = wide;
         if let Err(e) = self.store.set_setting(SIDEBAR_KEY, wide.then_some("wide")) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 
@@ -306,14 +306,6 @@ impl State {
     }
     pub fn pane_mut(&mut self, side: Side) -> &mut Pane {
         &mut self.panes[side as usize]
-    }
-    pub fn notify(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        let now = jiff::Timestamp::now().as_second();
-        self.recent.push_front((text.clone(), now));
-        self.recent.truncate(20);
-        self.unread = true;
-        self.notice = Some((text, Instant::now()));
     }
 
     /// A number not used before in this session.
@@ -338,7 +330,7 @@ impl State {
         let path = path.map(|p| p.strip_prefix(&self.data).unwrap_or(p));
         let text = path.map(Path::to_string_lossy);
         if let Err(e) = self.store.set_setting(key, text.as_deref()) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 
@@ -445,7 +437,7 @@ impl State {
         let given = self.options().and_then(|o| options::everywhere(&o));
         match given {
             Ok(given) => env.extend(given),
-            Err(e) => self.notify(sentence(&e.to_string())),
+            Err(e) => self.complain(sentence(&e.to_string())),
         }
         let next = self.next_password.take();
         let secrets = self.secrets.clone();
@@ -511,7 +503,7 @@ impl State {
                 }
                 let text = Some(text.trim()).filter(|t| !t.is_empty());
                 match s.store.set_setting(OPTIONS_KEY, text) {
-                    Err(e) => s.notify(e.to_string()),
+                    Err(e) => s.complain(e.to_string()),
                     // Something may have started in the meantime.
                     Ok(()) if s.engine_in_use() => {
                         s.notify("Saved. It counts from the next time rclone starts.");
@@ -543,7 +535,7 @@ impl State {
                     let e = sentence(&e.to_string());
                     match s.dialog_for(id) {
                         Some(Dialog::Encrypt(d)) => (d.busy, d.error) = (false, Some(e)),
-                        _ => s.notify(e),
+                        _ => s.complain(e),
                     }
                     return;
                 }
@@ -580,7 +572,7 @@ impl State {
                     (Err(e), _) => {
                         s.show(Dialog::message("The proxy login could not be saved", &e));
                     }
-                    (_, Err(e)) => s.notify(e.to_string()),
+                    (_, Err(e)) => s.complain(e.to_string()),
                     _ => s.locate(),
                 }
             }
@@ -758,7 +750,7 @@ impl State {
         }
         // Whoever has the window open sees it there.
         if let Some(text) = missed {
-            self.notify(text);
+            self.complain(text);
         }
         for m in mounts {
             let before = self.seen_mounts.insert(m.spec.id, m.state.clone());
@@ -910,7 +902,7 @@ impl State {
     pub fn set_flag(&mut self, key: &str, on: bool) {
         let value = if on { "yes" } else { "no" };
         if let Err(e) = self.store.set_setting(key, Some(value)) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 
@@ -1238,7 +1230,7 @@ impl State {
                         (*busy, *error) = (false, Some(e));
                     }
                     (Some(_), None) => s.close_dialog(),
-                    (_, Some(e)) => s.notify(e),
+                    (_, Some(e)) => s.complain(e),
                     (None, None) => {}
                 }
                 if ok {
@@ -1335,7 +1327,7 @@ impl State {
     pub fn use_player(&mut self, path: &Path) {
         let path = path.to_string_lossy();
         if let Err(e) = self.store.set_setting(PLAYER_KEY, Some(&path)) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 
@@ -1509,7 +1501,7 @@ impl State {
             let r = jobs.set_total_limit(rate.as_deref()).await;
             move |s: &mut Self| {
                 if let Err(e) = r {
-                    s.notify(sentence(&e.to_string()));
+                    s.complain(sentence(&e.to_string()));
                 }
             }
         });
@@ -1562,7 +1554,7 @@ impl State {
                     let e = sentence(&e.to_string());
                     match s.dialog_for(id) {
                         Some(Dialog::Handover(d)) => (d.busy, d.error) = (false, Some(e)),
-                        _ => s.notify(e),
+                        _ => s.complain(e),
                     }
                 }
             }

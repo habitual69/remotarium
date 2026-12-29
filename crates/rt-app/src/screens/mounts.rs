@@ -112,7 +112,7 @@ impl State {
     pub fn remove_mount(&mut self, id: MountId) {
         let removed = self.core().map(|c| c.mounts.remove(id));
         if let Some(Err(e)) = removed {
-            self.notify(sentence(&e.to_string()));
+            self.complain(sentence(&e.to_string()));
         }
     }
 
@@ -124,7 +124,7 @@ impl State {
             _ => "xdg-open",
         };
         if let Err(e) = streams::play(Path::new(program), &mounts::folder(at)) {
-            self.notify(sentence(&e.to_string()));
+            self.complain(sentence(&e.to_string()));
         }
     }
 }

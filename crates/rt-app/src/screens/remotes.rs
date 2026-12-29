@@ -392,7 +392,7 @@ impl State {
             let r = w.cancel().await;
             move |s: &mut Self| {
                 if let Err(e) = r {
-                    s.notify(format!(
+                    s.complain(format!(
                         "The unfinished remote was not removed. {}",
                         sentence(&e.to_string())
                     ));

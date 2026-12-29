@@ -120,7 +120,7 @@ impl State {
                 if let Some(to) = to
                     && let Err(e) = self.store.set_setting(TO_KEY, Some(&to))
                 {
-                    self.notify(e.to_string());
+                    self.complain(e.to_string());
                 }
             }
         }

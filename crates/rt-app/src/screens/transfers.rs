@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     if ui.button("Clear finished").clicked()
                         && let Err(e) = jobs.clear_finished()
                     {
-                        s.notify(sentence(&e.to_string()));
+                        s.complain(sentence(&e.to_string()));
                     }
                 }
             });

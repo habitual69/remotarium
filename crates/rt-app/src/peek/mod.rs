@@ -392,7 +392,7 @@ impl State {
                 .store
                 .set_setting(VOLUME_KEY, Some(&volume.to_string()))
         {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 

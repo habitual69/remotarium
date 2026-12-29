@@ -401,7 +401,7 @@ impl State {
         (self.dashboard.range, self.dashboard.show) = (range, show);
         let text = format!("{} {}", range as u8, show as u8);
         if let Err(e) = self.store.set_setting(VIEW_KEY, Some(&text)) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
     }
 

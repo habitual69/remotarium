@@ -5,6 +5,7 @@ pub mod downloads;
 pub mod files;
 pub mod frame;
 pub mod header;
+pub mod messages;
 pub mod mounts;
 pub mod remotes;
 pub mod settings;

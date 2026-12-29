@@ -7,17 +7,15 @@ use crate::{
     motion::{self, Moves, swap},
     palette, peek,
     screens::{
-        carry, dashboard, downloads, files, frame, header, mounts, remotes, settings, setup,
-        shares, shell, tasks, tools, transfers,
+        carry, dashboard, downloads, files, frame, header, messages, mounts, remotes, settings,
+        setup, shares, shell, tasks, tools, transfers,
     },
     state::{Screen, State},
     theme::{self, Tokens},
     widget,
     widgets::glass::card,
 };
-use eframe::egui::{
-    self, Align2, Area, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Order, Vec2, vec2,
-};
+use eframe::egui::{self, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Vec2, vec2};
 use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
     error::Error,
@@ -235,7 +233,7 @@ impl eframe::App for App {
         s.after_preview();
         palette::show(&ctx, s);
         dialogs::show(&ctx, s);
-        notice(&ctx, s);
+        messages::latest(&ctx, s);
         carry::fly(&ctx, t);
         frame::edges(&ctx);
     }
@@ -249,34 +247,6 @@ fn page_way(old: &(Screen, bool), new: &(Screen, bool)) -> Vec2 {
         // The form of a remote is behind the list of them.
         _ => vec2(if new.1 { 28.0 } else { -28.0 }, 0.0),
     }
-}
-
-/// A short message that goes away by itself.
-fn notice(ctx: &Context, s: &mut State) {
-    const SHOWN: Duration = Duration::from_secs(5);
-    let Some((text, since)) = &s.notice else {
-        return;
-    };
-    let Some(left) = SHOWN.checked_sub(since.elapsed()) else {
-        s.notice = None;
-        return;
-    };
-    ctx.request_repaint_after(left);
-    // In the middle of the screen next to the sidebar.
-    let x = shell::sidebar_width(ctx, s) / 2.0;
-    Area::new(Id::unique("notice"))
-        .order(Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, [x, -132.0])
-        .interactable(false)
-        .show(ctx, |ui| {
-            let t = Tokens::of(ui);
-            Frame::new()
-                .fill(t.raised)
-                .stroke((1.0, t.line))
-                .corner_radius(theme::PILL + 4)
-                .inner_margin(Margin::symmetric(16, 10))
-                .show(ui, |ui| ui.label(text));
-        });
 }
 
 impl Drop for App {

@@ -150,7 +150,7 @@ impl State {
 
     pub fn set_widget(&mut self, options: Options) {
         if let Err(e) = options.save(&self.store) {
-            self.notify(e);
+            self.complain(e);
         }
         self.widget.options = options;
         self.widget.made = None;
@@ -195,7 +195,7 @@ impl State {
             // Not while it is still being dragged.
             self.widget.moved = None;
             if let Err(e) = self.widget.options.save(&self.store) {
-                self.notify(e);
+                self.complain(e);
             }
         }
         if !self.widget.options.on || self.leaving {

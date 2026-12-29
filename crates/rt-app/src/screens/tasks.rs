@@ -29,7 +29,7 @@ impl State {
         self.forget_runs();
         match self.store.tasks() {
             Ok(t) => self.saved = t,
-            Err(e) => self.notify(e.to_string()),
+            Err(e) => self.complain(e.to_string()),
         }
     }
 
@@ -281,7 +281,7 @@ impl State {
 
     pub fn remove_task(&mut self, id: TaskId) {
         if let Err(e) = self.store.delete_task(id) {
-            self.notify(sentence(&e.to_string()));
+            self.complain(sentence(&e.to_string()));
         }
         self.load_tasks();
     }

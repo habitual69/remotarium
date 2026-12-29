@@ -323,3 +323,5 @@ Postponed:
 - "Calm" lets things fade in their place. It is chosen by itself if the system asks for less movement — cost if wrong: one setting
 - nothing is drawn while nothing moves, so an open window at rest needs no processor time — cost if wrong: `pages_and_dialogs_come_to_rest`
 - tests see everything at its end at once, so pictures of the app don't depend on time — cost if wrong: `Level::Still`
+- messages that say something went wrong have a red picture, and all others a blue one; the list behind the bell keeps the last 20 of this session until "Clear all" — cost if wrong: `messages.rs`
+- each file of tests draws in one test only, because the drawing program of Windows (WARP) crashes if two draw at once — cost if wrong: tests that end by chance

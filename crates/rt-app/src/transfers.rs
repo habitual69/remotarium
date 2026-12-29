@@ -79,7 +79,7 @@ impl State {
         if let Err(e) = spec.check()
             && !how.ask
         {
-            return self.notify(sentence(&e.to_string()));
+            return self.complain(sentence(&e.to_string()));
         }
         let id = self.dialog_id + 1;
         let Some(task) = self.look(id, &spec, how.preview) else {
@@ -265,7 +265,7 @@ impl State {
         };
         let spec = match dialog.spec() {
             Some(Ok(s)) => s,
-            Some(Err(e)) => return self.notify(e),
+            Some(Err(e)) => return self.complain(e),
             None => return,
         };
         let options = spec.options.clone();
@@ -307,7 +307,7 @@ impl State {
                     s.tasks.copy_text(text);
                     s.notify("Copied. Unlike Remotarium, the command does not ask before it replaces or deletes files.");
                 }
-                Err(e) => s.notify(format!(
+                Err(e) => s.complain(format!(
                     "There is no command for this. {}",
                     sentence(&e.to_string())
                 )),

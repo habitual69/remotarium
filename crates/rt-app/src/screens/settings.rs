@@ -310,7 +310,7 @@ fn downloads(ui: &mut Ui, s: &mut State) {
     if new != old
         && let Err(e) = core.set_settings(new)
     {
-        s.notify(e.to_string());
+        s.complain(e.to_string());
     }
 }
 
@@ -330,7 +330,7 @@ fn pick(s: &State, title: &'static str, folder: bool, set: fn(&mut Settings, Pat
             let mut new = core.settings();
             set(&mut new, p.path().to_path_buf());
             if let Err(e) = core.set_settings(new) {
-                s.notify(e.to_string());
+                s.complain(e.to_string());
             }
         }
     });
@@ -369,7 +369,7 @@ fn appearance(ui: &mut Ui, s: &mut State) {
     if let Some(i) = picks(ui, &texts, on.unwrap_or_default()) {
         ui.ctx().set_theme(all[i].0);
         if let Err(e) = s.store.set_setting(THEME_KEY, Some(all[i].1)) {
-            s.notify(e.to_string());
+            s.complain(e.to_string());
         }
     }
     divide(ui);
@@ -381,7 +381,7 @@ fn appearance(ui: &mut Ui, s: &mut State) {
         if let Some(i) = segments(ui, &["Same as system", "Full", "Calm"], on.unwrap_or(0)) {
             motion::choose(ui.ctx(), ALL[i]);
             if let Err(e) = s.store.set_setting(MOTION_KEY, ALL[i]) {
-                s.notify(e.to_string());
+                s.complain(e.to_string());
             }
         }
     });
@@ -398,7 +398,7 @@ fn background(ui: &mut Ui, s: &mut State) {
         ui.data_mut(|d| d.insert_temp(id, on));
         if let Err(e) = result {
             ui.data_mut(|d| d.remove::<bool>(id));
-            s.notify(e);
+            s.complain(e);
         }
     }
     let mut on = s.flag(NOTIFY_KEY, true);

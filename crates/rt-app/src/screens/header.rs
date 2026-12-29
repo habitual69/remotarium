@@ -2,15 +2,16 @@
 use super::{settings::pick_config, shell::engine};
 use crate::{
     dialogs::{Dialog, transfer::Edit},
-    format,
     motion::fade,
     screens::files,
+    screens::messages,
     state::{Screen, State},
     theme::{Tokens, display, regular, semibold},
     widgets::glass::{glass, round_button},
 };
 use eframe::egui::{
-    self, Align, Align2, Button, Id, Layout, Popup, RichText, ScrollArea, Sense, Ui, pos2, vec2,
+    self, Align, Align2, Button, Id, Layout, Popup, PopupCloseBehavior, RichText, Sense, Ui, pos2,
+    vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::JobKind};
@@ -176,7 +177,7 @@ pub fn search_box(ui: &mut Ui, width: f32, text: &str, tip: &str) -> egui::Respo
 /// The messages of this session.
 fn bell(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
-    let r = round_button(ui, icon::BELL, TALL, "Messages");
+    let r = round_button(ui, icon::BELL, TALL, "Notifications");
     if s.unread {
         let at = r.rect.center() + vec2(5.0, -6.0);
         ui.painter().circle(at, 4.0, t.parts[1], (1.5, t.panel));
@@ -187,19 +188,8 @@ fn bell(ui: &mut Ui, s: &mut State) {
     if r.clicked() {
         s.unread = false;
     }
-    Popup::menu(&r).id(Id::unique("messages")).show(|ui| {
-        ui.set_width(300.0);
-        if s.recent.is_empty() {
-            ui.label(RichText::new("No messages yet").color(t.muted));
-            return;
-        }
-        ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (text, at) in &s.recent {
-                ui.label(text);
-                let when = format::date_time(*at);
-                ui.label(RichText::new(when).font(regular(11.5)).color(t.muted));
-                ui.add_space(4.0);
-            }
-        });
-    });
+    Popup::menu(&r)
+        .id(Id::unique("messages"))
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| messages::list(ui, s));
 }

@@ -43,7 +43,7 @@ impl State {
     pub fn stay_in_tray(&mut self) {
         self.dialog = None;
         if let Err(e) = self.store.set_setting(TOLD_KEY, Some("yes")) {
-            self.notify(e.to_string());
+            self.complain(e.to_string());
         }
         self.hide_window();
     }

@@ -111,7 +111,7 @@ impl State {
             let r = tokio::task::spawn_blocking(move || shares.remove(id)).await;
             move |s: &mut Self| {
                 if let Ok(Err(e)) = r {
-                    s.notify(sentence(&e.to_string()));
+                    s.complain(sentence(&e.to_string()));
                 }
             }
         });
