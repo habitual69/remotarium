@@ -1,5 +1,6 @@
 //! Protecting the rclone settings with a password.
 use super::{Done, buttons, choose, title};
+use crate::widgets::loader;
 use crate::{
     screens::shell::{danger_button, primary_button},
     widgets::option_form::{error_text, input},
@@ -69,7 +70,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Encrypt, first: bool) -> Done {
     let ready = !d.busy && (d.remove || (same && !d.new.is_empty()));
     let done = buttons(ui, |ui| {
         if d.busy {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         let main = |ui: &mut Ui| match d.remove {
             true => danger_button(ui, button),

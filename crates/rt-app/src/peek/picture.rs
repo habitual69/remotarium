@@ -1,19 +1,19 @@
 //! Photos that are read without mpv, and drawing any picture the right way up.
+use crate::canvas::Canvas;
 use eframe::egui::{
-    Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureId,
-    TextureOptions, Vec2, pos2, vec2,
+    Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, metadata::Orientation};
 use rt_core::peek::Turn;
 use std::io::Cursor;
 
 pub struct Picture {
-    pub texture: TextureHandle,
+    pub texture: Canvas,
 }
 
 impl Picture {
     pub fn new(ctx: &Context, image: ColorImage) -> Self {
-        let texture = ctx.load_texture("preview", image, TextureOptions::LINEAR);
+        let texture = Canvas::new(ctx, image);
         Self { texture }
     }
 }

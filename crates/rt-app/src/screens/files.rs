@@ -1,17 +1,22 @@
 //! Two-pane file browser.
-use super::shell::{icon_button, primary_button};
+use super::{
+    carry::{self, Verb},
+    shell::{icon_button, primary_button},
+};
 use crate::widgets::glass::check;
 use crate::{
     dialogs::Dialog,
     format,
+    motion::{self, MOVE, fade},
     pane::{Column, Listing, Side},
     state::{HIDDEN_KEY, Screen, State, advice, sentence},
-    theme::{RADIUS, ROW, Tokens, display, regular, semibold},
+    theme::{ROW, Tokens, display, regular, semibold},
     transfers::Start,
     widgets::{
         charts,
         file_table::{self, Dragged, Under, drop_target, under_id},
         glass::{card, glass},
+        loader,
         option_form::input,
     },
 };
@@ -63,7 +68,13 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     rect.min.y -= GAP;
     let room = rect.width() - GAP;
     let least = 280.0_f32.min(room / 2.0);
-    let width = (room * s.split).clamp(least, room - least);
+    let id = Id::unique("split");
+    let held = ui.ctx().is_being_dragged(id);
+    if held {
+        motion::jump(ui.ctx(), id, s.split);
+    }
+    let split = motion::follow(ui.ctx(), id, s.split, MOVE);
+    let width = (room * split).clamp(least, room - least);
     let (mut left, mut right) = (rect, rect);
     left.set_width(width);
     right.set_left(left.right() + GAP);
@@ -72,7 +83,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| pane(ui, s, side));
     }
     let handle = ui
-        .interact(between, Id::unique("split"), Sense::click_and_drag())
+        .interact(between, id, Sense::click_and_drag())
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
     if let Some(p) = handle.interact_pointer_pos().filter(|_| handle.dragged()) {
         let width = (p.x - GAP / 2.0 - rect.left()).clamp(least, room - least);
@@ -80,6 +91,12 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     }
     if handle.double_clicked() {
         s.split = 0.5;
+    }
+    let seen = fade(ui.ctx(), id.with("grip"), handle.hovered() || held);
+    if seen > 0.0 {
+        let grip = Rect::from_center_size(between.center(), vec2(4.0, 44.0 * seen));
+        let color = Tokens::of(ui).muted.gamma_multiply(seen);
+        ui.painter().rect_filled(grip, 2, color);
     }
     if !s.is_covered() {
         drops(ui, s, [(Side::Left, left), (Side::Right, right)]);
@@ -199,8 +216,8 @@ pub fn keyboard(ctx: &egui::Context, s: &mut State) {
     if s.dialog.is_some() || s.palette.is_some() {
         return;
     }
-    // Typing in a box, or walking through buttons with Tab, is left alone.
-    if ctx.memory(|m| m.focused().is_some()) || ctx.any_popup_open() {
+    // Typing in a box, walking through buttons with Tab, and an open menu are left alone.
+    if ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(ctx) {
         return;
     }
     let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT);
@@ -287,12 +304,49 @@ fn pane(ui: &mut Ui, s: &mut State, side: Side) {
                     ui.add_space(8.0);
                 }
             });
-            content(ui, s, side, &mut todo);
+            let tab = s.pane(side).tab();
+            let waits = tab.listing == Listing::Loading && tab.shown.is_empty();
+            let place = Place {
+                tab: tab.id,
+                at: tab.at.clone(),
+                waits,
+            };
+            let id = Id::unique(("folder", side as usize));
+            motion::swap(ui, id, &place, waits, Place::way, |ui| {
+                content(ui, s, side, &mut todo);
+            });
         });
     });
     pill(ui, s, side, whole, &mut todo);
     if let Some(what) = todo {
         act(s, side, what);
+    }
+}
+
+/// What the list of a pane shows.
+#[derive(Clone, PartialEq)]
+struct Place {
+    tab: u64,
+    at: Option<Location>,
+    waits: bool,
+}
+
+impl Place {
+    /// Folders inside come from the right, and what they are in from the left.
+    fn way(&self, new: &Self) -> egui::Vec2 {
+        let inside = |a: &Option<Location>, b: &Option<Location>| match (a, b) {
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => a.fs == b.fs && b.path.starts_with(&a.path),
+            _ => false,
+        };
+        match () {
+            () if self.tab != new.tab => vec2(if new.tab > self.tab { 28.0 } else { -28.0 }, 0.0),
+            // Only the notice goes away.
+            () if self.at == new.at => vec2(0.0, 10.0),
+            () if inside(&self.at, &new.at) => vec2(28.0, 0.0),
+            () if inside(&new.at, &self.at) => vec2(-28.0, 0.0),
+            () => vec2(0.0, 14.0),
+        }
     }
 }
 
@@ -303,6 +357,8 @@ struct Tool {
     /// What it does, for screen readers and as a hint.
     tip: String,
     on: bool,
+    /// It is at work, and shows that instead of its icon.
+    busy: bool,
 }
 
 impl Tool {
@@ -312,6 +368,7 @@ impl Tool {
             texts: [text.into(), text.into()],
             tip: tip.into(),
             on: true,
+            busy: false,
         }
     }
 
@@ -341,8 +398,10 @@ impl Tool {
         let (rect, r) = ui.allocate_exact_size(vec2(self.width(ui, size), 28.0), sense);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.on, &self.tip));
         let over = self.on && (r.hovered() || r.has_focus());
+        let over = fade(ui.ctx(), r.id.with("over"), over);
+        let busy = fade(ui.ctx(), r.id.with("busy"), self.busy);
         let p = ui.painter();
-        glass(p, t, rect, 14.0, if over { t.raised } else { t.panel });
+        glass(p, t, rect, 14.0, t.panel.lerp_to_gamma(t.raised, over));
         let color = if self.on {
             t.text
         } else {
@@ -350,7 +409,13 @@ impl Tool {
         };
         let (left, y) = (rect.left() + 9.0, rect.center().y);
         let align = Align2::LEFT_CENTER;
-        p.text(pos2(left, y), align, self.glyph, regular(14.0), color);
+        // Most folders are there before anyone could see it turn.
+        if self.busy && busy > 0.8 {
+            let at = pos2(left + 7.0, y);
+            loader::paint(ui, loader::Kind::Turn, at, 17.0, t.text);
+        } else {
+            p.text(pos2(left, y), align, self.glyph, regular(14.0), color);
+        }
         if let Some(text) = self.texts.get(size) {
             p.text(pos2(left + 19.0, y), align, text, regular(12.0), color);
         }
@@ -549,6 +614,7 @@ fn toolbar(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     let again = Tool {
         texts: ["Refresh".into(), String::new()],
         on: !loading,
+        busy: loading,
         ..Tool::new(icon::ARROW_CLOCKWISE, "Refresh", "Refresh (Ctrl+R)")
     };
     tools.push((again, Some(Act::Refresh)));
@@ -785,8 +851,10 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     }
     let tab = s.pane(side).tab();
     if tab.shown.is_empty() {
+        if tab.listing == Listing::Loading {
+            return loader::wide(ui, loader::Kind::Iris, "Opening…");
+        }
         let text = match (&tab.listing, tab.rows.is_empty()) {
-            (Listing::Loading, _) => "Opening…",
             (_, true) => "This folder is empty",
             _ if tab.filter.trim().is_empty() => "Everything in here is hidden",
             _ => "No names match the filter",
@@ -997,23 +1065,11 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
     let under = panes
         .into_iter()
         .find(|(_, r)| pointer.is_some_and(|p| r.contains(p)));
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drop")));
-    let mark = |rect: Rect| {
-        painter.rect_stroke(
-            rect.shrink(1.0),
-            RADIUS,
-            (2.0, t.accent),
-            egui::StrokeKind::Inside,
-        );
-    };
 
     let files = ctx.input(|i| {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
     });
-    if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-        mark(under.unwrap_or(panes[s.active as usize]).1);
-    }
     if !files.is_empty() {
         // Always asks first, because not every system reports where the files were dropped.
         let side = under.map_or(s.active, |(side, _)| side);
@@ -1027,7 +1083,13 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
         folder
     });
     let Some(drag) = DragAndDrop::payload::<Dragged>(ctx) else {
-        return;
+        // Esc, for example.
+        if carry::is_carried(ctx) {
+            carry::release(ctx, None);
+        }
+        let outside = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let pane = under.unwrap_or(panes[s.active as usize]).1;
+        return carry::mark(ctx, t, outside.then_some(pane));
     };
     let from = drag.0;
     // A folder under the pointer, or else the one that the whole pane shows.
@@ -1037,37 +1099,24 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
     });
     let keys = ctx.input(|i| i.modifiers);
     let spec = to.as_ref().and_then(|to| s.drag_to(from, &to.0, keys));
+    let place = to.map(|Under(_, rect)| rect).filter(|_| spec.is_some());
+    carry::mark(ctx, t, place);
     if let Some(p) = pointer {
-        let n = format::count(s.pane(from).tab().selection().len(), "item");
-        let text = match &spec {
-            Some(spec) => {
-                let verb = match spec.kind {
-                    JobKind::Move => "Move",
-                    _ => "Copy",
-                };
-                format!("{verb} {n} to {}", spec.to.name())
+        let n = s.pane(from).tab().selection().len();
+        let (verb, text) = match &spec {
+            Some(spec) if spec.kind == JobKind::Move => {
+                (Verb::Move, format!("Move to {}", spec.to.name()))
             }
-            None => n,
+            Some(spec) => (Verb::Copy, format!("Copy to {}", spec.to.name())),
+            None => (Verb::Nothing, format::count(n, "item")),
         };
-        let g = painter.layout_no_wrap(text, regular(13.0), t.text);
-        let mut at = p + egui::vec2(14.0, 10.0);
-        // Stay inside the window.
-        at.x = at.x.min(ctx.content_rect().right() - g.size().x - 10.0);
-        let back = Rect::from_min_size(at, g.size()).expand(6.0);
-        painter.rect(
-            back,
-            RADIUS,
-            t.raised,
-            (1.0, t.line),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(at, g, t.text);
+        carry::show(ctx, t, p, n, verb, text);
     }
-    let (Some(spec), Some(Under(_, rect))) = (spec, to) else {
+    if !ctx.input(|i| i.pointer.any_released()) {
         return;
-    };
-    mark(rect);
-    if ctx.input(|i| i.pointer.any_released()) {
+    }
+    carry::release(ctx, place);
+    if let Some(spec) = spec {
         DragAndDrop::clear_payload(ctx);
         s.active = from;
         // Asks only if something would be replaced.

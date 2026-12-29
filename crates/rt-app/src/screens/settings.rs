@@ -2,6 +2,7 @@
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
     dialogs::{Dialog, Encrypt, download::agents, limit_box},
+    motion,
     peek::Found,
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY, sentence},
     theme::Tokens,
@@ -33,6 +34,7 @@ pub const GET_MPV: &str = match cfg!(target_os = "macos") {
 };
 
 pub const THEME_KEY: &str = "theme";
+pub const MOTION_KEY: &str = "motion";
 
 pub fn theme_from(name: Option<&str>) -> ThemePreference {
     match name {
@@ -370,6 +372,19 @@ fn appearance(ui: &mut Ui, s: &mut State) {
             s.notify(e.to_string());
         }
     }
+    divide(ui);
+    let text = "Calm lets things fade in their place instead of moving.";
+    setting(ui, "Movement", text, |ui| {
+        const ALL: [Option<&str>; 3] = [None, Some("full"), Some("calm")];
+        let now = s.store.setting(MOTION_KEY).ok().flatten();
+        let on = ALL.iter().position(|a| *a == now.as_deref());
+        if let Some(i) = segments(ui, &["Same as system", "Full", "Calm"], on.unwrap_or(0)) {
+            motion::choose(ui.ctx(), ALL[i]);
+            if let Err(e) = s.store.set_setting(MOTION_KEY, ALL[i]) {
+                s.notify(e.to_string());
+            }
+        }
+    });
 }
 
 fn background(ui: &mut Ui, s: &mut State) {

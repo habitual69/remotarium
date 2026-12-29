@@ -2,9 +2,10 @@
 //! `MPV_LIB` tells where its library is.
 mod common;
 use common::{Fake, Real, Ui, fake, ready, until};
-use eframe::egui::{self, Color32, ColorImage, Key, TextureOptions, Theme, vec2};
+use eframe::egui::{self, Color32, ColorImage, Key, Theme, vec2};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
+    canvas::Canvas,
     pane::{Listing, Side},
     peek::{Found, Shown, film::Film, page::Pages, picture::Picture, worker::Book},
     state::{Screen, State},
@@ -519,9 +520,7 @@ fn previews_match_their_pictures() {
             h.run_steps(8);
             results.add(h.try_snapshot(format!("{name}_{mode}")));
         };
-        let texture = |ctx: &egui::Context, w, h| {
-            ctx.load_texture("sample", landscape(w, h), TextureOptions::LINEAR)
-        };
+        let texture = |ctx: &egui::Context, w, h| Canvas::new(ctx, landscape(w, h));
         pretend(&mut h, "cover.jpg", |ctx| {
             Shown::Picture(Picture::new(ctx, landscape(900, 600)))
         });

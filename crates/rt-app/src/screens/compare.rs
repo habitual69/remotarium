@@ -3,8 +3,9 @@ use super::{
     shell::primary_button,
     tools::{View, back_to_tools, page},
 };
+use crate::widgets::loader;
 use crate::{
-    dialogs::{fold, waiting},
+    dialogs::fold,
     folders::Folders,
     format,
     pane::Side,
@@ -267,7 +268,11 @@ fn results(ui: &mut Ui, f: &mut Form, most: f32) {
             "Stopped before the end. {same} the same until then."
         ));
     } else if !c.done {
-        waiting(ui, &format!("Comparing. {same} the same so far."));
+        loader::line(
+            ui,
+            loader::Kind::Chase,
+            &format!("Comparing. {same} the same so far."),
+        );
     } else if c.found.is_empty() && c.problems.is_empty() {
         let text = format!("No differences. {same} the same.");
         ui.label(RichText::new(text).font(semibold(14.0)));

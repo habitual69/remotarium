@@ -2,7 +2,7 @@
 
 use eframe::egui::{IconData, ViewportBuilder};
 use remotarium_app::{
-    App,
+    App, canvas,
     desktop::{
         instance::{Claim, claim},
         tray::picture,
@@ -65,6 +65,7 @@ fn main() -> eframe::Result {
         "remotarium",
         options,
         Box::new(move |cc| {
+            canvas::install(&cc.egui_ctx, cc.wgpu_render_state.as_ref());
             let mut app = App::new(&cc.egui_ctx, paths, instance, hidden)?;
             app.state.widget.clear = can_be_clear(cc);
             Ok(Box::new(app))

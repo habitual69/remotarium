@@ -1,7 +1,10 @@
 //! PDF files, one page at a time.
 use super::{Shown, worker::Book};
-use crate::state::{State, sentence};
-use eframe::egui::{ColorImage, TextureHandle, TextureOptions, Vec2, vec2};
+use crate::{
+    canvas::Canvas,
+    state::{State, sentence},
+};
+use eframe::egui::{ColorImage, Vec2, vec2};
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
     hayro_interpret::InterpreterSettings,
@@ -21,7 +24,7 @@ pub struct Pages {
     /// From 0.
     pub page: usize,
     pub count: usize,
-    pub texture: Option<TextureHandle>,
+    pub texture: Option<Canvas>,
     /// The page and the width in pixels that the texture shows, or that failed.
     have: Option<(usize, usize)>,
     busy: bool,
@@ -126,8 +129,7 @@ impl State {
                 (d.busy, d.have, d.error) = (false, Some(want), None);
                 match r {
                     Ok(i) => {
-                        let new = ctx.load_texture("page", i, TextureOptions::LINEAR);
-                        d.texture = Some(new);
+                        d.texture = Some(Canvas::new(&ctx, i));
                     }
                     Err(e) => (d.texture, d.error) = (None, Some(sentence(&e))),
                 }

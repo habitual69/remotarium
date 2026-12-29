@@ -1,8 +1,12 @@
 //! The list of files in a pane. Lays out only the rows on screen.
 use crate::{
     format,
+    motion::fade,
     pane::{Column, Side, Tab},
-    screens::shell::hline,
+    screens::{
+        carry::{self, Grab},
+        shell::hline,
+    },
     theme::{ROW, Tokens, regular, semibold, solid},
 };
 use eframe::egui::{
@@ -175,6 +179,14 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
     let r = &tab.rows[index];
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, selected, &r.entry.name));
+    // While they are carried, the files are only half here.
+    let carried = DragAndDrop::payload::<Dragged>(ui.ctx()).filter(|d| d.0 == side);
+    let here = ui.opacity();
+    if selected {
+        let id = egui::Id::unique(("carried from", side as usize));
+        let part = fade(ui.ctx(), id, carried.is_some());
+        ui.multiply_opacity(1.0 - 0.55 * part);
+    }
     let fill = if selected {
         t.selection
     } else if resp.hovered() {
@@ -192,7 +204,15 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     }
     let y = rect.center().y;
     let (glyph, tint) = if r.entry.is_dir {
-        (icon::FOLDER_SIMPLE, t.parts[0])
+        let over = |p| bar.contains(p) && ui.clip_rect().contains(p);
+        let opens = !selected
+            && DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx())
+            && ui.ctx().pointer_latest_pos().is_some_and(over);
+        let glyph = match opens {
+            true => icon::FOLDER_OPEN,
+            false => icon::FOLDER_SIMPLE,
+        };
+        (glyph, t.parts[0])
     } else {
         (file_icon(&r.entry.name), t.muted)
     };
@@ -244,6 +264,18 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
         );
     }
 
+    ui.set_opacity(here);
+
+    if resp.drag_started() {
+        let at = ui.input(|i| i.pointer.press_origin());
+        let grab = Grab {
+            row: rect,
+            at: at.unwrap_or(rect.center()),
+            glyph,
+            name: r.entry.name.clone(),
+        };
+        carry::grab(ui.ctx(), grab);
+    }
     if resp.drag_started() || resp.secondary_clicked() {
         // Acting on something outside the selection selects it first.
         if !selected {

@@ -94,6 +94,7 @@ How full each cloud is, what is running and what comes next, in three sizes and 
 | **Filters** | See which files a filter takes before you use it |
 | **RcloneBrowser** | Import the tasks you saved there |
 | **In the background** | Keeps running near the clock, starts when you sign in, tells you what went wrong |
+| **Appearance** | Light or dark, and full or calm movement, as your system has them or as you choose |
 
 <details>
 <summary><b>More pictures</b></summary>

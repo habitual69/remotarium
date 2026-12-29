@@ -3,6 +3,7 @@ use super::{
     shell::{icon_button, primary_button, top},
     tools::{Tool, page, tools},
 };
+use crate::widgets::loader;
 use crate::{
     dialogs::{Dialog, fold},
     folders::Folders,
@@ -604,7 +605,7 @@ fn provider_list(ui: &mut Ui, e: &mut Editor, all: Option<&[Provider]>, taken: &
     });
     ui.add_space(8.0);
     let Some(all) = all else {
-        ui.spinner();
+        loader::wide(ui, loader::Kind::Dots, "Asking rclone…");
         return;
     };
     let needle = e.search.trim().to_lowercase();
@@ -700,16 +701,11 @@ fn step(ui: &mut Ui, e: &mut Editor, from: &Folders, todo: &mut Option<Act>) {
     }
     match &mut e.stage {
         Stage::Working => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Setting up…");
-            });
+            loader::line(ui, loader::Kind::Dots, "Setting up…");
         }
         Stage::SignIn { .. } => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Finish signing in on the page that opened in your browser.");
-            });
+            let text = "Finish signing in on the page that opened in your browser.";
+            loader::line(ui, loader::Kind::Ring, text);
             ui.label(RichText::new("Remotarium never sees your password.").color(t.muted));
         }
         Stage::Ask {

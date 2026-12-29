@@ -17,12 +17,18 @@ use std::{
 use tempfile::TempDir;
 use tokio::sync::watch;
 
+thread_local! {
+    /// Seconds from one frame to the next.
+    pub static STEP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.25) };
+}
+
 pub type Ui = Harness<'static, App>;
 
 pub fn harness(theme: Theme, app: impl FnOnce(&eframe::egui::Context) -> App + 'static) -> Ui {
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
         .with_theme(theme)
+        .with_step_dt(STEP.get())
         .allow_missing_glyphs()
         .build_eframe(|cc| {
             let mut app = app(&cc.egui_ctx);

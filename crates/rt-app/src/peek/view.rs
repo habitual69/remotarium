@@ -5,8 +5,9 @@ use super::{
     page::Pages,
     picture::{paint, place as fit},
 };
+use crate::widgets::loader;
 use crate::{
-    format,
+    format, motion,
     screens::{
         settings::GET_MPV,
         shell::{primary_button, progress},
@@ -22,6 +23,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use rt_core::{mpv::CAN_INSTALL, peek::Kind};
+use std::cmp::Ordering;
 
 const HEAD: f32 = 56.0;
 const FOOT: f32 = 40.0;
@@ -39,6 +41,30 @@ enum Act {
     Install,
     Look,
     Copy,
+}
+
+/// What is seen, to tell where the next thing comes from.
+#[derive(Clone, PartialEq)]
+struct Look {
+    row: usize,
+    name: String,
+    page: usize,
+    waits: bool,
+}
+
+impl Look {
+    /// Files are below each other in their list, and pages next to each other.
+    fn way(&self, new: &Self) -> Vec2 {
+        let side = |a: usize, b: usize| match a.cmp(&b) {
+            Ordering::Less => 26.0,
+            Ordering::Equal => 0.0,
+            Ordering::Greater => -26.0,
+        };
+        match self.name == new.name {
+            true => vec2(side(self.page, new.page), 0.0),
+            false => vec2(0.0, side(self.row, new.row)),
+        }
+    }
 }
 
 pub fn show(ctx: &Context, s: &mut State) {
@@ -74,6 +100,26 @@ pub fn show(ctx: &Context, s: &mut State) {
     if let Shown::Film(f) = &mut p.shown {
         f.update(ctx, room);
     }
+    let picture = match &p.shown {
+        Shown::Picture(i) => Some(&i.texture),
+        Shown::Film(f) => f.texture.as_ref(),
+        Shown::Pages(d) => d.texture.as_ref(),
+        _ => None,
+    };
+    if let Some(picture) = picture {
+        motion::keep(ctx, picture);
+    }
+    let (page, waits) = match &p.shown {
+        Shown::Loading => (0, true),
+        Shown::Pages(d) => (d.page, d.error.is_none() && !d.is_current()),
+        _ => (0, false),
+    };
+    let now = Look {
+        row: place.map_or(0, |p| p.0),
+        name: p.name.clone(),
+        page,
+        waits,
+    };
     let frame = Frame::new()
         .fill(t.panel)
         .stroke((1.0, t.line))
@@ -98,8 +144,9 @@ pub fn show(ctx: &Context, s: &mut State) {
         ui.painter().rect_filled(middle, 0.0, t.bg);
         ui.scope_builder(at(middle), |ui| {
             ui.set_clip_rect(middle.intersect(ui.clip_rect()));
-            match &mut p.shown {
-                Shown::Loading => says(ui, t, "Loading…", None),
+            let id = Id::unique("previewed");
+            motion::swap(ui, id, &now, waits, Look::way, |ui| match &mut p.shown {
+                Shown::Loading => loader::wide(ui, loader::Kind::Swirl, "Loading…"),
                 Shown::Nothing(why) => says(ui, t, why, Some(glyph(p.is_dir, &p.name))),
                 Shown::NoMpv => no_mpv(ui, t, mpv, getting, &mut todo),
                 Shown::Picture(i) => {
@@ -111,7 +158,7 @@ pub fn show(ctx: &Context, s: &mut State) {
                 Shown::Film(f) => film(ui, t, f, &mut todo),
                 Shown::Pages(d) => width = Some(pages(ui, t, d, pixels)),
                 Shown::Text { text, .. } => words(ui, text),
-            }
+            });
         });
         if controls {
             ui.scope_builder(line(bar), |ui| match &mut p.shown {
@@ -307,7 +354,7 @@ fn film(ui: &mut Ui, t: Tokens, f: &Film, todo: &mut Option<Act>) {
             ui.label(RichText::new(icon::MUSIC_NOTES).size(80.0).color(t.muted));
         });
     } else {
-        says(ui, t, "Loading…", None);
+        loader::wide(ui, loader::Kind::Swirl, "Loading…");
     }
     if f.now.waiting {
         let at = all.center_bottom() - vec2(0.0, 24.0);
@@ -410,7 +457,7 @@ fn pages(ui: &mut Ui, t: Tokens, d: &Pages, pixels: f32) -> usize {
             });
         });
     } else {
-        says(ui, t, "Loading…", None);
+        loader::wide(ui, loader::Kind::Swirl, "Loading…");
     }
     (size.x * pixels) as usize
 }

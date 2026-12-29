@@ -310,3 +310,16 @@ Postponed:
 - a file is loaded once the cursor rests on it for 150 ms, so that holding an arrow doesn't fetch everything — cost if wrong: one number
 - photos and PDFs over 100 MB aren't loaded, and of a text only the first 256 KB — cost if wrong: two numbers in `peek.rs`
 - hiding the window closes the preview, as nobody could stop its sound — cost if wrong: one line in `leaving.rs`
+- pictures of the preview go to the graphics chip in a batch of their own. Sent together with new letters and icons, the Iris Xe driver from June 2023 left blocks in the film's colors around them, in 9 of 12 starts — cost if wrong: `canvas.rs`
+
+## Movement
+
+- movement follows springs (`motion.rs`), not fixed times, so that anything can turn around halfway and keep its speed. Only what a person throws goes a little too far — cost if wrong: four springs at the top of that file
+- the mark in the sidebar slides over the entries and shows those below it in its own colors — cost if wrong: `shell.rs`
+- pages come from the side where they are in the sidebar, folders from the right when going in and from the left when going back; the old contents fade out as drawn shapes that nobody can click, so nothing waits for a movement — cost if wrong: `motion::swap`
+- a new folder shows its loading picture only after a moment, and the old contents stay up to 0.16 seconds, because most folders open faster than that and would flicker — cost if wrong: two numbers
+- a dragged file becomes a card that says what a drop would do. Dropped on nothing, it flies back to its row — cost if wrong: `carry.rs`
+- the loading pictures are drawn as shapes, one kind for each sort of waiting: blades for folders, a swirl for the preview, dots for rclone, ticks for counting, arrows for comparing, and a ring in buttons — cost if wrong: `loader.rs`
+- "Calm" lets things fade in their place. It is chosen by itself if the system asks for less movement — cost if wrong: one setting
+- nothing is drawn while nothing moves, so an open window at rest needs no processor time — cost if wrong: `pages_and_dialogs_come_to_rest`
+- tests see everything at its end at once, so pictures of the app don't depend on time — cost if wrong: `Level::Still`

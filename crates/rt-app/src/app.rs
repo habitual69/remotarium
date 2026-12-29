@@ -3,10 +3,12 @@ use crate::{
     backend::{Core, Tasks, Update},
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
-    leaving, palette, peek,
+    leaving,
+    motion::{self, Moves, swap},
+    palette, peek,
     screens::{
-        dashboard, downloads, files, frame, header, mounts, remotes, settings, setup, shares,
-        shell, tasks, tools, transfers,
+        carry, dashboard, downloads, files, frame, header, mounts, remotes, settings, setup,
+        shares, shell, tasks, tools, transfers,
     },
     state::{Screen, State},
     theme::{self, Tokens},
@@ -14,7 +16,7 @@ use crate::{
     widgets::glass::card,
 };
 use eframe::egui::{
-    self, Align2, Area, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Order,
+    self, Align2, Area, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Order, Vec2, vec2,
 };
 use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
@@ -58,6 +60,8 @@ impl App {
         }
         let saved = app.state.store.setting(settings::THEME_KEY).ok().flatten();
         ctx.set_theme(settings::theme_from(saved.as_deref()));
+        let saved = app.state.store.setting(settings::MOTION_KEY).ok().flatten();
+        motion::choose(ctx, saved.as_deref());
         if let Some(p) = problem {
             app.state.show(Dialog::Message {
                 title: "Your history and settings could not be opened".into(),
@@ -107,6 +111,7 @@ impl App {
 
     fn prepare(ctx: &Context, store: Store, data: PathBuf) -> Result<Self, Failure> {
         theme::install(ctx);
+        ctx.add_plugin(Moves::default());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -174,7 +179,8 @@ impl eframe::App for App {
         } else if main && s.screen == Screen::Files {
             files::keyboard(ui.ctx(), s);
         }
-        let background = Frame::new().fill(Tokens::of(ui).bg);
+        let t = Tokens::of(ui);
+        let background = Frame::new().fill(t.bg);
         CentralPanel::default().frame(background).show(ui, |ui| {
             let behind = s.is_covered();
             if setup::is_needed(s) {
@@ -190,10 +196,6 @@ impl eframe::App for App {
                 Screen::Dashboard => Some(dashboard::show as _),
                 _ => None,
             };
-            if let Some(show) = whole {
-                CentralPanel::no_frame().show(ui, |ui| show(ui, s));
-                return;
-            }
             let around = Frame::new().inner_margin(Margin {
                 top: 0,
                 ..Margin::same(10)
@@ -215,10 +217,17 @@ impl eframe::App for App {
                 Screen::Remotes => s.editor.is_some(),
                 _ => false,
             };
-            let central = CentralPanel::default().frame(around);
-            central.show(ui, |ui| match cards {
-                true => screen(ui, s),
-                false => card(ui, false, |ui| screen(ui, s)),
+            let page = (s.screen, s.editor.is_some());
+            swap(ui, Id::unique("page"), &page, false, page_way, |ui| {
+                if let Some(show) = whole {
+                    CentralPanel::no_frame().show(ui, |ui| show(ui, s));
+                    return;
+                }
+                let central = CentralPanel::default().frame(around);
+                central.show(ui, |ui| match cards {
+                    true => screen(ui, s),
+                    false => card(ui, false, |ui| screen(ui, s)),
+                });
             });
         });
         let ctx = ui.ctx().clone();
@@ -227,7 +236,18 @@ impl eframe::App for App {
         palette::show(&ctx, s);
         dialogs::show(&ctx, s);
         notice(&ctx, s);
+        carry::fly(&ctx, t);
         frame::edges(&ctx);
+    }
+}
+
+/// Pages come from where they are in the sidebar: from below if they are further down.
+fn page_way(old: &(Screen, bool), new: &(Screen, bool)) -> Vec2 {
+    match (shell::place(old.0), shell::place(new.0)) {
+        (a, b) if a < b => vec2(0.0, 22.0),
+        (a, b) if a > b => vec2(0.0, -22.0),
+        // The form of a remote is behind the list of them.
+        _ => vec2(if new.1 { 28.0 } else { -28.0 }, 0.0),
     }
 }
 

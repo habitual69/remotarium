@@ -3,6 +3,7 @@ use super::{settings::pick_config, shell::engine};
 use crate::{
     dialogs::{Dialog, transfer::Edit},
     format,
+    motion::fade,
     screens::files,
     state::{Screen, State},
     theme::{Tokens, display, regular, semibold},
@@ -70,8 +71,8 @@ fn workspace(ui: &mut Ui, s: &mut State) {
     let (rect, r) = ui.allocate_exact_size(vec2(176.0, TALL), Sense::click());
     let label = format!("{name}, {state}");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let over = r.hovered() || r.has_focus();
-    let fill = if over { t.raised } else { t.panel };
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+    let fill = t.panel.lerp_to_gamma(t.raised, over);
     glass(ui.painter(), t, rect, TALL / 2.0, fill);
     let p = ui.painter();
     let y = rect.center().y;
@@ -156,8 +157,8 @@ pub fn search_box(ui: &mut Ui, width: f32, text: &str, tip: &str) -> egui::Respo
     let t = Tokens::of(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(width, TALL), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    let over = r.hovered() || r.has_focus();
-    let fill = if over { t.raised } else { t.panel };
+    let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+    let fill = t.panel.lerp_to_gamma(t.raised, over);
     glass(ui.painter(), t, rect, TALL / 2.0, fill);
     let y = rect.center().y;
     let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);

@@ -1,6 +1,7 @@
 //! Our own window frame: title, buttons and edges, instead of the system's.
 use crate::{
     desktop::tray::picture,
+    motion::fade,
     theme::{Tokens, display, regular},
 };
 use eframe::egui::{
@@ -111,12 +112,15 @@ fn buttons(ui: &mut Ui, behind: bool) {
         let rect = Rect::from_x_y_ranges(right - BUTTON..=right, band.y_range());
         let r = ui.interact(rect, Id::unique(label), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        let over = r.hovered() || r.has_focus();
-        let (fill, color) = match (over, i == 0.0) {
-            (true, true) => (Color32::from_rgb(0xD6, 0x3B, 0x2E), Color32::WHITE),
-            (true, false) => (t.raised, t.text),
-            _ => (Color32::TRANSPARENT, t.muted),
+        let over = fade(ui.ctx(), r.id.with("over"), r.hovered() || r.has_focus());
+        let (fill, color) = match i == 0.0 {
+            true => (Color32::from_rgb(0xD6, 0x3B, 0x2E), Color32::WHITE),
+            false => (t.raised, t.text),
         };
+        let (fill, color) = (
+            fill.gamma_multiply(over),
+            t.muted.lerp_to_gamma(color, over),
+        );
         let center = rect.center();
         ui.painter().circle_filled(center, 15.0, fill);
         let middle = Align2::CENTER_CENTER;

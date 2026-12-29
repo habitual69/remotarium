@@ -1,5 +1,6 @@
 //! Films, songs and photos that mpv shows.
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
+use crate::canvas::Canvas;
+use eframe::egui::{ColorImage, Context, Vec2};
 use rt_core::{mpv::Playing, peek::Turn};
 
 use super::{picture::turned, player::Player};
@@ -11,7 +12,7 @@ pub struct Film {
     /// Read from the notes of a photo by ourselves.
     turn: Turn,
     pub now: Playing,
-    pub texture: Option<TextureHandle>,
+    pub texture: Option<Canvas>,
     /// Where the person drags the time to.
     pub drag: Option<f64>,
     pub volume: f64,
@@ -30,7 +31,7 @@ impl Film {
         }
     }
     /// For pictures of the app.
-    pub fn pretend(now: Playing, texture: Option<TextureHandle>) -> Self {
+    pub fn pretend(now: Playing, texture: Option<Canvas>) -> Self {
         Self {
             player: None,
             photo: false,
@@ -53,11 +54,8 @@ impl Film {
         if let Some(f) = player.frame() {
             let image = ColorImage::from_rgba_premultiplied(f.size, &f.pixels);
             match &mut self.texture {
-                Some(t) => t.set(image, TextureOptions::LINEAR),
-                None => {
-                    let new = ctx.load_texture("preview", image, TextureOptions::LINEAR);
-                    self.texture = Some(new);
-                }
+                Some(t) => t.set(ctx, image),
+                None => self.texture = Some(Canvas::new(ctx, image)),
             }
         }
     }

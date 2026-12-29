@@ -1,6 +1,7 @@
 //! The form for a share.
 use super::{Done, buttons, choose, title};
 use crate::widgets::glass::{check, radio};
+use crate::widgets::loader;
 use crate::{
     folders::Folders,
     screens::shell::primary_button,
@@ -86,7 +87,7 @@ pub(super) fn form(ui: &mut Ui, d: &mut Form, from: &Folders, first: bool) -> Do
     let verb = if new { "Share" } else { "Save" };
     let done = buttons(ui, |ui| {
         if d.busy {
-            ui.spinner();
+            loader::small(ui, loader::Kind::Ring);
         }
         ui.add_enabled_ui(!d.busy, |ui| primary_button(ui, verb))
             .inner

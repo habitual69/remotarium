@@ -1,5 +1,6 @@
 //! Questions and messages shown above the app.
 use crate::widgets::glass::{check, radio};
+use crate::widgets::loader;
 use crate::{
     folders::Folders,
     format,
@@ -459,7 +460,7 @@ fn body(
             let label = if renaming { "Rename" } else { "Create folder" };
             let done = buttons(ui, |ui| {
                 if *busy {
-                    ui.spinner();
+                    loader::small(ui, loader::Kind::Ring);
                 }
                 ui.add_enabled_ui(!*busy, |ui| primary_button(ui, label))
                     .inner
@@ -579,7 +580,7 @@ fn body(
                 row(ui, "Modified", &format::date_time(*time));
             }
             match size {
-                None => waiting(ui, "Counting files…"),
+                None => loader::line(ui, loader::Kind::Ticks, "Counting files…"),
                 Some(None) => row(ui, "Size", "Could not be counted"),
                 Some(Some((n, bytes))) => {
                     if *is_dir {
@@ -874,7 +875,7 @@ pub(crate) fn list(ui: &mut Ui, id: &str, n: usize, text: impl Fn(usize) -> Stri
 
 fn total(ui: &mut Ui, size: &Total) {
     match size {
-        None => waiting(ui, "Counting files…"),
+        None => loader::line(ui, loader::Kind::Ticks, "Counting files…"),
         Some(Some((n, bytes))) => {
             let n = format::count(*n as usize, "file");
             ui.label(RichText::new(format!("{n}, {}", format::size(*bytes))).font(semibold(14.0)));
@@ -883,13 +884,6 @@ fn total(ui: &mut Ui, size: &Total) {
             ui.label("The number of files could not be counted.");
         }
     }
-}
-
-pub(crate) fn waiting(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spinner();
-        ui.label(text);
-    });
 }
 
 pub(crate) fn problem(ui: &mut Ui, text: &str, raw: &str) {

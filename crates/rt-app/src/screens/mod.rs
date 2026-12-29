@@ -1,3 +1,4 @@
+pub mod carry;
 pub mod compare;
 pub mod dashboard;
 pub mod downloads;

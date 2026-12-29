@@ -3,8 +3,8 @@ use super::{
     shell::{line, primary_button},
     tools::{Tool, View, back_to_tools, page, tools},
 };
+use crate::widgets::loader;
 use crate::{
-    dialogs::waiting,
     folders::Folders,
     format,
     state::{Screen, State, sentence},
@@ -164,7 +164,7 @@ fn found(ui: &mut Ui, u: &Form, act: &mut Option<Act>) {
         error_text(ui, &sentence(e));
     }
     if running {
-        waiting(ui, "Adding up. The sizes still grow.");
+        loader::line(ui, loader::Kind::Ticks, "Adding up. The sizes still grow.");
     } else if !tree.done {
         ui.label("Stopped before the end, so there is more.");
     }
