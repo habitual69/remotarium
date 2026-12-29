@@ -2,7 +2,8 @@
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
     dialogs::{Dialog, Encrypt, download::agents, limit_box},
-    state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY},
+    peek::Found,
+    state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY, sentence},
     theme::Tokens,
     widget::options::{Gauge, Look, Size},
     widgets::{
@@ -14,6 +15,7 @@ use eframe::egui::{Id, RichText, Role, ScrollArea, Slider, ThemePreference, Ui, 
 use egui_phosphor::regular as icon;
 use rt_core::{
     downloads::{Settings, aria2, browser::AGENTS},
+    mpv,
     proxy::Proxy,
 };
 use std::path::PathBuf;
@@ -22,6 +24,12 @@ use std::path::PathBuf;
 pub const GET_ARIA2: &str = match cfg!(target_os = "macos") {
     true => "brew install aria2",
     false => "sudo apt install aria2",
+};
+
+/// How people get mpv where it has no download of its own.
+pub const GET_MPV: &str = match cfg!(target_os = "macos") {
+    true => "brew install mpv",
+    false => "sudo apt install libmpv2",
 };
 
 pub const THEME_KEY: &str = "theme";
@@ -63,6 +71,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     about,
                     |ui| {
                         player(ui, s);
+                        divide(ui);
+                        preview(ui, s);
                     },
                 );
             }
@@ -634,6 +644,38 @@ fn player(ui: &mut Ui, s: &mut State) {
             }
         });
     }
+}
+
+/// The mpv that films and new kinds of photos in the preview need.
+fn preview(ui: &mut Ui, s: &mut State) {
+    if matches!(s.mpv, Found::Unknown) {
+        s.look_for_mpv();
+    }
+    let text = match &s.mpv {
+        _ if s.mpv_progress.is_some() => "Getting mpv…".into(),
+        Found::Unknown | Found::Looking => "Looking for mpv…".into(),
+        Found::Ready(m) => format!("Uses mpv {} for films, music and HEIC photos.", m.version()),
+        Found::Missing(Some(why)) => sentence(why),
+        Found::Missing(None) if mpv::CAN_INSTALL => {
+            "Films, music and HEIC photos need mpv, which is not here yet.".into()
+        }
+        Found::Missing(None) => {
+            format!("Films, music and HEIC photos need mpv. Get it with: {GET_MPV}")
+        }
+    };
+    let missing = matches!(s.mpv, Found::Missing(_)) && s.mpv_progress.is_none();
+    setting(ui, "Preview with Space", &text, |ui| {
+        if !missing {
+            return;
+        }
+        if mpv::CAN_INSTALL {
+            if ui.button("Get mpv (56 MB)").clicked() {
+                s.install_mpv();
+            }
+        } else if ui.button("Look again").clicked() {
+            s.look_for_mpv();
+        }
+    });
 }
 
 pub fn pick_config(s: &State) {

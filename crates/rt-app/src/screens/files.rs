@@ -46,6 +46,7 @@ enum Act {
     Upload,
     Filter,
     Play,
+    Preview,
     /// `true` for the selected folder, `false` for the open one.
     Mount(bool),
     Share(bool),
@@ -80,7 +81,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     if handle.double_clicked() {
         s.split = 0.5;
     }
-    if s.dialog.is_none() {
+    if !s.is_covered() {
         drops(ui, s, [(Side::Left, left), (Side::Right, right)]);
     }
 }
@@ -155,6 +156,7 @@ fn act(s: &mut State, side: Side, act: Act) {
         Act::Link => s.public_link(side),
         Act::Details => s.details(side),
         Act::Play => s.play(side),
+        Act::Preview => s.peek(side),
         Act::Mount(selected) | Act::Share(selected) => {
             let tab = s.pane(side).tab();
             let Some(mut at) = tab.at.clone() else { return };
@@ -234,6 +236,9 @@ pub fn keyboard(ctx: &egui::Context, s: &mut State) {
     if hit(none, Key::Escape) {
         s.pane_mut(side).tab_mut().selected.clear();
     }
+    if crate::peek::pressed(ctx, Key::Space) {
+        return act(s, side, Act::Preview);
+    }
     let active = s.pane(side).active;
     for (m, key, what) in [
         (none, Key::Enter, Act::Activate),
@@ -260,7 +265,7 @@ fn pane(ui: &mut Ui, s: &mut State, side: Side) {
     let whole = ui.available_rect_before_wrap();
     if ui.input(|i| {
         i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| whole.contains(p))
-    }) && s.dialog.is_none()
+    }) && !s.is_covered()
         && !ui.ctx().any_popup_open()
     {
         s.active = side;
@@ -819,8 +824,11 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
             }
             item(ui, true, "Share with other devices…", "", Act::Share(true));
             ui.separator();
-        } else if one && streams::is_media(&items[0].name) {
-            item(ui, true, "Play", "Enter", Act::Play);
+        } else if one {
+            item(ui, true, "Preview", "Space", Act::Preview);
+            if streams::is_media(&items[0].name) {
+                item(ui, true, "Play", "Enter", Act::Play);
+            }
             ui.separator();
         }
         item(

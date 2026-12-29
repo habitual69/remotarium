@@ -22,8 +22,8 @@ use rt_core::{
 use std::{
     future::Future,
     path::Path,
-    sync::{Arc, mpsc},
-    time::Duration,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::watch, task::AbortHandle};
 
@@ -60,6 +60,26 @@ impl Tasks {
     pub fn send(&self, update: impl FnOnce(&mut State) + Send + 'static) {
         let _ = self.tx.send(Box::new(update));
         self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// Tells how far a download is, but not for every piece of it.
+    pub fn reporter(
+        &self,
+        tell: fn(&mut State, u64, Option<u64>),
+    ) -> impl Fn(u64, Option<u64>) + Send + Sync + use<> {
+        let (this, last) = (self.clone(), Mutex::new(Instant::now()));
+        move |done, total| {
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() > Duration::from_millis(50) {
+                *last = Instant::now();
+                this.send(move |s| tell(s, done, total));
+            }
+        }
+    }
+
+    /// The window, for loading pictures.
+    pub fn context(&self) -> &Context {
+        &self.ctx
     }
 
     /// For starting something that needs tokio around it.

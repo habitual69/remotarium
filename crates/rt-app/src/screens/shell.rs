@@ -60,7 +60,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             glass(ui.painter(), t, rect, (NARROW - 10.0) / 2.0, t.panel);
             let mut top = whole;
             top.set_height(frame::HEIGHT);
-            frame::grip(ui, top, "sidebar", s.dialog.is_some());
+            frame::grip(ui, top, "sidebar", s.is_covered());
             // The pictures stay where they are.
             let x = rect.left() + (NARROW - 10.0) / 2.0;
             let logo = pos2(x, rect.top() + 28.0);

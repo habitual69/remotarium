@@ -7,11 +7,19 @@ use remotarium_app::{
         instance::{Claim, claim},
         tray::picture,
     },
+    peek::worker,
     screens::frame,
 };
 use rt_core::paths;
 
+/// Limits the memory of the helper that reads files for the preview, and nothing else.
+#[global_allocator]
+static MEMORY: worker::Limited = worker::Limited;
+
 fn main() -> eframe::Result {
+    if worker::serve() {
+        return Ok(());
+    }
     let paths = match paths::find() {
         Ok(p) => p,
         Err(e) => {

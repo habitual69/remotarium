@@ -9,6 +9,7 @@ pub mod format;
 pub mod leaving;
 pub mod palette;
 pub mod pane;
+pub mod peek;
 pub mod screens;
 pub mod state;
 pub mod theme;

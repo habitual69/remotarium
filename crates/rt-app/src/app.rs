@@ -3,7 +3,7 @@ use crate::{
     backend::{Core, Tasks, Update},
     desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
-    leaving, palette,
+    leaving, palette, peek,
     screens::{
         dashboard, downloads, files, frame, header, mounts, remotes, settings, setup, shares,
         shell, tasks, tools, transfers,
@@ -162,12 +162,14 @@ impl eframe::App for App {
         if main && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
             s.widen(!s.wide);
         }
-        if main && s.screen == Screen::Files {
+        if main && s.peek.is_some() {
+            peek::keyboard(ui.ctx(), s);
+        } else if main && s.screen == Screen::Files {
             files::keyboard(ui.ctx(), s);
         }
         let background = Frame::new().fill(Tokens::of(ui).bg);
         CentralPanel::default().frame(background).show(ui, |ui| {
-            let behind = s.dialog.is_some();
+            let behind = s.is_covered();
             if setup::is_needed(s) {
                 frame::title_bar(ui, behind, frame::name);
                 return setup::show(ui, s);
@@ -213,6 +215,8 @@ impl eframe::App for App {
             });
         });
         let ctx = ui.ctx().clone();
+        peek::show(&ctx, s);
+        s.after_preview();
         palette::show(&ctx, s);
         dialogs::show(&ctx, s);
         notice(&ctx, s);

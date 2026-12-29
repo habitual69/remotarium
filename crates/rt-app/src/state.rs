@@ -8,6 +8,7 @@ use crate::{
     format,
     palette::Palette,
     pane::{Load, Pane, Side},
+    peek::{Found, Peek},
     screens::{remotes::Editor, tools::Tools},
     traffic::Traffic,
     transfers::Start,
@@ -145,6 +146,17 @@ pub struct State {
     pub next_password: Option<String>,
     /// aria2 is being installed: bytes so far, and of how many.
     pub aria2_progress: Option<(u64, Option<u64>)>,
+    /// The file that is looked at, above the list.
+    pub peek: Option<Peek>,
+    /// This program, which also reads pictures and PDFs for the preview.
+    pub decoder: PathBuf,
+    /// The room for its picture, in pixels.
+    pub peek_room: [usize; 2],
+    pub mpv: Found,
+    /// mpv is being fetched: bytes so far, and of how many.
+    pub mpv_progress: Option<(u64, Option<u64>)>,
+    /// Films in tests make no sound.
+    pub silent: bool,
     /// For pictures of the app.
     pub pretend_downloads: Option<Vec<Download>>,
     pub tools: Tools,
@@ -241,6 +253,12 @@ impl State {
             encrypted: false,
             next_password: None,
             aria2_progress: None,
+            peek: None,
+            decoder: std::env::current_exe().unwrap_or_default(),
+            peek_room: [1280, 720],
+            mpv: Found::default(),
+            mpv_progress: None,
+            silent: false,
             pretend_downloads: None,
             options_error: None,
             tools: Tools::default(),
@@ -328,6 +346,8 @@ impl State {
 
     pub fn locate(&mut self) {
         let downloads = self.core().map(|c| c.downloads.clone());
+        // Its file came through the rclone that ends now.
+        self.peek = None;
         self.phase = Phase::Locating;
         self.was_ready = false;
         self.engine += 1;

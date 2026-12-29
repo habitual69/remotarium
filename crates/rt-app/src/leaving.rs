@@ -24,6 +24,8 @@ impl State {
     }
     pub fn hide_window(&mut self) {
         self.hidden = true;
+        // Nobody could stop its sound.
+        self.peek = None;
         self.tasks.window([Visible(false)]);
     }
 
@@ -132,6 +134,7 @@ impl State {
             return;
         }
         self.dialog = None;
+        let preview = self.end_preview();
         self.hide_window();
         let wizard = self.editor.take().and_then(Editor::into_wizard);
         let core = match std::mem::replace(&mut self.phase, Phase::Locating) {
@@ -139,6 +142,7 @@ impl State {
             _ => None,
         };
         self.tasks.run(async move {
+            preview.await;
             let _ = timeout(Duration::from_secs(40), tidy(core, wizard)).await;
             |s: &mut Self| {
                 s.quitting = true;
