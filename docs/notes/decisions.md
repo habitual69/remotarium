@@ -292,3 +292,19 @@ Postponed:
 - aria2 1.37.0 can be crashed by a prepared torrent (CVE-2026-71832) and there is no newer version; a crash restarts it and sets aside the download that was running — cost if wrong: `Download::crashed`
 - the app fetches aria2 on Windows only, as there is no official build for other systems — cost if wrong: one command to type
 - `X.aria2` beside `X` means that parts are missing, so nothing is uploaded while there is one — cost if wrong: none
+
+## The preview
+
+- mpv is loaded as a library while the app runs, so people without it lose only films, music and new kinds of photos — cost if wrong: a crash of mpv closes the app and its transfers stop. 500 damaged files did not do that; a program of its own would be the way out
+- films are decoded on the processor only (`hwdec=no`). In the trial a damaged film stopped the driver of the graphics card — cost if wrong: more work for the processor, about half of one core for 1080p and 2.5 cores for 4K with 60 pictures a second
+- mpv draws into memory and the app shows that as a texture, so it needs nothing from the graphics card and stays inside the rounded window — cost if wrong: `mpv.rs`
+- mpv gets our own rclone server as its proxy, because a proxy of the system would otherwise be told the secret address, and nothing would play — cost if wrong: one option
+- mpv reads no settings, scripts or playlists and opens only the one address it was given, and no ports for a broadcast that a file describes — cost if wrong: `NEEDED` in `mpv.rs`
+- pictures and PDFs are read by a second copy of this program with a limit of 1 GB and 20 seconds, because a tiny file can ask for more memory than there is, and Rust ends a program that doesn't get it — cost if wrong: about 0.1 seconds for each picture; `peek/worker.rs`
+- a folder that only the preview looked at stops being served when the preview closes, because a mounted drive of the same folder can't tell whether uploads wait while it is — cost if wrong: opening it again takes a moment longer
+- on Windows mpv comes from its own release, with a fixed checksum, into the app's folder, and is never searched for elsewhere; other systems have it in their package manager — cost if wrong: a new version needs a new checksum
+- HEIC needs mpv 0.42, since older versions show one tile of the photo. They say so in place of showing it — cost if wrong: `Mpv::joins_tiles`
+- the turn of a HEIC photo is read by ourselves, because mpv leaves it out — cost if wrong: `peek::heif_turn`
+- a file is loaded once the cursor rests on it for 150 ms, so that holding an arrow doesn't fetch everything — cost if wrong: one number
+- photos and PDFs over 100 MB aren't loaded, and of a text only the first 256 KB — cost if wrong: two numbers in `peek.rs`
+- hiding the window closes the preview, as nobody could stop its sound — cost if wrong: one line in `leaving.rs`
