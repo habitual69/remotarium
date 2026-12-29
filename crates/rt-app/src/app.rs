@@ -20,7 +20,7 @@ use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
     error::Error,
     path::PathBuf,
-    sync::{Arc, mpsc::Receiver},
+    sync::{Arc, atomic::Ordering, mpsc::Receiver},
     time::Duration,
 };
 use tokio::runtime::Runtime;
@@ -79,7 +79,14 @@ impl App {
             app.state.widget.unseen(true);
         }
         if let Some(i) = instance {
-            i.serve(move || tasks.send(State::show_window));
+            let gone = app.state.gone.clone();
+            i.serve(move || {
+                let there = !gone.load(Ordering::Relaxed);
+                if there {
+                    tasks.send(State::show_window);
+                }
+                there
+            });
         }
         app.state.screen = Screen::Dashboard;
         app.state.locate();

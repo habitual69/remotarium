@@ -40,7 +40,7 @@ use rt_core::{
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio::{sync::watch, task::AbortHandle};
@@ -105,6 +105,8 @@ pub struct State {
     /// Set while a password is being tried; changes once the answer is known.
     unlocking: Option<watch::Receiver<DaemonState>>,
     /// Everything is tidied up, so the window may really close.
+    /// The same as `leaving`, for the thread that other starts of the app talk to.
+    pub gone: Arc<AtomicBool>,
     pub quitting: bool,
     pub leaving: bool,
     /// Quit as soon as no transfer or upload is left.
@@ -231,6 +233,7 @@ impl State {
             notice: None,
             password: String::new(),
             unlocking: None,
+            gone: Arc::default(),
             quitting: false,
             leaving: false,
             quit_when_done: false,
