@@ -21,6 +21,8 @@ pub mod mounts;
 pub mod network;
 pub mod options;
 pub mod paths;
+#[cfg(not(target_os = "android"))]
+pub mod peek;
 pub mod places;
 pub mod preview;
 pub mod proxy;
