@@ -213,7 +213,7 @@ cargo packager --config Packager.toml --formats nsis   # or appimage, dmg
 bash packaging/portable.sh                             # Windows zip
 ```
 
-Pushing a tag such as `v0.2.0` builds all of them on GitHub and puts them in a draft release; running the workflow "Release" by hand only builds them. The workflow "Installer" tries the Windows installer of that draft on a clean machine. Once the release is published, its files and a list of them go to the download page. The version is in `Cargo.toml` and `Packager.toml`.
+Pushing a tag such as `v0.3.0` builds all of them on GitHub and puts them in a draft release; running the workflow "Release" by hand only builds them. The workflow "Installer" tries the Windows installer of that draft on a clean machine. Once the release is published, its files and a list of them go to the download page. The version is in `Cargo.toml` and `Packager.toml`.
 
 **Notes:** the [design](docs/superpowers/specs/2026-12-25-remotarium-design.md), the [plans](docs/superpowers/plans), and [what was decided and checked](docs/notes).
 

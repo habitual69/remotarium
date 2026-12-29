@@ -1,7 +1,7 @@
 # Read by cargo-packager. Build first: cargo build --release -p rt-app
 name = "remotarium"
 product-name = "Remotarium"
-version = "0.2.0"
+version = "0.3.0"
 identifier = "remotarium.desktop"
 description = "Browse, copy, sync, mount and share cloud storage with rclone"
 publisher = "The Remotarium developers"
