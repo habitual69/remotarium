@@ -130,8 +130,10 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+/// The same with a window and without one.
+impl App {
+    /// Everything that goes on by itself, also while nobody looks.
+    pub fn step(&mut self, ctx: &Context) {
         while let Ok(update) = self.updates.try_recv() {
             update(&mut self.state);
         }
@@ -156,12 +158,7 @@ impl eframe::App for App {
         }
     }
 
-    /// Below all windows. The main one covers it, and the widget lets the desktop through.
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.state;
         widget::window::show(ui.ctx(), s);
         if !std::mem::replace(&mut self.drawn, true) && s.hidden {
@@ -241,6 +238,21 @@ impl eframe::App for App {
         messages::latest(&ctx, s);
         carry::fly(&ctx, t);
         frame::edges(&ctx);
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.step(ctx);
+    }
+
+    /// Below all windows. The main one covers it, and the widget lets the desktop through.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
     }
 }
 

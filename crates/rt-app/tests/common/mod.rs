@@ -209,30 +209,37 @@ fn reply(f: &Fake, path: &str, body: &Value) -> Result<Value, RcError> {
 }
 
 pub fn fake(theme: Theme, fake: Fake, state: DaemonState, history: Vec<Job>) -> Ui {
+    harness(theme, move |ctx| fake_app(ctx, fake, state, history))
+}
+
+pub fn fake_app(
+    ctx: &eframe::egui::Context,
+    fake: Fake,
+    state: DaemonState,
+    history: Vec<Job>,
+) -> App {
     let dir = tempfile::tempdir().unwrap();
-    harness(theme, move |ctx| {
-        let (tx, rx) = watch::channel(state);
-        // The engine ends its background work when this is dropped.
-        std::mem::forget(tx);
-        App::with_core(ctx, PathBuf::from("data"), move |s| {
-            for job in &history {
-                s.store.save_job(job).unwrap();
-            }
-            let client = Client::new(Arc::new(fake));
-            Core::connect(
-                &s.tasks,
-                Rclone::default(),
-                client,
-                rx,
-                s.store.clone(),
-                s.secrets.clone(),
-                dir.path(),
-                None,
-            )
-            .unwrap()
-        })
+    let (tx, rx) = watch::channel(state);
+    // The engine ends its background work when this is dropped.
+    std::mem::forget(tx);
+    App::with_core(ctx, PathBuf::from("data"), move |s| {
+        for job in &history {
+            s.store.save_job(job).unwrap();
+        }
+        let client = Client::new(Arc::new(fake));
+        Core::connect(
+            &s.tasks,
+            Rclone::default(),
+            client,
+            rx,
+            s.store.clone(),
+            s.secrets.clone(),
+            dir.path(),
+            None,
+        )
         .unwrap()
     })
+    .unwrap()
 }
 
 pub fn ready() -> DaemonState {

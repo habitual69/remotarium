@@ -13,7 +13,13 @@ name = "remotarium"
 path = "src/main.rs"
 
 [dependencies]
-eframe.workspace = true
+# Pictures and input that go over the network.
+bytemuck = "1"
+eframe = { workspace = true }
+egui = { version = "0.38", features = ["bytemuck", "serde"] }
+flate2 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+thiserror.workspace = true
 egui-phosphor = { version = "0.15", features = ["fill"] }
 auto-launch = "0.6"
 # PDF pages. Written in Rust without unsafe code.

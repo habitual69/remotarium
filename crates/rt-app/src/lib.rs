@@ -14,6 +14,7 @@ pub mod palette;
 pub mod pane;
 pub mod peek;
 pub mod reconnect;
+pub mod remote;
 pub mod screens;
 pub mod state;
 pub mod theme;
