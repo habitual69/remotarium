@@ -74,6 +74,10 @@ pub fn until(h: &mut Ui, what: &str, ok: impl Fn(&Ui) -> bool) {
     h.run_steps(3);
 }
 
+pub fn rclone() -> PathBuf {
+    std::env::var_os("RCLONE_BIN").map_or("rclone".into(), PathBuf::from)
+}
+
 /// Real rclone with a temporary config.
 pub struct Real {
     pub dir: TempDir,
@@ -106,9 +110,7 @@ impl Real {
     pub fn app(&self) -> Ui {
         let rclone = Rclone {
             memory: self.path("two-way"),
-            binary: std::env::var_os("RCLONE_BIN")
-                .unwrap_or("rclone".into())
-                .into(),
+            binary: rclone(),
             config: Some(self.path("rclone.conf")),
             config_password: Default::default(),
             env: vec![

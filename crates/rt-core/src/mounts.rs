@@ -5,6 +5,7 @@
 //! that unmounts first looks for waiting uploads, and says so if it can't tell.
 use crate::{
     daemon::DaemonState,
+    jobs::{NO_ANSWER, is_offline},
     location::Location,
     store::{Store, StoreError},
 };
@@ -199,6 +200,29 @@ impl Mounts {
 
     pub async fn mount(&self, id: MountId) {
         self.mount_at(id, None).await;
+    }
+
+    /// Mounts what failed because there was no network. Must run inside tokio.
+    pub fn again(&self) {
+        let lost = |m: &Mount| matches!(&m.state, MountState::Failed(why) if is_offline(why));
+        for m in self.list().into_iter().filter(lost) {
+            let me = self.clone();
+            tokio::spawn(async move { me.mount(m.spec.id).await });
+        }
+    }
+
+    /// Whether the storage behind a mounted drive still answers it. The drive has its own
+    /// connections, so others can work while these are dead.
+    pub async fn answers(&self, id: MountId, patience: Duration) -> bool {
+        let Some(at) = self.get(id).and_then(|m| m.state.at().map(str::to_owned)) else {
+            return true;
+        };
+        let Ok(Some(fs)) = self.source(&at).await else {
+            return true;
+        };
+        // Any answer counts, also that it can't be told apart from a stream of this folder.
+        let read = self.0.client.raw("vfs/refresh", json!({ "fs": fs }));
+        timeout(patience, read).await.is_ok()
     }
 
     /// `back_at` is where it was before rclone was restarted.
@@ -633,7 +657,7 @@ pub(crate) async fn reach(client: &Client, from: &Location) -> Result<(), String
     let reached = client.raw("operations/fsinfo", json!({ "fs": from.full() }));
     match timeout(PATIENCE, reached).await {
         Ok(reached) => reached.map(drop).map_err(plain),
-        Err(_) => Err("The storage did not answer in time.".into()),
+        Err(_) => Err(NO_ANSWER.into()),
     }
 }
 

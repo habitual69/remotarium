@@ -14,6 +14,8 @@ use rt_core::{
     safety::{Action, Item},
 };
 
+use std::time::{Duration, Instant};
+
 /// rclone always signs in through the same port, so only one test can at a time.
 static SIGN_IN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -233,6 +235,44 @@ fn list_error_shows_message_and_retry() {
     env.file("later/x.txt", "");
     press(&mut h, "Try again");
     until(&mut h, "the folder", |h| names(h, Side::Left) == ["x.txt"]);
+}
+
+/// Like a computer without a network: nobody answers until the server starts.
+#[test]
+fn a_folder_opens_by_itself_once_it_can_be_reached() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = free.local_addr().unwrap().to_string();
+    drop(free);
+    let env = Real::new(&format!(
+        "[far]\ntype = webdav\nvendor = other\nurl = http://{at}\n"
+    ));
+    env.file("far/x.txt", "");
+    let mut h = open(&env);
+    let returns = h.state().state.core().unwrap().network.returns();
+    let far = Some(Location::remote("far"));
+    h.state_mut().state.open(Side::Left, far);
+    let begun = Instant::now();
+    let slow = |h: &mut Ui, what: &str, ok: &dyn Fn(&Ui) -> bool| {
+        while !ok(h) {
+            assert!(begun.elapsed() < Duration::from_secs(90), "never {what}");
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+    };
+    slow(&mut h, "the message", &|h| {
+        sees(h, "opens by itself as soon as there is a connection")
+    });
+    let mut server = std::process::Command::new(common::rclone())
+        .args(["serve", "webdav", "--addr", &at])
+        .arg(env.path("far"))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    slow(&mut h, "the folder", &|h| names(h, Side::Left) == ["x.txt"]);
+    // Everything else was told, too.
+    slow(&mut h, "the news", &|_| returns.borrow().count > 0);
+    server.kill().unwrap();
+    server.wait().unwrap();
 }
 
 #[test]

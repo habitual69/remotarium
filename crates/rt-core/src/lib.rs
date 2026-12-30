@@ -28,6 +28,7 @@ pub mod peek;
 pub mod places;
 pub mod preview;
 pub mod proxy;
+pub mod reconnect;
 pub mod remotes;
 pub mod runner;
 pub mod safety;

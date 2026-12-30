@@ -567,7 +567,10 @@ async fn a_run_without_network_is_tried_again() {
 
     let server = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     std::thread::spawn(move || serve(&server));
-    s.scheduler.look(&minutes_later(6));
+    s.scheduler.look(&minutes_later(4));
+    assert_eq!((s.settled().await, s.last().tries), (1, 1));
+    // Nobody has to wait any more once the network is there again.
+    s.scheduler.look_after(&minutes_later(4), true);
     assert_eq!(s.settled().await, 1);
     let job = s.last();
     assert_eq!(

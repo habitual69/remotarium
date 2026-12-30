@@ -80,6 +80,8 @@ pub struct Dashboard {
     pub unknown: usize,
     asked: Option<Instant>,
     pub asking: bool,
+    /// Something changed while they were asked.
+    ask_again: bool,
     /// Read again after a transfer ended, or when more was saved.
     pub(crate) days: Option<(u64, Vec<Day>)>,
     /// The runs of a month, and the minute they were looked up in.
@@ -448,6 +450,7 @@ impl State {
             }
         }
         self.dashboard.asking = true;
+        self.dashboard.ask_again = false;
         let engine = self.engine;
         self.tasks.run(async move {
             // A few at a time, and none of them can hold up the others for long.
@@ -473,7 +476,8 @@ impl State {
                 if s.engine != engine {
                     return;
                 }
-                s.dashboard.asked = Some(Instant::now());
+                let again = std::mem::take(&mut s.dashboard.ask_again);
+                s.dashboard.asked = (!again).then(Instant::now);
                 s.dashboard.unknown = found.iter().filter(|f| f.is_none()).count();
                 s.dashboard.spaces = found.into_iter().flatten().collect();
                 // So that those in the ring of free space are the first ones of the other ring.
@@ -483,9 +487,10 @@ impl State {
             }
         });
     }
-    /// After the remotes changed.
+    /// After the remotes changed, or when the network is there again.
     pub fn forget_space(&mut self) {
         self.dashboard.asked = None;
+        self.dashboard.ask_again = true;
     }
 }
 

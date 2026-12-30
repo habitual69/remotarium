@@ -3,6 +3,7 @@
 //! rclone lists the passwords of its servers in clear text, so its replies are never shown.
 use crate::{
     daemon::DaemonState,
+    jobs::is_offline,
     location::Location,
     mounts::reach,
     places,
@@ -338,6 +339,24 @@ impl Shares {
 
     pub async fn start(&self, id: ShareId) {
         self.start_at(id, None, By::Person).await;
+    }
+
+    /// Shares what failed because there was no network, and tells the new address of this
+    /// computer. Must run inside tokio.
+    pub fn again(&self) {
+        let mut lost = vec![];
+        for e in self.lock().iter_mut() {
+            match &mut e.share.state {
+                ShareState::Failed(why) if is_offline(why) => lost.push(e.share.spec.id),
+                ShareState::On { url, port } => *url = address(&e.share.spec, *port),
+                _ => {}
+            }
+        }
+        self.touch();
+        for id in lost {
+            let me = self.clone();
+            tokio::spawn(async move { me.start_at(id, None, By::Itself).await });
+        }
     }
 
     /// `port` is where it was before, if it returns there.

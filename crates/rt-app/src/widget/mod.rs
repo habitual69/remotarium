@@ -139,7 +139,12 @@ impl State {
             jobs: &jobs,
             tasks: &self.saved,
             paused: core.is_some_and(|c| c.jobs.is_paused()),
-            network: network::state(route, &jobs, now.timestamp().as_second()),
+            network: network::state(
+                route,
+                &jobs,
+                now.timestamp().as_second(),
+                self.connection.since,
+            ),
             speeds: self.speeds(),
             samples: &self.traffic.samples,
             doing: doing.collect(),

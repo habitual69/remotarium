@@ -834,9 +834,16 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     match s.pane(side).tab().listing.clone() {
         Listing::Places => return places(ui, s, todo),
         Listing::Failed(e) => {
+            let lost = s.pane(side).tab().lost;
             return middle(ui, |ui| {
                 ui.label(RichText::new("This folder could not be opened").font(semibold(16.0)));
-                let text = advice(&e).map_or_else(|| sentence(&e), str::to_owned);
+                let text = match advice(&e) {
+                    _ if lost => "The service can't be reached. The folder opens by itself as \
+                                  soon as there is a connection again."
+                        .to_owned(),
+                    Some(text) => text.to_owned(),
+                    None => sentence(&e),
+                };
                 ui.label(RichText::new(text).color(t.muted));
                 ui.add_space(8.0);
                 if ui.button("Try again").clicked() {

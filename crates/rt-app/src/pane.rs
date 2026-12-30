@@ -2,6 +2,7 @@
 use crate::format;
 use rt_core::{
     files::Features,
+    jobs::is_offline,
     location::Location,
     rc::types::{About, Entry},
     safety::Item,
@@ -49,6 +50,8 @@ pub struct Tab {
     pub id: u64,
     pub at: Option<Location>,
     pub listing: Listing,
+    /// It could not be read because there was no network, and not since.
+    pub lost: bool,
     pub rows: Vec<Row>,
     /// Indexes into `rows`: filtered, then sorted.
     pub shown: Vec<usize>,
@@ -87,6 +90,7 @@ impl Tab {
             id,
             at: None,
             listing: Listing::Places,
+            lost: false,
             rows: vec![],
             shown: vec![],
             sort: (Column::Name, true),
@@ -142,6 +146,7 @@ impl Tab {
     fn go(&mut self, at: Option<Location>) -> Option<Load> {
         let old_fs = self.at.as_ref().map(|a| a.fs.clone());
         self.at = at;
+        self.lost = false;
         self.rows.clear();
         self.shown.clear();
         self.selected.clear();
@@ -160,6 +165,22 @@ impl Tab {
     #[must_use]
     pub fn refresh(&mut self) -> Option<Load> {
         self.load(false)
+    }
+
+    /// After the network was away. What the storage can do may be unknown, too.
+    #[must_use]
+    pub fn reopen(&mut self) -> Option<Load> {
+        self.lost = false;
+        self.load(true)
+    }
+
+    /// Tries once more to read a folder that could not be reached. Until then it says so.
+    #[must_use]
+    pub fn try_again(&mut self) -> Option<Load> {
+        let listing = self.listing.clone();
+        let load = self.load(true);
+        self.listing = listing;
+        load
     }
 
     fn load(&mut self, new_fs: bool) -> Option<Load> {
@@ -183,10 +204,12 @@ impl Tab {
         }
         match result {
             Err(e) => {
+                self.lost = self.at.as_ref().is_some_and(|a| !a.is_local()) && is_offline(&e);
                 self.listing = Listing::Failed(e);
                 self.rows.clear();
             }
             Ok(entries) => {
+                self.lost = false;
                 self.listing = Listing::Ready;
                 let row = |entry: Entry| Row {
                     key: entry.name.to_lowercase(),
@@ -415,6 +438,21 @@ mod tests {
         assert_eq!(names(&t), ["from b"]);
         t.loaded(a.request, Err("late".into()));
         assert_eq!(t.listing, Listing::Ready);
+    }
+
+    #[test]
+    fn a_lost_folder_says_so_until_it_is_read() {
+        let mut t = Tab::new(1);
+        let load = t.open(Some(Location::remote("g"))).unwrap();
+        t.loaded(load.request, Err("directory not found".into()));
+        assert!(!t.lost);
+        let load = t.refresh().unwrap();
+        t.loaded(load.request, Err("dial tcp: lookup g: no such host".into()));
+        assert!(t.lost);
+        let load = t.try_again().unwrap();
+        assert!(t.lost && matches!(t.listing, Listing::Failed(_)));
+        t.loaded(load.request, Ok(vec![entry("a", false, 1)]));
+        assert!(!t.lost && t.listing == Listing::Ready);
     }
 
     #[test]

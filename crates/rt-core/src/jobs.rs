@@ -1160,8 +1160,11 @@ fn is_worth_another_try(store: &Store, job: &Job) -> bool {
     }
 }
 
+/// What mounts and shares say when their storage is silent.
+pub(crate) const NO_ANSWER: &str = "The storage did not answer in time.";
+
 /// Whether rclone could not reach a server. A computer that wakes up has no network yet.
-pub(crate) fn is_offline(error: &str) -> bool {
+pub fn is_offline(error: &str) -> bool {
     let signs = [
         "dial tcp",
         "no such host",
@@ -1171,6 +1174,8 @@ pub(crate) fn is_offline(error: &str) -> bool {
         "connection reset",
         "forcibly closed",
         "Client.Timeout",
+        "client connection lost",
+        NO_ANSWER,
     ];
     signs.iter().any(|s| error.contains(s))
 }

@@ -352,6 +352,25 @@ pub fn trouble(ui: &mut Ui, s: &mut State) {
             });
         });
     }
+    let stuck = s.core().filter(|c| *c.stuck.borrow());
+    if let Some(net) = stuck.map(|c| c.network.clone()) {
+        banner(ui, "stuck", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::WARNING).size(18.0).color(t.warn));
+                ui.label("Some storage does not answer, perhaps since the network was away.")
+                    .on_hover_text(
+                        "A restart of rclone helps then. Transfers that run now are interrupted, \
+                         and drives and shares are away for a few seconds.",
+                    );
+                if ui.button("Restart rclone").clicked() {
+                    s.tasks.run(async move {
+                        net.restart().await;
+                        |_: &mut State| {}
+                    });
+                }
+            });
+        });
+    }
     let (text, details) = match s.daemon_state() {
         Some(DaemonState::Restarting { .. }) => ("rclone stopped. Restarting it…", None),
         Some(DaemonState::Failed(e)) => (

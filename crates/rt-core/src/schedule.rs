@@ -1,6 +1,7 @@
 //! Starts saved tasks at chosen times, within what a person agreed to.
 use crate::{
     jobs::{Consent, Job, JobId, JobManager, JobSpec, SubmitError},
+    reconnect::Return,
     safety::{Action, Approved},
     store::Store,
     tasks::Task,
@@ -14,6 +15,7 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc, time::Duration};
+use tokio::sync::watch;
 
 /// How often to look at the clock.
 const LOOK: Duration = Duration::from_secs(20);
@@ -370,25 +372,42 @@ impl fmt::Display for When {
 pub struct Scheduler {
     store: Arc<Store>,
     jobs: JobManager,
+    returns: Option<watch::Receiver<Return>>,
 }
 
 impl Scheduler {
     pub fn new(store: Arc<Store>, jobs: JobManager) -> Self {
-        Self { store, jobs }
+        Self {
+            store,
+            jobs,
+            returns: None,
+        }
+    }
+
+    /// Runs that failed without a network get their next try as soon as it is there again.
+    pub fn on_return(mut self, returns: watch::Receiver<Return>) -> Self {
+        self.returns = Some(returns);
+        self
     }
 
     /// Looks at the clock until it is dropped.
-    pub async fn run(self) {
+    pub async fn run(mut self) {
+        let mut returned = false;
         loop {
             // Asked each time, because people travel.
             let zone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
-            self.look(&Timestamp::now().to_zoned_datetime(zone));
-            tokio::time::sleep(LOOK).await;
+            self.look_after(&Timestamp::now().to_zoned_datetime(zone), returned);
+            returned = came_back(&mut self.returns, LOOK).await;
         }
     }
 
     /// Starts what is due.
     pub fn look(&self, now: &ZonedDateTime) {
+        self.look_after(now, false);
+    }
+
+    /// `returned` if the network was away until now.
+    pub fn look_after(&self, now: &ZonedDateTime, returned: bool) {
         // Tried again soon if the data can't be read.
         let Ok(tasks) = self.store.tasks() else {
             return;
@@ -408,7 +427,7 @@ impl Scheduler {
             };
             if due != Due::No && noted() && due == Due::Now {
                 start(&self.jobs, &task, schedule, None);
-            } else if let Some(old) = latest.filter(|j| schedule.on && is_time(j, now)) {
+            } else if let Some(old) = latest.filter(|j| schedule.on && is_time(j, now, returned)) {
                 start(&self.jobs, &task, schedule, Some(old.id));
             }
         }
@@ -442,11 +461,30 @@ pub(crate) fn start(
     true
 }
 
+/// Waits, but not longer than until the network returns. Whether it did.
+pub(crate) async fn came_back(
+    returns: &mut Option<watch::Receiver<Return>>,
+    most: Duration,
+) -> bool {
+    let back = async {
+        let changed = match returns {
+            Some(r) => r.changed().await.is_ok(),
+            None => false,
+        };
+        // Without anyone who tells, only the time counts.
+        if !changed {
+            std::future::pending().await
+        }
+    };
+    tokio::time::timeout(most, back).await.is_ok()
+}
+
 /// Whether a run that ended early gets its next try now.
-fn is_time(job: &Job, now: &ZonedDateTime) -> bool {
+fn is_time(job: &Job, now: &ZonedDateTime, returned: bool) -> bool {
     let (Some(ended), Some(wait)) = (job.finished_at, TRIES.get(usize::from(job.tries))) else {
         return false;
     };
     let since = now.timestamp().as_second() - ended as i64;
-    job.again && (wait * 60..TOO_LATE).contains(&since)
+    let wait = if returned { 0 } else { wait * 60 };
+    job.again && (wait..TOO_LATE).contains(&since)
 }

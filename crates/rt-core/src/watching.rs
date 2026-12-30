@@ -9,7 +9,8 @@ use crate::{
     location::Location,
     options::{Catalog, OptionError, Request},
     preview,
-    schedule::{Look, start},
+    reconnect::Return,
+    schedule::{Look, came_back, start},
     store::Store,
     tasks::{Task, TaskId},
 };
@@ -51,6 +52,7 @@ struct Inner {
     client: Client,
     daemon: watch::Receiver<DaemonState>,
     troubles: watch::Sender<Troubles>,
+    returns: Option<watch::Receiver<Return>>,
     minute: Duration,
 }
 
@@ -75,6 +77,7 @@ impl Watcher {
             client,
             daemon,
             troubles: watch::Sender::default(),
+            returns: None,
             minute: Duration::from_secs(60),
         }))
     }
@@ -83,6 +86,14 @@ impl Watcher {
     pub fn with_minute(mut self, minute: Duration) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.0) {
             inner.minute = minute;
+        }
+        self
+    }
+
+    /// Looks again at once when the network is there again. For a new one.
+    pub fn on_return(mut self, returns: watch::Receiver<Return>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.returns = Some(returns);
         }
         self
     }
@@ -176,6 +187,7 @@ impl Inner {
         let mut request = None;
         let mut known: Option<Vec<Files>> = None;
         let mut saved = schedule.known.clone();
+        let mut returns = self.returns.clone();
         loop {
             self.idle(id).await;
             let mut daemon = self.daemon.clone();
@@ -193,7 +205,10 @@ impl Inner {
                 Ok(seen) => seen,
                 Err(e) => {
                     self.trouble(id, e.told(&sides));
-                    bell.wait(self.minute / 2).await;
+                    tokio::select! {
+                        () = bell.wait(self.minute / 2) => {}
+                        _ = came_back(&mut returns, self.minute) => {}
+                    }
                     continue;
                 }
             };
@@ -221,7 +236,10 @@ impl Inner {
                         pause(often, self.minute, took, billed.unwrap_or(false))
                     }
                 };
-                bell.wait(every).await;
+                tokio::select! {
+                    () = bell.wait(every) => {}
+                    _ = came_back(&mut returns, every) => {}
+                }
                 // Folders where something always happens must not keep the computer busy.
                 sleep((took * 5).max(Duration::from_millis(500))).await;
                 continue;

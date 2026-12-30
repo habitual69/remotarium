@@ -13,6 +13,7 @@ use crate::{
     palette::Palette,
     pane::{Load, Pane, Side},
     peek::{Found, Peek},
+    reconnect::Connection,
     screens::{messages::Note, remotes::Editor, tools::Tools},
     traffic::Traffic,
     transfers::Start,
@@ -98,6 +99,7 @@ pub struct State {
     pub split: f32,
     pub places: Places,
     pub folders: Folders,
+    pub connection: Connection,
     pub dialog: Option<Dialog>,
     /// Goes up with every dialog, so late results never reach the wrong one.
     pub dialog_id: u64,
@@ -231,6 +233,7 @@ impl State {
             split: 0.5,
             places: Places::default(),
             folders: Folders::default(),
+            connection: Connection::default(),
             dialog: None,
             dialog_id: 0,
             editor: None,
@@ -661,6 +664,7 @@ impl State {
         let known = jobs.iter().filter(|j| !core.jobs.cut_off().contains(&j.id));
         self.seen_jobs = known.map(|j| (j.id, j.state)).collect();
         self.was_ready = false;
+        self.connection = Connection::default();
         core.downloads.set_proxy(self.proxy.clone());
         self.seen_downloads.clear();
         self.phase = Phase::Running(Box::new(core));
@@ -711,6 +715,7 @@ impl State {
         }
         self.quit_if_done();
         self.traffic.note(self.speeds(), Instant::now());
+        self.follow_network();
         self.update_folders();
         let stuck = match &self.phase {
             Phase::NeedRclone(_) => true,
@@ -1069,7 +1074,7 @@ impl State {
         });
     }
 
-    fn load(&self, load: Option<Load>) {
+    pub(crate) fn load(&self, load: Option<Load>) {
         let (Some(load), Some(core)) = (load, self.core().cloned()) else {
             return;
         };
@@ -1089,16 +1094,12 @@ impl State {
             });
         }
         self.tasks.run(async move {
-            let r = core.files.list(&load.at).await;
-            move |s: &mut Self| {
-                if let Some(tab) = s.tab(load.tab) {
-                    tab.loaded(load.request, r.map_err(|e| e.to_string()));
-                }
-            }
+            let r = core.network.list(&load.at).await;
+            move |s: &mut Self| s.listed(&load, r)
         });
     }
 
-    fn tab(&mut self, id: u64) -> Option<&mut crate::pane::Tab> {
+    pub(crate) fn tab(&mut self, id: u64) -> Option<&mut crate::pane::Tab> {
         let mut tabs = self.panes.iter_mut().flat_map(|p| &mut p.tabs);
         tabs.find(|t| t.id == id)
     }

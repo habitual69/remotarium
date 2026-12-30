@@ -61,6 +61,10 @@ impl Folders {
             self.read(at);
         }
     }
+    /// The network is there again, so what failed may work now.
+    pub fn forget_failed(&mut self) {
+        self.known.retain(|_, k| !matches!(k.listing, Some(Err(_))));
+    }
     pub fn is_waiting(&self) -> bool {
         !self.wanted.borrow().is_empty()
     }
@@ -135,7 +139,7 @@ impl State {
         }
         self.folders.update(&self.places, open, self.engine);
         self.folders.providers.clone_from(&self.providers);
-        let Some(files) = self.core().map(|c| c.files.clone()) else {
+        let Some(net) = self.core().map(|c| c.network.clone()) else {
             return;
         };
         for at in std::mem::take(&mut *self.folders.wanted.borrow_mut()) {
@@ -144,9 +148,9 @@ impl State {
             if matches!(known.listing, Some(Err(_))) {
                 known.listing = None;
             }
-            let (files, engine) = (files.clone(), self.engine);
+            let (net, engine) = (net.clone(), self.engine);
             self.tasks.run(async move {
-                let r = files.list(&at).await;
+                let r = net.list(&at).await;
                 let listing = r.map_err(|e| e.to_string()).map(|all| {
                     let all = all.into_iter().map(|e| (e.name, e.is_dir));
                     let mut all: Vec<_> = all.collect();

@@ -11,6 +11,7 @@ use rt_core::{
     jobs::JobManager,
     mounts::Mounts,
     rc::Client,
+    reconnect::{Reconnect, Return},
     remotes::Remotes,
     schedule::Scheduler,
     secrets::Secrets,
@@ -181,6 +182,11 @@ pub struct Core {
     /// Starts tasks when files change.
     pub watcher: Arc<Clock>,
     pub troubles: watch::Receiver<Troubles>,
+    pub network: Reconnect,
+    /// The network was away and is there again.
+    pub returns: watch::Receiver<Return>,
+    /// Only a restart of rclone brings some storage back.
+    pub stuck: watch::Receiver<bool>,
     /// Missing in tests that fake rclone's replies.
     pub daemon: Option<Arc<Daemon>>,
 }
@@ -230,11 +236,17 @@ impl Core {
         let (c, r) = (client.clone(), rclone.clone());
         let downloads = Downloads::new(c, r, d, saved, jobs.clone(), data)?;
         tasks.repaint_on(downloads.changes());
-        let clock = tasks
-            .handle
-            .spawn(Scheduler::new(store.clone(), jobs.clone()).run());
+        let streams = Streams::new(client.clone());
+        let (m, s) = (mounts.clone(), shares.clone());
+        let network = Reconnect::new(client.clone(), jobs.clone(), m, s, streams.clone());
+        let (returns, stuck) = (network.returns(), network.stuck());
+        tasks.repaint_on(returns.clone());
+        tasks.repaint_on(stuck.clone());
+        let scheduler = Scheduler::new(store.clone(), jobs.clone()).on_return(returns.clone());
+        let clock = tasks.handle.spawn(scheduler.run());
         let (d, saved) = (daemon_state.clone(), store.clone());
         let watcher = Watcher::new(saved, jobs.clone(), client.clone(), d);
+        let watcher = watcher.on_return(returns.clone());
         let troubles = watcher.troubles();
         tasks.repaint_on(troubles.clone());
         let watcher = tasks.handle.spawn(watcher.run());
@@ -251,13 +263,16 @@ impl Core {
             files: FileOps(client.clone()),
             remotes,
             commands,
-            streams: Streams::new(client.clone()),
+            streams,
             activity,
             mounts,
             shares,
             clock: Arc::new(Clock(clock.abort_handle())),
             watcher: Arc::new(Clock(watcher.abort_handle())),
             troubles,
+            network,
+            returns,
+            stuck,
             rclone,
             client,
             daemon_state,
