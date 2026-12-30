@@ -77,6 +77,10 @@ Links that need a browser or a sign-in work too: choose "Copy as cURL" in your b
   <img src="site/img/downloads-dark.webp" alt="The Downloads page: files on their way to a remote, with their speed and step">
 </picture>
 
+### On a server without a screen
+
+`remotarium-cli` is Remotarium without a window. It runs as a service on Linux, Windows or macOS, and does its transfers, schedules, mounts and shares day and night. You use it from the Remotarium on your own computer, with the same interface as always. [How to set it up](#on-a-server).
+
 ### A widget for your desktop
 
 How full each cloud is, what is running and what comes next, in three sizes and several looks.
@@ -143,8 +147,50 @@ Take the file for your system from the [download page](https://habitual69.github
 - aria2 is needed only for downloads. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install aria2` or `sudo apt install aria2`.
 - mpv is needed only for films, music and HEIC photos in the preview. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install mpv` or `sudo apt install libmpv2`. HEIC photos need mpv 0.42 or newer.
 - `rclone.conf` is backed up before the first change in each session.
-- Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits.
+- Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits. On a server they run all the time.
 - For a portable copy, make a folder named `remotarium-data` next to the program. Everything is then kept there, including `rclone.conf`.
+
+## On a server
+
+Take `remotarium-cli-…-linux-x64.tar.gz` or `…-windows-x64.zip`. It needs no desktop, and on Linux glibc 2.35 or newer (Ubuntu 22.04, Debian 12). On a Mac it is in the app, at `Remotarium.app/Contents/MacOS/remotarium-cli`. The Windows installer puts it beside the app.
+
+1. On the server, install the service. On Windows, use a terminal that runs as administrator, and leave `sudo` out.
+
+   ```sh
+   tar xf remotarium-cli-*.tar.gz
+   sudo ./remotarium-cli/remotarium-cli service install
+   ```
+
+   It starts now and with the computer, and shows a code.
+2. On your computer, open the menu with your remotes, choose "Connect to another Remotarium…", pick the server from the list and type the code.
+3. Set it up in the window that opens. That is needed only once: every device that you pair later sees the same remotes, tasks and schedules. To use remotes that you have already, choose Remotes, "Send to another device…" in the window of your own computer.
+
+For another device, or after losing one:
+
+```sh
+sudo remotarium-cli --pair                    # a new code
+sudo remotarium-cli --pair --forget-others    # and shut out all devices paired before
+```
+
+| Command | What it does |
+|---|---|
+| `status` | What runs, what comes next, and what waits for your answer |
+| `tasks`, `tasks run NAME` | Saved tasks. A sync that would delete or replace files asks first |
+| `transfers`, `transfers stop ID`, `pause`, `resume` | The queue |
+| `mounts`, `mounts on NAME`, `mounts off NAME` | Saved mounts |
+| `devices`, `devices remove NAME` | Who may connect |
+| `log` | The latest messages |
+| `service status`, `service uninstall` | The service. Uninstalling keeps your settings |
+| `run` | Without a service, in this terminal until <kbd>Ctrl</kbd>+<kbd>C</kbd> |
+
+On Windows, `service install` says where the program is; it is not on the PATH. `mounts off` waits for uploads, and `--now` does not. Commands take `--json`, and what fails ends with an exit code other than 0.
+
+- Both computers must be in the same network, or in the same VPN such as Tailscale or WireGuard. There, type the server's address if it isn't in the list. It answers private addresses only.
+- What travels between them is encrypted. Only paired devices get in, and a paired device can do everything there that the service can.
+- The firewall of the server has to let UDP port 47621 in, and 5353 for finding it. `service install` does that on Windows, for private networks, and shows the commands on Linux.
+- The service has a user of its own, who can't open your folders at first. `service install` shows the command that lets it into one. On Linux, `--user NAME` runs it as somebody else.
+- Mounts are in `/mnt/remotarium` on Linux, for the group `remotarium`, and in `C:\Remotarium` on Windows, since drive letters of a service are invisible to others. There, everybody who uses the computer can read them.
+- Films and music play on the computer you sit at, and sign-in pages open there.
 
 ## Keyboard and mouse
 
@@ -165,7 +211,7 @@ Drag files onto a folder, a pane, a tab or a part of the path. Within a drive th
 
 A second app, for phones and TVs, contains rclone itself. It can
 
-- take remotes from the desktop app: Remotes, "Send to a TV or phone…", then the address and the code that the device shows. They travel encrypted with that code. On devices with a file picker it also opens an `rclone.conf`, encrypted or not
+- take remotes from the desktop app: Remotes, "Send to another device…", then the address and the code that the device shows. They travel encrypted with that code. On devices with a file picker it also opens an `rclone.conf`, encrypted or not
 - browse folders, rename, delete and download, with a remote control or by touch
 - play videos and music with the subtitles beside them, and go on where you stopped
 - show photos
@@ -221,6 +267,7 @@ cargo build --release -p rt-app
 python packaging/licences.py target/THIRD-PARTY.txt
 cargo packager --config Packager.toml --formats nsis   # or appimage, dmg
 bash packaging/portable.sh                             # Windows zip
+bash packaging/cli.sh                                  # the program for servers
 ```
 
 Pushing a tag such as `v0.3.0` builds all of them on GitHub and puts them in a draft release; running the workflow "Release" by hand only builds them. The workflow "Installer" tries the Windows installer of that draft on a clean machine. Once the release is published, its files and a list of them go to the download page. The version is in `Cargo.toml` and `Packager.toml`.

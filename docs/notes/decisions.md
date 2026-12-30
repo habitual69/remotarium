@@ -98,7 +98,7 @@ Decided:
 - the quit question names schedules and shares each time — quitting ends them — costs one click
 - "which files match" lists the whole source — rclone has no paging — slow for huge clouds, and can be cancelled
 - in a portable copy passwords of shares last until it is closed — writing them next to the program would expose them — costs typing them again
-- schedules run only while the app is open — a Windows service was a non-goal — costs missed runs, which are made up for
+- schedules run only while the app is open — a Windows service was a non-goal (there is one since 0.4.0, see "On a server") — costs missed runs, which are made up for
 - two running copies of the app on different data folders may run the same task — the app allows one per data folder — costs a doubled run, which rclone copes with
 - share passwords and files travel unencrypted except with SFTP — the dialog says so — costs privacy in an untrusted network
 - Linux, macOS, DLNA on a TV and real clouds were not tried — no devices or accounts here — listed as not checked
@@ -337,3 +337,19 @@ Postponed:
 - tests see everything at its end at once, so pictures of the app don't depend on time — cost if wrong: `Level::Still`
 - messages that say something went wrong have a red picture, and all others a blue one; the list behind the bell keeps the last 20 of this session until "Clear all" — cost if wrong: `messages.rs`
 - each file of tests draws in one test only, because the drawing program of Windows (WARP) crashes if two draw at once — cost if wrong: tests that end by chance
+
+## On a server
+
+- the program for servers runs the same interface without a window and sends finished drawings to the app of a paired device, so no screen is written twice — cost if wrong: each click makes one trip over the network
+- it is a program of its own (`remotarium-cli`), because the app has no console on Windows and a code could not be shown — cost if wrong: one more file in the packages
+- there is no web access; only the Remotarium app connects, after pairing with a code that works once, for 10 minutes — cost if wrong: a second way in would need its own drawing program
+- QUIC and not WebRTC: at home both take the same direct way, and WebRTC needs a meeting server for anything else — cost if wrong: `link/` is the only place that knows how data travels
+- it answers private addresses only — cost if wrong: people without a VPN can't use it on the way
+- everything is kept on the server, and a device keeps only the server's name, address and key, so nothing is set up twice — cost if wrong: none
+- one device sees it at a time, and the newest wins — cost if wrong: two windows would need two states of the interface
+- passwords are in a file that only the service can read, because servers have no store for them — cost if wrong: an administrator there can read them, who could anyway
+- on Linux the unit has no `NoNewPrivileges`, because mounting needs `fusermount3`, which becomes root for a moment — cost if wrong: one line
+- mounts are open to the group `remotarium` on Linux. On Windows all users can read them, but only the service can change them. For that, `service install` adds `user_allow_other` to `/etc/fuse.conf` — cost if wrong: files there are only for the service
+- on Windows they are folders and not letters, since letters of a service are invisible to others — cost if wrong: `mounts_for_all`
+- on macOS the service runs as the user who installs it, never as root — cost if wrong: `--user`
+- a command that would delete or replace files asks in the terminal. Without a terminal it changes nothing and says so; only a sync with a schedule then asks in the app — cost if wrong: scripts need a schedule or the app for such syncs

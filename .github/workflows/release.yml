@@ -59,6 +59,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: bash packaging/portable.sh
+      - name: The program for servers
+        if: runner.os != 'macOS'
+        shell: bash
+        run: bash packaging/cli.sh
+      - name: Install its service once
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Windows) end=.exe ;; *) end= ;; esac
+          bash packaging/service.sh "$PWD/target/release/remotarium-cli$end"
       - name: Open it once
         if: runner.os != 'Windows'
         run: |
@@ -79,11 +88,14 @@ jobs:
           mkdir out
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           for f in target/packages/*; do
+            name=Remotarium
             case "$f" in
+              */remotarium-cli_*.tar.gz) name=remotarium-cli to=.tar.gz ;;
+              */remotarium-cli_*.zip) name=remotarium-cli to=.zip ;;
               *-setup.exe) to=-setup.exe ;; *-portable.zip) to=-portable.zip ;;
               *.AppImage) to=.AppImage ;; *.dmg) to=.dmg ;; *) continue ;;
             esac
-            cp "$f" "out/Remotarium-$version-${{ matrix.name }}$to"
+            cp "$f" "out/$name-$version-${{ matrix.name }}$to"
           done
           cd out
           for f in *; do

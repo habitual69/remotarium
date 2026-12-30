@@ -83,6 +83,8 @@ const KINDS = [
   { end: '-macos-arm64.dmg', os: 'mac', name: 'macOS, Apple chip', what: 'M1 or newer' },
   { end: '-macos-x64.dmg', os: 'mac', name: 'macOS, Intel', what: 'Disk image' },
   { end: '-linux-x64.AppImage', os: 'linux', name: 'Linux', what: 'AppImage, runs without installing' },
+  { end: '-linux-x64.tar.gz', os: 'linux', name: 'Linux server', what: 'Without a window' },
+  { end: '-windows-x64.zip', os: 'windows', name: 'Windows server', what: 'Without a window' },
 ]
 
 function system() {

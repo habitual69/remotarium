@@ -142,7 +142,7 @@ figcaption, .film-note { margin: 10px 0 18px; color: var(--muted); max-width: 75
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .grid .card { grid-column: span 2; }
 .grid .card:nth-child(1) { grid-column: span 4; }
-.grid .card:nth-child(n + 3) { grid-column: span 3; }
+.grid .card:nth-child(n + 6) { grid-column: span 3; }
 .grid h2 + p { margin-top: 8px; }
 .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 18px 0 14px; }
 .choices label {
@@ -174,7 +174,7 @@ footer { padding: 20px 8px 12px; }
 @media (max-width: 1080px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .grid .card, .grid .card:nth-child(1) { grid-column: span 3; }
-  .grid .card:nth-child(-n + 2) { grid-column: span 6; }
+  .grid .card:nth-child(-n + 2), .grid .card:last-child { grid-column: span 6; }
 }
 @media (max-width: 800px) { .name span { display: none; } }
 @media (max-width: 720px) {

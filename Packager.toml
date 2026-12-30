@@ -20,6 +20,10 @@ resources = [
 path = "remotarium"
 main = true
 
+# The same without a window, for servers.
+[[binaries]]
+path = "remotarium-cli"
+
 [nsis]
 # As in cargo-packager 0.11.8, but it installs beside other programs instead of into the
 # folder with Remotarium's own data, and takes its entries out of the registry again.
