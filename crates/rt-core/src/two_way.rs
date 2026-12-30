@@ -16,7 +16,7 @@ use rt_rc::{Client, types::Stats};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 /// Which version keeps its name if both sides changed a file. The other one is kept too,
 /// under a new name, except in the first run.
@@ -189,13 +189,14 @@ pub(crate) async fn preview(
     };
     let mut found = found?;
     found.first = first;
-    if first && !(found.copies.is_empty() && found.back.is_empty()) {
-        // Only the first run writes over files that nobody compared before.
+    if !(found.copies.is_empty() && found.back.is_empty()) {
+        // Of these, both versions are kept.
+        let both: HashSet<_> = found.both.iter().collect();
         let rules = Rules::of(client, &spec.from, &spec.to).await?;
         let here = rules.index(list(client, &spec.from, true, &Map::new()).await?);
         let there = rules.index(list(client, &spec.to, true, &Map::new()).await?);
         for (paths, new, old) in [(&found.copies, &here, &there), (&found.back, &there, &here)] {
-            for path in paths {
+            for path in paths.iter().filter(|p| !both.contains(p)) {
                 let key = rules.key(path);
                 if let (Some(new), Some(old)) = (new.get(&key), old.get(&key)) {
                     found.replaces.push(conflict(path.clone(), new, old));
@@ -247,6 +248,9 @@ async fn look(
             found
                 .both
                 .push(path.trim_start_matches([' ', '-']).trim_end().to_owned());
+        }
+        if l.size >= 0 && !l.skipped.is_empty() {
+            found.sizes.insert(l.object.clone(), l.size);
         }
         match l.skipped.as_str() {
             "copy" | "move" => {

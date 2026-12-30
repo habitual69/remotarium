@@ -216,9 +216,109 @@ pub struct Preview {
     pub first: bool,
     /// More than rclone does without being told twice.
     pub drastic: bool,
+    /// Of the files named here, as far as rclone told.
+    pub sizes: HashMap<String, i64>,
+}
+
+/// What happens to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum What {
+    New,
+    Updated,
+    Deleted,
+    /// It changed on both sides, and both versions are kept.
+    Both,
+}
+
+/// One file of a [`Preview`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub what: What,
+    /// Happens in `from`, and not in `to` as usual.
+    pub back: bool,
+    pub size: Option<i64>,
+    /// Both versions of a file that is replaced.
+    pub old: Option<Conflict>,
+}
+
+/// How many files a job is about to change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub new: usize,
+    pub updated: usize,
+    pub deleted: usize,
+    /// All of it happens in `from`.
+    pub back: bool,
+}
+
+impl Tally {
+    pub fn total(&self) -> usize {
+        self.new + self.updated + self.deleted
+    }
 }
 
 impl Preview {
+    /// Every change, first what can't be undone.
+    pub fn changes(&self) -> Vec<Change> {
+        let old: HashMap<_, _> = self.replaces.iter().map(|c| (&c.path, c)).collect();
+        let both: HashSet<_> = self.both.iter().collect();
+        let mut all = vec![];
+        for (paths, back) in [(&self.deletes, false), (&self.back_deletes, true)] {
+            all.extend(paths.iter().map(|path| Change {
+                path: path.clone(),
+                what: What::Deleted,
+                back,
+                size: self.sizes.get(path).copied(),
+                old: None,
+            }));
+        }
+        for (paths, back) in [(&self.copies, false), (&self.back, true)] {
+            all.extend(paths.iter().map(|path| {
+                let old = old.get(path).map(|c| (*c).clone());
+                let what = match &old {
+                    _ if both.contains(path) => What::Both,
+                    Some(_) => What::Updated,
+                    None => What::New,
+                };
+                let size = self.sizes.get(path).copied();
+                Change {
+                    path: path.clone(),
+                    what,
+                    back,
+                    size: size.or(old.as_ref().map(|c| c.new_size)),
+                    old,
+                }
+            }));
+        }
+        let order = |w| match w {
+            What::Deleted => 0,
+            What::Updated => 1,
+            What::Both => 2,
+            What::New => 3,
+        };
+        all.sort_by(|a, b| (order(a.what), &a.path).cmp(&(order(b.what), &b.path)));
+        all
+    }
+
+    pub fn tally(&self) -> Tally {
+        let copies = self.copies.len() + self.back.len();
+        let deleted = self.deletes.len() + self.back_deletes.len();
+        let updated = (self.replaces.len() + self.both.len()).min(copies);
+        Tally {
+            new: copies - updated,
+            updated,
+            deleted,
+            back: self.copies.is_empty() && self.deletes.is_empty(),
+        }
+    }
+
+    /// Whether a file would be lost.
+    pub fn is_risky(&self) -> bool {
+        let lost = [&self.deletes, &self.back_deletes];
+        self.drastic || !self.replaces.is_empty() || lost.iter().any(|l| !l.is_empty())
+    }
+
     /// Whether everything `now` destroys was already in this preview.
     pub fn covers(&self, now: &Self) -> bool {
         let within = |shown: &[String], now: &[String]| {
@@ -428,6 +528,11 @@ async fn one(
             let text = format!("rclone answered something unexpected: {}", line.text);
             return Err(PreviewError::Failed(text));
         };
+        if l.size >= 0 && !l.skipped.is_empty() {
+            preview
+                .sizes
+                .insert(format!("{inside}{}", l.object), l.size);
+        }
         match l.skipped.as_str() {
             "move into backup dir" if kind == JobKind::Sync => preview.deletes.push(l.object),
             m if m.starts_with("move") && kind == JobKind::Sync => preview.moved.push(l.object),

@@ -72,6 +72,7 @@ mod tests {
             finished_at: ago.map(|a| (NOW - a) as u64),
             tries: 0,
             again: false,
+            plan: None,
         }
     }
     const LOST: &str = "Get https://x: dial tcp: lookup x: no such host";

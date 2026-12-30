@@ -34,7 +34,8 @@ pub(crate) fn may_try(tries: u8) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
     /// Five fields as in cron, a day and time such as `2026-12-30T20:00` for a single run, or
-    /// `changes/5` to run when files change, looking every five minutes in cloud storage.
+    /// `changes/5` to run when files change, looking every five minutes in cloud storage, or
+    /// `changes/auto` to look as often as makes sense.
     /// In this computer's time.
     pub when: String,
     pub on: bool,
@@ -42,6 +43,9 @@ pub struct Schedule {
     pub catch_up: bool,
     /// A sync that would delete more than this does nothing at all.
     pub max_delete: u32,
+    /// A sync that would delete or replace files waits for a person's answer.
+    #[serde(default = "yes")]
+    pub ask: bool,
     /// What the job looked like when a person agreed to it.
     agreed: String,
     /// What its remotes stood for then.
@@ -55,6 +59,10 @@ pub struct Schedule {
     /// Stands for the files that were dealt with, if it runs when files change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) known: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Schedule {
@@ -79,6 +87,7 @@ impl Schedule {
             on: true,
             catch_up: true,
             max_delete: USUAL_LIMIT.max(shown.try_into().unwrap_or(u32::MAX)),
+            ask: true,
             agreed: fingerprint(spec),
             places,
             starts: None,
@@ -104,8 +113,8 @@ impl Schedule {
         self.on.then(next).flatten()
     }
 
-    /// If it runs when files change: after how many minutes to look again in cloud storage.
-    pub fn watches(&self) -> Option<u8> {
+    /// If it runs when files change: how often to look in cloud storage.
+    pub fn watches(&self) -> Option<Look> {
         self.on.then(|| changes(&self.when)).flatten()
     }
     /// Whether it still runs by itself at all.
@@ -148,9 +157,10 @@ enum Due {
 }
 
 /// A person's lasting agreement to one job, within a limit. Only a [`Schedule`] makes one.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Standing {
     job: String,
+    pub(crate) ask: bool,
     pub(crate) places: String,
     pub(crate) max_delete: usize,
 }
@@ -159,6 +169,7 @@ impl Standing {
     fn of(schedule: &Schedule, spec: &JobSpec) -> Option<Self> {
         schedule.covers(spec).then(|| Self {
             job: schedule.agreed.clone(),
+            ask: schedule.ask,
             places: schedule.places.clone(),
             max_delete: schedule.max_delete as usize,
         })
@@ -211,9 +222,19 @@ fn single(when: &str) -> Option<DateTime> {
     when.contains('T').then(|| when.parse().ok()).flatten()
 }
 
-fn changes(when: &str) -> Option<u8> {
-    let minutes = when.strip_prefix("changes/")?.parse().ok();
-    minutes.filter(|n| *n > 0)
+fn changes(when: &str) -> Option<Look> {
+    match when.strip_prefix("changes/")? {
+        "auto" => Some(Look::Soon),
+        n => n.parse().ok().filter(|n| *n > 0).map(Look::Minutes),
+    }
+}
+
+/// How often to look for changes in cloud storage, which doesn't tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Every few seconds, or less often where that takes long or costs money.
+    Soon,
+    Minutes(u8),
 }
 
 /// The usual kinds of schedule, for people who don't know cron.
@@ -228,8 +249,8 @@ pub enum When {
     Weekly([bool; 7], Clock),
     /// `None` is the last day.
     Monthly(Option<u8>, Clock),
-    /// As soon as files change. The minutes are for cloud storage, which doesn't tell.
-    Changes(u8),
+    /// As soon as files change.
+    Changes(Look),
     Custom(String),
 }
 
@@ -255,8 +276,8 @@ impl When {
         if let Some(at) = single(cron) {
             return Some(Self::Once(at));
         }
-        if let Some(minutes) = changes(cron) {
-            return Some(Self::Changes(minutes));
+        if let Some(look) = changes(cron) {
+            return Some(Self::Changes(look));
         }
         let fields: Vec<_> = cron.split(' ').collect();
         let [minute, hour, day, "*", weekday] = fields[..] else {
@@ -309,7 +330,8 @@ impl When {
             }
             Self::Monthly(None, c) => format!("{} L * *", at(c)),
             Self::Monthly(Some(d), c) => format!("{} {d} * *", at(c)),
-            Self::Changes(n) => format!("changes/{n}"),
+            Self::Changes(Look::Soon) => "changes/auto".into(),
+            Self::Changes(Look::Minutes(n)) => format!("changes/{n}"),
             Self::Custom(text) => text.clone(),
         }
     }
@@ -368,8 +390,12 @@ impl Scheduler {
     /// Starts what is due.
     pub fn look(&self, now: &ZonedDateTime) {
         // Tried again soon if the data can't be read.
+        let Ok(tasks) = self.store.tasks() else {
+            return;
+        };
+        self.jobs.withdraw(&tasks);
         let jobs = self.jobs.jobs();
-        for task in self.store.tasks().unwrap_or_default() {
+        for task in tasks {
             let Some(schedule) = &task.schedule else {
                 continue;
             };

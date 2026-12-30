@@ -5,11 +5,11 @@ use crate::{
     files::Failure,
     location::Location,
     options::{Catalog, OptionError, Options, Request},
-    preview::{self, Conflict},
+    preview::{self, Conflict, Preview, Tally},
     safety::{Action, Approved, Item},
     schedule::{self, Standing},
     store::{Store, StoreError},
-    tasks::{LastRun, TaskId},
+    tasks::{LastRun, Task, TaskId},
     two_way::{self, Prefer},
 };
 use rt_rc::{
@@ -205,6 +205,19 @@ pub enum Consent {
     Sync(Approved),
     /// Whatever this job does, up to a limit.
     Standing(Standing),
+    /// The answer to a [`Question`] of such a job.
+    Answer(Approved, Standing),
+}
+
+/// A sync started by itself, would delete or replace files, and waits for an answer.
+#[derive(Debug)]
+pub struct Question {
+    pub preview: Preview,
+    /// Why it looks wrong, if it does.
+    pub warning: Option<String>,
+    /// When it looked. Seconds since 1970.
+    pub at: u64,
+    standing: Standing,
 }
 
 impl Consent {
@@ -216,6 +229,8 @@ pub enum JobState {
     Queued,
     Starting,
     Running,
+    /// Waits for the answer to a [`Question`]. Others may start meanwhile.
+    Asking,
     Succeeded,
     Failed,
     Cancelled,
@@ -224,7 +239,10 @@ pub enum JobState {
 
 impl JobState {
     pub fn is_finished(self) -> bool {
-        !matches!(self, Self::Queued | Self::Starting | Self::Running)
+        !matches!(
+            self,
+            Self::Queued | Self::Starting | Self::Running | Self::Asking
+        )
     }
 }
 
@@ -248,6 +266,9 @@ pub struct Job {
     /// Ended early for a reason that may pass, and is soon tried again.
     #[serde(default)]
     pub again: bool,
+    /// What a sync found to do, just before it began.
+    #[serde(skip)]
+    pub plan: Option<Tally>,
 }
 
 impl Job {
@@ -263,6 +284,7 @@ impl Job {
             finished_at: None,
             tries: 0,
             again: false,
+            plan: None,
         }
     }
 }
@@ -281,6 +303,8 @@ pub enum SubmitError {
     NotApproved,
     #[error("this transfer can't be retried")]
     NotRetryable,
+    #[error("this sync no longer waits for an answer")]
+    Withdrawn,
     #[error(transparent)]
     Options(#[from] OptionError),
     #[error(transparent)]
@@ -295,6 +319,7 @@ struct State {
     stops: HashMap<JobId, watch::Sender<bool>>,
     /// For jobs that have not started. Never saved: after a restart, people are asked again.
     consents: HashMap<JobId, Consent>,
+    questions: HashMap<JobId, Arc<Question>>,
     paused: bool,
 }
 
@@ -329,14 +354,19 @@ impl JobManager {
         let mut jobs = store.recent_jobs(HISTORY)?;
         let mut cut_off = vec![];
         for job in jobs.iter_mut().filter(|j| !j.state.is_finished()) {
+            let asked = job.state == JobState::Asking;
             job.state = JobState::Interrupted;
             job.error = Some("Remotarium closed before this finished.".into());
             job.finished_at = Some(now());
             job.again = is_worth_another_try(&store, job);
+            if asked {
+                job.state = JobState::Cancelled;
+                job.error = Some("Remotarium closed before you answered.".into());
+            }
             store.save_job(job)?;
             note_run(&store, job);
             store.count(job)?;
-            if job.spec.scheduled {
+            if job.spec.scheduled && !asked {
                 cut_off.push(job.id);
             }
         }
@@ -351,6 +381,7 @@ impl JobManager {
                 jobs,
                 stops: HashMap::new(),
                 consents: HashMap::new(),
+                questions: HashMap::new(),
                 paused: false,
             }),
             changed: watch::Sender::new(0),
@@ -370,6 +401,52 @@ impl JobManager {
     pub fn job(&self, id: JobId) -> Option<Job> {
         self.state().jobs.iter().find(|j| j.id == id).cloned()
     }
+    /// What a job in the state [`JobState::Asking`] wants to know.
+    pub fn question(&self, id: JobId) -> Option<Arc<Question>> {
+        self.state().questions.get(&id).cloned()
+    }
+
+    /// Starts a sync that waits for this answer. It looks once more, and asks again if more
+    /// would be lost by then. [`stop`](Self::stop) is the other answer.
+    pub fn answer(&self, id: JobId, approved: Approved) -> Result<(), SubmitError> {
+        self.withdraw(&self.0.store.tasks()?);
+        let asked = self.job(id).filter(|j| j.state == JobState::Asking);
+        let asked = asked.ok_or(SubmitError::Withdrawn)?;
+        if !asked.spec.is_approved(&approved) {
+            return Err(SubmitError::NotApproved);
+        }
+        self.go_on(id, |standing| Consent::Answer(approved, standing))
+    }
+
+    /// Finds out anew what a sync that waits for an answer would do. It starts by itself if
+    /// nothing would be lost any more.
+    pub fn look_again(&self, id: JobId) -> Result<(), SubmitError> {
+        self.go_on(id, Consent::Standing)
+    }
+
+    fn go_on(&self, id: JobId, with: impl FnOnce(Standing) -> Consent) -> Result<(), SubmitError> {
+        let mut s = self.state();
+        let question = s.questions.remove(&id).ok_or(SubmitError::Withdrawn)?;
+        s.consents.insert(id, with(question.standing.clone()));
+        drop(s);
+        self.update(id, |j| j.state = JobState::Queued);
+        self.pump();
+        Ok(())
+    }
+
+    /// Takes back the questions of tasks that were changed, turned off or removed since.
+    pub(crate) fn withdraw(&self, tasks: &[Task]) {
+        let asked = |j: &Job| {
+            let task = tasks.iter().find(|t| Some(t.id) == j.spec.task);
+            let schedule = task.and_then(|t| t.schedule.as_ref());
+            !schedule.is_some_and(|s| s.on && s.covers(&j.spec))
+        };
+        let jobs = self.jobs().into_iter();
+        for j in jobs.filter(|j| j.state == JobState::Asking && asked(j)) {
+            self.stop(j.id);
+        }
+    }
+
     /// Scheduled runs that did not finish before the app closed. Nobody was told yet.
     pub fn cut_off(&self) -> &[JobId] {
         &self.0.cut_off
@@ -500,12 +577,14 @@ impl JobManager {
             stop.send_replace(true);
             return;
         }
-        let queued = |j: &&mut Job| j.id == id && j.state == JobState::Queued;
-        if let Some(job) = s.jobs.iter_mut().find(queued) {
+        let waits = [JobState::Queued, JobState::Asking];
+        let waiting = |j: &&mut Job| j.id == id && waits.contains(&j.state);
+        if let Some(job) = s.jobs.iter_mut().find(waiting) {
             job.state = JobState::Cancelled;
             job.finished_at = Some(now());
             let job = job.clone();
             s.consents.remove(&id);
+            s.questions.remove(&id);
             drop(s);
             self.saved(&job);
             self.touch();
@@ -583,9 +662,18 @@ impl JobManager {
             s.stops.insert(id, tx);
             let this = self.clone();
             self.0.runtime.spawn(async move {
-                let end = this.run(id, &spec, consent, rx).await;
-                this.state().stops.remove(&id);
+                let mut end = this.run(id, &spec, consent, rx).await;
+                let mut s = this.state();
+                s.stops.remove(&id);
+                let asks = end.asks.take();
+                let is_asking = asks.is_some();
+                s.questions.extend(asks.map(|q| (id, Arc::new(*q))));
+                drop(s);
                 this.update(id, |j| {
+                    if is_asking {
+                        j.state = JobState::Asking;
+                        return;
+                    }
                     j.state = end.state;
                     j.error = end.error;
                     j.failures = end.failures;
@@ -625,7 +713,7 @@ impl JobManager {
         }
 
         let (spec, guard) = tokio::select! {
-            r = self.check_again(spec, consent) => match r {
+            r = self.check_again(id, spec, consent) => match r {
                 Ok(g) => g,
                 Err(end) => return end,
             },
@@ -690,7 +778,12 @@ impl JobManager {
 
     /// Makes sure that the job still destroys nothing beyond what was agreed to.
     /// Returns it without the chosen files that its filters exclude.
-    async fn check_again(&self, spec: &JobSpec, consent: Consent) -> Result<(JobSpec, Guard), End> {
+    async fn check_again(
+        &self,
+        id: JobId,
+        spec: &JobSpec,
+        consent: Consent,
+    ) -> Result<(JobSpec, Guard), End> {
         let request = match self.request(&spec.options).await {
             Err(OptionError::Rclone(RcError::Connection(_))) => return Err(End::interrupted()),
             r => r.map_err(|e| End::new(JobState::Failed, &e.to_string()))?,
@@ -716,7 +809,7 @@ impl JobManager {
         match consent {
             // Copies again rather than trust that two files are the same.
             Consent::Unchecked => guard.copy_all = spec.kind == JobKind::Move,
-            Consent::Standing(s) if s.places != spec.places => {
+            Consent::Standing(s) | Consent::Answer(_, s) if s.places != spec.places => {
                 return Err(failed(
                     "A remote of this task was changed after its schedule was made, or another \
                      rclone configuration is in use. Open the schedule and save it again."
@@ -735,8 +828,29 @@ impl JobManager {
                     None => guard.request.1.clone(),
                 };
                 let why = too_much(client, &spec, &filter, &now, standing.max_delete);
-                if let Some(why) = why.await.map_err(lost)? {
+                let why = why.await.map_err(lost)?;
+                self.update(id, |j| j.plan = Some(now.tally()));
+                // A first run is agreed to by hand, with all that it says about it.
+                if standing.ask && !now.first && now.is_risky() {
+                    let why = why.map(|w| w.replace(BY_HAND, ""));
+                    return Err(End::asks(now, why, standing));
+                }
+                if let Some(why) = why {
                     return Err(failed(format!("{why} Nothing was changed.")));
+                }
+                guard.max_delete = Some(now.deletes.len());
+                guard.drastic = now.drastic;
+            }
+            Consent::Answer(approved, standing) => {
+                let Action::Sync { preview, .. } = approved.action() else {
+                    return Err(failed("this sync was not confirmed".into()));
+                };
+                let now = preview::dry_run(rclone, client, &spec).await;
+                let now = now.map_err(check)?;
+                self.update(id, |j| j.plan = Some(now.tally()));
+                if !preview.covers(&now) {
+                    let why = "The folders changed since you looked, so please look again.";
+                    return Err(End::asks(now, Some(why.into()), standing));
                 }
                 guard.max_delete = Some(now.deletes.len());
                 guard.drastic = now.drastic;
@@ -832,6 +946,7 @@ impl JobManager {
             }
         }
         End {
+            asks: None,
             state: JobState::Failed,
             error: Some(error),
             failures,
@@ -841,6 +956,8 @@ impl JobManager {
 }
 
 struct End {
+    /// It has not ended, but wants to know something first.
+    asks: Option<Box<Question>>,
     state: JobState,
     error: Option<String>,
     failures: Vec<Failure>,
@@ -864,6 +981,7 @@ struct Guard {
 impl End {
     fn new(state: JobState, error: &str) -> Self {
         Self {
+            asks: None,
             state,
             error: (!error.is_empty()).then(|| error.to_owned()),
             failures: vec![],
@@ -872,6 +990,16 @@ impl End {
     }
     fn cancelled() -> Self {
         Self::new(JobState::Cancelled, "")
+    }
+    fn asks(preview: Preview, warning: Option<String>, standing: Standing) -> Self {
+        let mut end = Self::new(JobState::Asking, "");
+        end.asks = Some(Box::new(Question {
+            preview,
+            warning,
+            at: now(),
+            standing,
+        }));
+        end
     }
     fn interrupted() -> Self {
         Self::new(
@@ -899,6 +1027,8 @@ async fn keep_limit(inner: std::sync::Weak<Inner>) {
     }
 }
 
+const BY_HAND: &str = " Run the task yourself if that is right.";
+
 /// Why a sync should not run while nobody watches, if there is a reason.
 async fn too_much(
     client: &Client,
@@ -920,9 +1050,8 @@ async fn too_much(
     if deletes == 0 {
         // Usual in a small folder. In a large one something is wrong, such as a virus.
         let changed = now.copies.len() + now.back.len();
-        let why = "Every file on one side changed, which is unusual. Run the task yourself if \
-                   that is right.";
-        return Ok((now.drastic && changed > limit).then(|| why.into()));
+        let why = "Every file on one side changed, which is unusual.";
+        return Ok((now.drastic && changed > limit).then(|| format!("{why}{BY_HAND}")));
     }
     if spec.kind == JobKind::Sync && preview::count(client, &spec.from, filter).await?.0 == 0 {
         let from = spec.from.display();
@@ -933,9 +1062,8 @@ async fn too_much(
         // A source that is only half there looks like this.
         most |= !gone.is_empty() && gone.len() * 2 > preview::count(client, at, filter).await?.1;
     }
-    let why = "It would delete more than half of the files in a folder. Run the task yourself \
-               if that is right.";
-    Ok(most.then(|| why.into()))
+    let why = "It would delete more than half of the files in a folder.";
+    Ok(most.then(|| format!("{why}{BY_HAND}")))
 }
 
 /// Whether a scheduled run ended for a reason that may be gone in a few minutes.
@@ -997,7 +1125,9 @@ fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
 /// The oldest waiting job that touches nothing an earlier unfinished job is working on.
 fn next(jobs: &[Job]) -> Option<JobId> {
     let mut busy = Touched::default();
-    for job in jobs.iter().rev().filter(|j| !j.state.is_finished()) {
+    // One that waits for an answer looks again before it does anything.
+    let open = |j: &&Job| !j.state.is_finished() && j.state != JobState::Asking;
+    for job in jobs.iter().rev().filter(open) {
         let mine = Touched::by(&job.spec);
         if job.state == JobState::Queued && !busy.clashes(&mine) {
             return Some(job.id);
