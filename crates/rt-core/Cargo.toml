@@ -16,7 +16,7 @@ argon2 = "0.6"
 chacha20poly1305 = "0.11"
 getrandom = "0.4"
 croner.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["serde"] }
 tempfile.workspace = true
 dirs = "7"
 sha2 = "0.11"
@@ -27,10 +27,16 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # An Android app brings rclone along, and keeps secrets in its private folder.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 base64 = "0.22"
+gethostname = "1"
 keyring = "4"
 libloading = "0.9"
+# Finds other Remotariums in the same network.
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 notify = "9"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

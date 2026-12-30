@@ -60,6 +60,23 @@ const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// The usual port, so that it looks the same every time.
 const PORT: u16 = 47_620;
 
+/// Twelve letters. Nobody guesses them in a lifetime.
+pub(crate) fn new_code() -> Result<String, HandoverError> {
+    let mut b = [0u8; 12];
+    getrandom::fill(&mut b).map_err(|_| HandoverError::Random)?;
+    let letters = b.iter().map(|b| LETTERS[(b % 32) as usize] as char);
+    Ok(letters.collect())
+}
+/// `ABCD-EFGH-JKLM`
+pub(crate) fn spelled(code: &str) -> String {
+    [&code[..4], &code[4..8], &code[8..]].join("-")
+}
+/// The code itself, however a person typed it.
+pub(crate) fn typed(code: &str) -> String {
+    let letters = code.chars().filter(char::is_ascii_alphanumeric);
+    letters.collect::<String>().to_ascii_uppercase()
+}
+
 /// The chosen remotes with those that they are built on.
 pub fn pack(all: &Remotes, names: &[String]) -> Result<Remotes, HandoverError> {
     let texts: Vec<_> = names.iter().map(|n| format!("{n}:")).collect();
@@ -116,18 +133,13 @@ impl Receiver {
             Ok(l) => l,
             Err(_) => at(0).await?,
         };
-        let mut b = [0u8; 12];
-        getrandom::fill(&mut b).map_err(|_| HandoverError::Random)?;
-        let code = b.iter().map(|b| LETTERS[(b % 32) as usize] as char);
-        Ok(Self {
-            listener,
-            code: code.collect(),
-        })
+        let code = new_code()?;
+        Ok(Self { listener, code })
     }
 
     /// `ABCD-EFGH-JKLM`
     pub fn code(&self) -> String {
-        [&self.code[..4], &self.code[4..8], &self.code[8..]].join("-")
+        spelled(&self.code)
     }
 
     pub fn port(&self) -> u16 {
@@ -247,8 +259,7 @@ async fn cipher(code: &str, salt: &[u8]) -> Result<ChaCha20Poly1305, HandoverErr
 /// Sends remotes to a [`Receiver`]. `code` as it is typed.
 pub async fn send(address: &str, code: &str, remotes: Remotes) -> Result<(), HandoverError> {
     let address: SocketAddr = address.trim().parse().map_err(|_| HandoverError::Address)?;
-    let code: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
-    let code = code.to_ascii_uppercase();
+    let code = typed(code);
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|_| HandoverError::Random)?;
     let cipher = cipher(&code, &salt).await?;

@@ -15,6 +15,8 @@ pub mod import;
 #[cfg(not(target_os = "android"))]
 pub mod installer;
 pub mod jobs;
+#[cfg(not(target_os = "android"))]
+pub mod link;
 pub mod live;
 pub mod location;
 pub mod mounts;
