@@ -6,10 +6,11 @@ use crate::{
     theme::{Tokens, regular, semibold, solid},
 };
 use eframe::egui::{
-    Align, Align2, Area, Color32, Context, Frame, Id, Label, Layout, Margin, Order, RichText,
-    ScrollArea, Sense, Shadow, Ui, text::LayoutJob, vec2,
+    Align, Align2, Area, Color32, Context, Frame, Id, Label, Layout, Margin, Order, RichText, Role,
+    ScrollArea, Sense, Shadow, StrokeKind, Ui, WidgetInfo, text::LayoutJob, vec2,
 };
 use egui_phosphor::regular as icon;
+use rt_core::jobs::JobId;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -19,6 +20,8 @@ pub struct Note {
     pub bad: bool,
     /// In seconds since 1970.
     pub at: i64,
+    /// The waiting sync that a click opens.
+    pub asks: Option<JobId>,
 }
 
 const WIDTH: f32 = 340.0;
@@ -61,6 +64,7 @@ pub fn list(ui: &mut Ui, s: &mut State) {
             return;
         }
         let today = s.now().date();
+        let mut open = None;
         ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
             for (i, n) in s.recent.iter().enumerate() {
                 if i > 0 {
@@ -71,19 +75,36 @@ pub fn list(ui: &mut Ui, s: &mut State) {
                 }
                 let (day, time) = format::day_and_time(n.at, today);
                 let around = Frame::new().inner_margin(Margin::symmetric(8, 10));
-                around.show(ui, |ui| {
+                let r = around.show(ui, |ui| {
+                    ui.set_width(WIDTH - 16.0);
                     entry(ui, t, n, Some(format!("{day}, {time}")), WIDTH - 16.0);
                 });
+                let Some(job) = n.asks else { continue };
+                let r = ui.interact(r.response.rect, ui.scope_id().with(i), Sense::click());
+                r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "See changes"));
+                if r.hovered() || r.has_focus() {
+                    let edge = (1.0, t.accent);
+                    let inside = StrokeKind::Inside;
+                    ui.painter().rect_stroke(r.rect, 12, edge, inside);
+                }
+                if r.clicked() {
+                    open = Some(job);
+                }
             }
         });
+        if let Some(job) = open {
+            ui.close();
+            s.open_question(job);
+        }
     });
 }
 
 /// The picture, the text next to it, and when it was.
 fn entry(ui: &mut Ui, t: Tokens, n: &Note, when: Option<String>, width: f32) {
-    let (glyph, color) = match n.bad {
-        true => (icon::WARNING, t.danger),
-        false => (icon::INFO, t.accent),
+    let (glyph, color) = match n {
+        n if n.bad => (icon::WARNING, t.danger),
+        n if n.asks.is_some() => (icon::HAND, t.warn),
+        _ => (icon::INFO, t.accent),
     };
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(12.0, 3.0);
@@ -181,10 +202,31 @@ impl State {
 
     fn say(&mut self, text: String, bad: bool) {
         let at = jiff::Timestamp::now().as_second();
-        let note = Note { text, bad, at };
-        self.recent.push_front(note.clone());
+        let note = Note {
+            text,
+            bad,
+            at,
+            asks: None,
+        };
+        self.keep(note.clone());
+        self.notice = Some((note, Instant::now()));
+    }
+
+    /// Only behind the bell, for a question that comes up by itself.
+    pub(crate) fn remember_question(&mut self, text: String, job: JobId) {
+        // It asks anew after a second look.
+        self.recent.retain(|n| n.asks != Some(job));
+        self.keep(Note {
+            text,
+            bad: false,
+            at: jiff::Timestamp::now().as_second(),
+            asks: Some(job),
+        });
+    }
+
+    fn keep(&mut self, note: Note) {
+        self.recent.push_front(note);
         self.recent.truncate(20);
         self.unread = true;
-        self.notice = Some((note, Instant::now()));
     }
 }

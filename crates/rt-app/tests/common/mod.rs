@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use eframe::egui::Theme;
 use egui_kittest::Harness;
-use remotarium_app::{App, backend::Core, peek::Found};
+use remotarium_app::{App, backend::Core, desktop::notify::News, peek::Found};
 use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
@@ -11,7 +11,7 @@ use rt_core::{
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -40,6 +40,24 @@ pub fn harness(theme: Theme, app: impl FnOnce(&eframe::egui::Context) -> App + '
         });
     h.step();
     h
+}
+
+/// What the system would show from now on.
+pub fn told(h: &mut Ui) -> Arc<Mutex<Vec<News>>> {
+    let told = Arc::new(Mutex::new(vec![]));
+    let list = told.clone();
+    let note = move |n| list.lock().unwrap().push(n);
+    h.state_mut().state.desktop.notify = Some(Box::new(note));
+    told
+}
+/// Those messages in one line each.
+pub fn texts(told: &Arc<Mutex<Vec<News>>>) -> Vec<String> {
+    let all = told.lock().unwrap();
+    let line = |n: &News| match n {
+        News::Show(m) => Some(format!("{}: {}", m.title, m.body)),
+        _ => None,
+    };
+    all.iter().filter_map(line).collect()
 }
 
 /// Draws frames until `ok`, as background work comes in.

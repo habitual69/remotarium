@@ -2,7 +2,7 @@
 use crate::widgets::glass::tile;
 use crate::{
     format,
-    screens::shell::{icon_button, progress},
+    screens::shell::{icon_button, primary_button, progress},
     state::{State, advice, job_title, sentence},
     theme::{CONTROL, RADIUS, Tokens, regular, semibold},
 };
@@ -39,6 +39,7 @@ pub fn show(ui: &mut Ui, s: &mut State, job: &Job) {
     let running = matches!(job.state, JobState::Running | JobState::Starting);
     let (glyph, tint) = match job.state {
         JobState::Queued => (icon::CLOCK, t.muted),
+        JobState::Asking => (icon::HAND, t.warn),
         JobState::Starting | JobState::Running => (icon::ARROW_RIGHT, t.accent),
         JobState::Succeeded => (icon::CHECK_CIRCLE, t.good),
         JobState::Failed => (icon::WARNING_CIRCLE, t.danger),
@@ -87,6 +88,15 @@ fn actions(ui: &mut Ui, s: &mut State, job: &Job) {
         }
         JobState::Starting | JobState::Running => {
             if icon_button(ui, icon::X, "Stop this transfer").clicked() {
+                jobs.stop(job.id);
+            }
+        }
+        JobState::Asking => {
+            if primary_button(ui, "See changes").clicked() {
+                s.open_question(job.id);
+            }
+            let tip = "Nothing changes. It asks again after the next change.";
+            if ui.button("Not now").on_hover_text(tip).clicked() {
                 jobs.stop(job.id);
             }
         }
@@ -180,6 +190,11 @@ fn note(ui: &mut Ui, s: &State, job: &Job, tint: Color32, t: Tokens) {
         .map_or(String::new(), |t| format::date_time(t as i64));
     let (text, color) = match job.state {
         JobState::Queued => return,
+        JobState::Asking => {
+            let question = s.core().and_then(|c| c.jobs.question(job.id));
+            let Some(q) = question else { return };
+            (State::question_text(&q), tint)
+        }
         JobState::Succeeded if !job.left.is_empty() => {
             let n = format::count(job.left.len(), "item");
             let text = "stayed where it was, because the destination has files with the same name";

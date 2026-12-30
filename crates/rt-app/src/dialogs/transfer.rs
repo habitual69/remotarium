@@ -1,6 +1,6 @@
 //! Dialogs about transfers: starting one, syncing, and saving one as a task.
 use super::{
-    Done, buttons, choose, limit_box, list, problem, risk, row, schedule::unasked, times::Times,
+    Done, buttons, choose, consent, limit_box, list, problem, row, schedule::unasked, times::Times,
     title,
 };
 use crate::widgets::glass::{picks, radio};
@@ -14,6 +14,7 @@ use crate::{
     theme::{Tokens, semibold},
     transfers::Start,
     widgets::{
+        changes::{self, Shown},
         option_form::{dropdown, error_text, input},
         place_field::{Want, place},
         transfer_options::Draft,
@@ -50,7 +51,7 @@ pub struct Transfer {
     /// The finished job this one continues.
     pub old: Option<JobId>,
     pub check: Check,
-    pub preview: Option<Result<Preview, String>>,
+    pub preview: Option<Result<Shown, String>>,
     /// The options that `check` is about.
     pub checked: Options,
     /// Conflicts the person has already agreed to.
@@ -95,7 +96,7 @@ type Checked = (Options, Existing, Prefer);
 
 pub struct Sync {
     pub spec: JobSpec,
-    pub preview: Option<Result<Preview, String>>,
+    pub preview: Option<Result<Shown, String>>,
     /// What `preview` is about.
     pub checked: Checked,
     pub typed: String,
@@ -197,6 +198,12 @@ impl Edit {
         let mut e = Self::new(task, now);
         (e.from, e.to) = Default::default();
         e
+    }
+
+    /// Changes on either side come to the other one, and nothing exists only to be deleted.
+    pub fn turn_two_way(&mut self) {
+        self.task.spec.kind = JobKind::TwoWay;
+        self.task.spec.existing = Existing::Overwrite;
     }
 
     /// The task as filled in, or what is wrong with it.
@@ -310,9 +317,11 @@ fn found(ui: &mut Ui, d: &mut Transfer) -> bool {
             existing(ui, &mut d.spec);
         }
         Check::Found(c) => {
-            let shown = d.preview.as_ref().filter(|_| !changed);
+            let shown = d.preview.as_mut().filter(|_| !changed);
             match shown {
-                Some(Ok(p)) => changes(ui, p, &d.spec),
+                Some(Ok(p)) => {
+                    changes::show(ui, p, &d.spec);
+                }
                 Some(Err(e)) => problem(ui, "There is no preview.", e),
                 None if c.is_empty() => {
                     let text = "Nothing at the destination will be replaced.";
@@ -341,7 +350,9 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
         title(ui, &format!("Sync {}?", d.spec.from.name()));
     }
     let changed = d.changed();
+    let mut keep = false;
     let (ok, ready, valid) = scrolled(ui, 60.0, |ui| {
+        changes::route(ui, &d.spec);
         // Without a preview nothing can be approved yet, but the risk is the same.
         let known = d.preview.as_ref().and_then(|p| p.as_ref().ok());
         let first = known.is_some_and(|p| p.first);
@@ -349,12 +360,12 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
             first,
             ..Default::default()
         });
-        let ok = risk(ui, &action, &mut d.typed, false);
+        let ok = consent(ui, &action, &mut d.typed);
         let mut ready = false;
         if both {
             prefer(ui, &mut d.spec, first);
         }
-        match &d.preview {
+        match &mut d.preview {
             None => loader::line(ui, loader::Kind::Chase, "Checking what would change…"),
             Some(_) if changed => {
                 ui.label("The options changed. Look at what this sync would do now.");
@@ -362,7 +373,7 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
             Some(Err(e)) => problem(ui, "This could not be checked, so it can't start.", e),
             Some(Ok(p)) => {
                 ready = true;
-                changes(ui, p, &d.spec);
+                keep = changes::show(ui, p, &d.spec);
             }
         }
         ui.add_space(6.0);
@@ -372,6 +383,9 @@ pub(super) fn sync(ui: &mut Ui, d: &mut Sync) -> Done {
     });
     if let Some(done) = extras(ui, valid, false) {
         return done;
+    }
+    if keep {
+        return Done::TwoWay;
     }
     if changed && d.preview.is_some() {
         let done = buttons(ui, |ui| {
@@ -467,104 +481,6 @@ fn prefer(ui: &mut Ui, spec: &mut JobSpec, first: bool) {
     };
     ui.label(RichText::new(text).color(t.muted));
     ui.add_space(6.0);
-}
-
-/// What a two-way sync does on each side.
-fn both_changes(ui: &mut Ui, p: &Preview, spec: &JobSpec) {
-    let t = Tokens::of(ui);
-    let head = |ui: &mut Ui, text: String, color| {
-        ui.label(RichText::new(text).font(semibold(14.0)).color(color));
-    };
-    let nothing = [&p.copies, &p.deletes, &p.back, &p.back_deletes, &p.both];
-    if nothing.iter().all(|l| l.is_empty()) {
-        ui.label("Both folders are the same already.");
-        return;
-    }
-    if p.drastic {
-        let text = "Every file changed, or more than half are deleted. Look at the lists before you go on.";
-        head(ui, text.into(), t.danger);
-    }
-    for (id, place, copies, deletes) in [
-        ("to", &spec.to, &p.copies, &p.deletes),
-        ("from", &spec.from, &p.back, &p.back_deletes),
-    ] {
-        if copies.is_empty() && deletes.is_empty() {
-            continue;
-        }
-        head(ui, format!("In {}", place.display()), t.text);
-        if !copies.is_empty() {
-            let n = format::count(copies.len(), "file");
-            ui.label(format!("Add or replace {n}:"));
-            list(ui, &format!("{id}_copies"), copies.len(), |i| {
-                copies[i].clone()
-            });
-        }
-        if !deletes.is_empty() {
-            let n = format::count(deletes.len(), "item");
-            ui.label(RichText::new(format!("Delete {n}:")).color(t.danger));
-            list(ui, &format!("{id}_deletes"), deletes.len(), |i| {
-                deletes[i].clone()
-            });
-        }
-    }
-    if !p.both.is_empty() {
-        let n = format::count(p.both.len(), "file");
-        head(ui, format!("Changed on both sides: {n}"), t.warn);
-        list(ui, "both", p.both.len(), |i| p.both[i].clone());
-    }
-    replaces(ui, p);
-}
-
-/// Losing newer work matters most, so it comes first.
-fn replaces(ui: &mut Ui, p: &Preview) {
-    if p.replaces.is_empty() {
-        return;
-    }
-    let t = Tokens::of(ui);
-    let n = format::count(p.replaces.len(), "file");
-    let text = RichText::new(format!("Replace {n}:"));
-    ui.label(text.font(semibold(14.0)).color(t.warn));
-    let (newer, older): (Vec<_>, Vec<_>) = p.replaces.iter().partition(|c| c.loses_newer());
-    if !newer.is_empty() {
-        let n = format::count(newer.len(), "file");
-        ui.label(format!(
-            "{n} at the destination would be replaced by an older one."
-        ));
-    }
-    let all: Vec<_> = newer.into_iter().chain(older).collect();
-    list(ui, "replaces", all.len(), |i| replaced(all[i]));
-}
-
-pub(super) fn changes(ui: &mut Ui, p: &Preview, spec: &JobSpec) {
-    if spec.kind == JobKind::TwoWay {
-        return both_changes(ui, p, spec);
-    }
-    let sync = spec.kind == JobKind::Sync;
-    let t = Tokens::of(ui);
-    let new = p.copies.len().saturating_sub(p.replaces.len());
-    let head = |ui: &mut Ui, text: String, color| {
-        ui.label(RichText::new(text).font(semibold(14.0)).color(color));
-    };
-    ui.label(format!(
-        "Copy {} in all, {}. {} of them new.",
-        format::count(p.copies.len(), "file"),
-        format::size(p.copy_bytes),
-        new
-    ));
-    if !p.copies.is_empty() {
-        ui.collapsing("Show these files", |ui| {
-            list(ui, "copies", p.copies.len(), |i| p.copies[i].clone());
-        });
-    }
-    replaces(ui, p);
-    if !sync {
-    } else if p.deletes.is_empty() {
-        ui.label("Nothing will be deleted.");
-    } else {
-        let n = format::count(p.deletes.len(), "item");
-        head(ui, format!("Delete {n}:"), t.danger);
-        list(ui, "deletes", p.deletes.len(), |i| p.deletes[i].clone());
-    }
 }
 
 /// Two lines: the file, and what changes about it.
@@ -745,7 +661,7 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
     let all = [
         (JobKind::Copy, icon::COPY, "Copy"),
         (JobKind::Move, icon::ARROW_RIGHT, "Move"),
-        (JobKind::Sync, icon::ARROWS_CLOCKWISE, "Sync"),
+        (JobKind::Sync, icon::ARROW_LINE_RIGHT, "One-way sync"),
         (JobKind::TwoWay, icon::ARROWS_LEFT_RIGHT, "Two-way sync"),
     ];
     // A sync always covers a whole folder.
@@ -773,16 +689,24 @@ fn filling(ui: &mut Ui, d: &mut Edit, from: &Folders, now: &ZonedDateTime) {
     let names: Vec<_> = spec.items.iter().map(|i| i.name.as_str()).collect();
     let what = match (&names[..], spec.kind) {
         ([], JobKind::Sync) if d.times.by_itself() => {
-            "Each run makes “To” identical to “From”. You see what that changes first.".into()
+            "Each run makes “To” identical to “From”. Files that exist only in “To” are deleted, \
+             also new ones. You see what that changes first."
+                .into()
         }
         ([], JobKind::TwoWay) if d.times.by_itself() => {
-            "Each run makes changes on either side on the other one. You see them first.".into()
+            "New, changed and deleted files on either side come to the other one, on each run. \
+             You see what that changes first."
+                .into()
         }
         ([], JobKind::Sync) => {
-            "Makes “To” identical to “From”, and shows what it would change first.".into()
+            "Makes “To” identical to “From”. Files that exist only in “To” are deleted, also new \
+             ones. You see what that changes first."
+                .into()
         }
         ([], JobKind::TwoWay) => {
-            "Makes changes on either side on the other one, and shows them first.".into()
+            "New, changed and deleted files on either side come to the other one. You see what \
+             that changes first."
+                .into()
         }
         ([], _) => "Everything inside “From” goes into “To”.".into(),
         (names, _) => format!("Only: {}", names.join(", ")),

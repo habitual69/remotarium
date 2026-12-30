@@ -12,6 +12,7 @@ use crate::{
         transfer_options::Draft,
     },
 };
+use asking::Asking;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, Frame, Id, Key, Layout, Margin, Modal, Rect,
     RichText, ScrollArea, Sense, Shadow, TextEdit, Ui, pos2,
@@ -39,6 +40,7 @@ pub use command::Question;
 pub use encrypt::Encrypt;
 pub use handover::Handover;
 
+pub mod asking;
 pub mod command;
 pub mod download;
 pub mod encrypt;
@@ -69,6 +71,8 @@ pub enum Dialog {
     },
     Transfer(Box<Transfer>),
     Sync(Box<Sync>),
+    /// A sync that started by itself and waits for an answer.
+    Asking(Box<Asking>),
     /// Creating or changing a saved task.
     Task(Box<Edit>),
     RemoveTask {
@@ -206,6 +210,12 @@ enum Done {
     Delete,
     Transfer,
     Sync,
+    /// To a sync that waits for it.
+    Answer(bool),
+    CheckAgain,
+    EditTask,
+    /// Instead of a sync that deletes files.
+    TwoWay,
     /// See what would happen, before starting.
     Preview,
     SaveAs,
@@ -289,10 +299,19 @@ pub fn show(ctx: &Context, s: &mut State) {
             bottom: 0,
         });
     let now = s.pretend_now.clone().unwrap_or_else(ZonedDateTime::now);
+    let wide = match dialog {
+        // Lists of files, and forms with many choices.
+        Dialog::Transfer(_)
+        | Dialog::Sync(_)
+        | Dialog::Asking(_)
+        | Dialog::Schedule(_)
+        | Dialog::Task(_) => 600.0,
+        _ => 540.0,
+    };
     let modal = Modal::new(Id::unique("modal"))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(540.0);
+            ui.set_width(wide);
             ui.push_id(s.dialog_id, |ui| body(ui, dialog, &s.folders, first, &now))
                 .inner
         });
@@ -327,6 +346,10 @@ fn apply(s: &mut State, done: Done) {
         }
         Done::Transfer => s.start_transfer(),
         Done::Preview => s.preview(),
+        Done::Answer(yes) => s.answer_dialog(yes),
+        Done::CheckAgain => s.check_question_again(),
+        Done::EditTask => s.edit_asking_task(),
+        Done::TwoWay => s.make_two_way(),
         Done::SaveTask { run } => s.save_task(run),
         Done::Encrypt => s.encrypt(),
         Done::Handover => s.hand_over(),
@@ -386,7 +409,8 @@ fn apply(s: &mut State, done: Done) {
                 Dialog::Sync(d) => {
                     let d = *d;
                     if let Some(Ok(preview)) = d.preview
-                        && let Ok(approved) = d.spec.sync_action(preview).approve(&d.typed)
+                        && let action = d.spec.sync_action(preview.into())
+                        && let Ok(approved) = action.approve(&d.typed)
                     {
                         s.submit(d.spec, Consent::Sync(approved), None);
                     }
@@ -498,6 +522,7 @@ fn body(
         }
         Dialog::Transfer(d) => transfer::transfer(ui, d),
         Dialog::Sync(d) => transfer::sync(ui, d),
+        Dialog::Asking(d) => asking::show(ui, d),
         Dialog::Task(d) => transfer::edit(ui, d, folders, first, now),
         Dialog::Import(found) => transfer::import(ui, found),
         Dialog::Command(d) => command::show(ui, d, first),
@@ -772,6 +797,17 @@ fn risk(ui: &mut Ui, action: &Action, typed: &mut String, focus: bool) -> bool {
             edit.labelled_by(label.id);
             *typed == name
         }
+    }
+}
+
+/// The same where the folders are shown already.
+fn consent(ui: &mut Ui, action: &Action, typed: &mut String) -> bool {
+    match action.risk() {
+        Risk::Confirm { note, .. } => {
+            ui.label(RichText::new(note).color(Tokens::of(ui).muted));
+            true
+        }
+        Risk::TypeName { .. } => risk(ui, action, typed, false),
     }
 }
 

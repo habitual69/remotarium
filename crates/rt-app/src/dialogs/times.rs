@@ -14,7 +14,7 @@ use jiff::{ZonedDateTime, civil::Date};
 use rt_core::{
     jobs::{JobKind, JobSpec},
     location::Location,
-    schedule::{Clock, Schedule, WEEKDAYS, When, next_from},
+    schedule::{Clock, Look, Schedule, WEEKDAYS, When, next_from},
     tasks::Task,
     watching::sides,
 };
@@ -61,7 +61,7 @@ pub struct Times {
     minutes: u8,
     custom: String,
     /// How often to look for changes in cloud storage.
-    look: u8,
+    look: Look,
     /// Whether it runs on changes already, so saving it starts nothing.
     follows: bool,
 }
@@ -88,7 +88,7 @@ impl Times {
             hours: 6,
             minutes: 30,
             custom: "0 20 * * *".into(),
-            look: 5,
+            look: Look::Soon,
             follows: false,
         };
         if date == now.date() && now.hour() >= 20 {
@@ -105,7 +105,7 @@ impl Times {
     pub fn of_task(task: &Task, now: &ZonedDateTime) -> Self {
         let live = task.schedule.as_ref().filter(|s| s.is_live(now));
         let mut t = match live {
-            Some(s) => Self::of(s, now),
+            Some(s) => Self::of(s, &task.spec, now),
             None => Self::once(now.date(), now),
         };
         if live.is_none() {
@@ -115,7 +115,7 @@ impl Times {
         t
     }
 
-    pub fn of(schedule: &Schedule, now: &ZonedDateTime) -> Self {
+    pub fn of(schedule: &Schedule, spec: &JobSpec, now: &ZonedDateTime) -> Self {
         let mut t = Self::daily(now);
         t.date = schedule.starts().unwrap_or(t.date).max(t.date);
         t.follow();
@@ -146,8 +146,12 @@ impl Times {
                 (t.shape, t.day) = (Shape::Monthly, day);
                 Some(c)
             }
-            When::Changes(n) => {
-                (t.shape, t.look, t.follows) = (Shape::Changes, n, schedule.on);
+            When::Changes(look) => {
+                (t.shape, t.follows) = (Shape::Changes, schedule.on);
+                // Nobody chose how often as long as only this computer was followed.
+                if sides(spec).iter().any(|s| !s.is_local()) {
+                    t.look = look;
+                }
                 t.custom = "0 20 * * *".into();
                 None
             }
@@ -357,21 +361,31 @@ impl Times {
         ui.label(RichText::new(text).color(t.muted));
         if cloud {
             ui.horizontal(|ui| {
-                let label = ui.label("Look for changes every");
-                let name = |n: u8| match n {
-                    1 => "minute".to_owned(),
-                    n => format!("{n} minutes"),
+                let label = ui.label("Look for changes in the cloud");
+                let name = |look: Look| match look {
+                    Look::Soon => "As soon as possible".to_owned(),
+                    Look::Minutes(1) => "Every minute".to_owned(),
+                    Look::Minutes(n) => format!("Every {n} minutes"),
                 };
                 let list = dropdown("look", name(self.look)).show_ui(ui, |ui| {
-                    for n in [1, 2, 5, 10, 15, 30, 60] {
-                        ui.selectable_value(&mut self.look, n, name(n));
+                    let times = [1, 2, 5, 10, 15, 30, 60].map(Look::Minutes);
+                    for look in [Look::Soon].into_iter().chain(times) {
+                        ui.selectable_value(&mut self.look, look, name(look));
                     }
                 });
                 list.response.labelled_by(label.id);
             });
-            let mut text = "Cloud storage can't tell when files change, so Remotarium lists the \
-                            folder that often. Choose a longer time for very large folders."
-                .to_owned();
+            let mut text = match self.look {
+                Look::Soon => {
+                    "Cloud storage can't tell when files change, so Remotarium lists the folder \
+                     every few seconds. It does so less often where that takes long or costs money."
+                }
+                Look::Minutes(_) => {
+                    "Cloud storage can't tell when files change, so Remotarium lists the folder \
+                     that often."
+                }
+            }
+            .to_owned();
             if here {
                 text.push_str(" Changes on this computer are noticed at once.");
             }
@@ -498,7 +512,7 @@ mod tests {
     fn running_on_changes_needs_no_time() {
         let mut t = Times::once(date(2026, 12, 25), &at(25, 12));
         (t.shape, t.clock) = (Shape::Changes, "never".into());
-        assert_eq!(t.when().unwrap().cron(), "changes/5");
+        assert_eq!(t.when().unwrap().cron(), "changes/auto");
         assert!(t.check(&at(25, 12)).is_ok());
         assert_eq!(t.text(&at(25, 12)), "Whenever the folder changes");
         // It can wait for a day, too.

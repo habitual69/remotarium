@@ -1,7 +1,7 @@
 //! The window: startup, the frame around every screen, and shutdown.
 use crate::{
     backend::{Core, Tasks, Update},
-    desktop::{Desktop, instance::Instance, login, notify, tray::Tray},
+    desktop::{Desktop, busy, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
     leaving,
     motion::{self, Moves, swap},
@@ -71,7 +71,12 @@ impl App {
         app.tray = Tray::new(&tasks);
         app.state.desktop = Desktop {
             tray: app.tray.is_some(),
-            notify: Some(Box::new(notify::system(!paths.portable))),
+            notify: Some(notify::system(
+                !paths.portable,
+                &app.state.data,
+                tasks.clone(),
+            )),
+            busy: Some(busy::is_busy),
             // Its place may be a stick that is not there the next time.
             login: login::system().filter(|_| !paths.portable),
         };

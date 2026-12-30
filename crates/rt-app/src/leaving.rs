@@ -1,6 +1,7 @@
 //! Hiding the window, and quitting without leaving anything behind or half done.
 use crate::{
     backend::Core,
+    desktop::notify::News,
     dialogs::Dialog,
     screens::remotes::Editor,
     state::{Phase, State},
@@ -134,6 +135,9 @@ impl State {
             return;
         }
         self.gone.store(true, Ordering::Relaxed);
+        if let Some(notify) = &self.desktop.notify {
+            notify(News::Bye);
+        }
         self.dialog = None;
         let preview = self.end_preview();
         self.hide_window();

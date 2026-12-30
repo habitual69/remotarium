@@ -390,7 +390,7 @@ async fn a_sync_asks_before_something_is_lost() {
     let plan = s.jobs.jobs()[0].plan.unwrap();
     assert_eq!(
         (plan.new, plan.updated, plan.deleted, plan.back),
-        (1, 0, 0, true)
+        (1, 0, 0, 1)
     );
 
     s.delete("src/a.txt");

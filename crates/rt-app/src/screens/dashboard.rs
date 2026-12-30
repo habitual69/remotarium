@@ -509,7 +509,7 @@ fn now(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
         }
     });
 
-    let active = jobs.iter().filter(|j| !j.state.is_finished()).count();
+    let active = jobs.iter().filter(|j| j.state.is_active()).count();
     let (word, color) = match (active, paused) {
         (_, true) => ("Paused", t.warn),
         (0, _) => ("Idle", t.muted),
@@ -858,6 +858,7 @@ fn past(s: &State, jobs: &[Job], today: Date, t: Tokens) -> Vec<Past> {
     let jobs = jobs.iter().map(|job| {
         let (word, color) = match job.state {
             JobState::Queued => ("Waiting", t.muted),
+            JobState::Asking => ("Needs you", t.warn),
             JobState::Starting | JobState::Running => ("Running", t.parts[0]),
             JobState::Succeeded => ("Finished", t.good),
             JobState::Failed => ("Failed", t.danger),
@@ -866,7 +867,7 @@ fn past(s: &State, jobs: &[Job], today: Date, t: Tokens) -> Vec<Past> {
         };
         let (day, time) = match job.finished_at {
             Some(at) => format::day_and_time(at as i64, today),
-            None if job.state.is_finished() => Default::default(),
+            None if !job.state.is_active() => Default::default(),
             None => ("Now".into(), job_row::percent(job_row::fraction(job))),
         };
         Past {

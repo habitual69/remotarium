@@ -238,11 +238,12 @@ pub enum JobState {
 }
 
 impl JobState {
+    /// Whether it runs, or will without anybody's help.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Starting | Self::Running)
+    }
     pub fn is_finished(self) -> bool {
-        !matches!(
-            self,
-            Self::Queued | Self::Starting | Self::Running | Self::Asking
-        )
+        !self.is_active() && self != Self::Asking
     }
 }
 
@@ -266,7 +267,7 @@ pub struct Job {
     /// Ended early for a reason that may pass, and is soon tried again.
     #[serde(default)]
     pub again: bool,
-    /// What a sync found to do, just before it began.
+    /// What a sync that began by itself found to do, just before.
     #[serde(skip)]
     pub plan: Option<Tally>,
 }
@@ -435,7 +436,7 @@ impl JobManager {
     }
 
     /// Takes back the questions of tasks that were changed, turned off or removed since.
-    pub(crate) fn withdraw(&self, tasks: &[Task]) {
+    pub fn withdraw(&self, tasks: &[Task]) {
         let asked = |j: &Job| {
             let task = tasks.iter().find(|t| Some(t.id) == j.spec.task);
             let schedule = task.and_then(|t| t.schedule.as_ref());
@@ -829,7 +830,6 @@ impl JobManager {
                 };
                 let why = too_much(client, &spec, &filter, &now, standing.max_delete);
                 let why = why.await.map_err(lost)?;
-                self.update(id, |j| j.plan = Some(now.tally()));
                 // A first run is agreed to by hand, with all that it says about it.
                 if standing.ask && !now.first && now.is_risky() {
                     let why = why.map(|w| w.replace(BY_HAND, ""));
@@ -838,6 +838,7 @@ impl JobManager {
                 if let Some(why) = why {
                     return Err(failed(format!("{why} Nothing was changed.")));
                 }
+                self.update(id, |j| j.plan = Some(now.tally()));
                 guard.max_delete = Some(now.deletes.len());
                 guard.drastic = now.drastic;
             }
@@ -847,7 +848,6 @@ impl JobManager {
                 };
                 let now = preview::dry_run(rclone, client, &spec).await;
                 let now = now.map_err(check)?;
-                self.update(id, |j| j.plan = Some(now.tally()));
                 if !preview.covers(&now) {
                     let why = "The folders changed since you looked, so please look again.";
                     return Err(End::asks(now, Some(why.into()), standing));

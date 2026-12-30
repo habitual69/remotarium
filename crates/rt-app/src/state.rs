@@ -1,8 +1,12 @@
 //! What the app knows, and what each action does to it. No drawing here.
 use crate::{
+    asking::Syncs,
     backend::{Core, Tasks},
     dashboard::Dashboard,
-    desktop::Desktop,
+    desktop::{
+        Desktop,
+        notify::{Answer, Kind, Message, News},
+    },
     dialogs::{Dialog, Handover},
     folders::Folders,
     format,
@@ -126,6 +130,7 @@ pub struct State {
     /// Some of them came since the list was last open.
     pub unread: bool,
     pub desktop: Desktop,
+    pub(crate) syncs: Syncs,
     /// The time that pictures of the app show.
     pub pretend_now: Option<jiff::ZonedDateTime>,
     pub secrets: Arc<dyn Secrets>,
@@ -247,6 +252,7 @@ impl State {
             recent: VecDeque::new(),
             unread: false,
             desktop: Desktop::default(),
+            syncs: Syncs::default(),
             pretend_now: None,
             secrets: Arc::new(Session::default()),
             portable: false,
@@ -737,6 +743,7 @@ impl State {
                 }
             }
         }
+        self.look_at_syncs(&jobs);
         self.tell_about(&ended);
         self.look_at_downloads();
         let missed = ended
@@ -758,7 +765,7 @@ impl State {
                 && before.as_ref() != Some(&m.state)
             {
                 let title = format!("{} is not mounted", m.spec.from.name());
-                self.tell(&title, &sentence(why));
+                self.tell(Kind::Problem, &title, &sentence(why), Screen::Mounts);
             }
         }
         for m in shares {
@@ -767,7 +774,7 @@ impl State {
                 && before.as_ref() != Some(&m.state)
             {
                 let title = format!("{} is not shared", m.spec.from.name());
-                self.tell(&title, &sentence(why));
+                self.tell(Kind::Problem, &title, &sentence(why), Screen::Shares);
             }
         }
         for place in refresh {
@@ -804,15 +811,18 @@ impl State {
             let why = sentence(d.error.as_deref().unwrap_or_default());
             match d.stage {
                 Stage::Done => {
-                    self.tell("Downloaded", &d.name);
+                    self.tell(Kind::Done, "Downloaded", &d.name, Screen::Downloads);
                     self.refresh_place(&d.to);
                     self.dashboard.days = None;
                 }
                 Stage::Failed => {
-                    self.tell("Not downloaded", &format!("{}\n{why}", d.name));
+                    let text = format!("{}\n{why}", d.name);
+                    self.tell(Kind::Problem, "Not downloaded", &text, Screen::Downloads);
                 }
                 Stage::Needs(_) => {
-                    self.tell("A download needs you", &format!("{}\n{why}", d.name));
+                    let text = format!("{}\n{why}", d.name);
+                    let title = "A download needs you";
+                    self.tell(Kind::Asks, title, &text, Screen::Downloads);
                 }
                 _ => {}
             }
@@ -832,9 +842,13 @@ impl State {
             let title = format!("rclone {}", run.call.path);
             match &run.state {
                 RunState::Failed(why) => {
-                    self.tell(&format!("{title} did not finish"), &sentence(why))
+                    let title = format!("{title} did not finish");
+                    self.tell(Kind::Problem, &title, &sentence(why), Screen::Tools);
                 }
-                RunState::Done => self.tell(&format!("{title} finished"), ""),
+                RunState::Done => {
+                    let title = format!("{title} finished");
+                    self.tell(Kind::Done, &title, "", Screen::Tools);
+                }
                 _ => {}
             }
             if run.call.only_reads() {
@@ -865,7 +879,7 @@ impl State {
             }
             all => {
                 let title = format!("{} finished", format::count(all.len(), "transfer"));
-                let body = match failed.count() {
+                let body = match failed.clone().count() {
                     0 => String::new(),
                     n => format!("{n} of them with problems"),
                 };
@@ -877,20 +891,32 @@ impl State {
         if ended.iter().any(|j| j.spec.scheduled) && !self.flag(key, true) {
             key = SCHEDULE_KEY;
         }
-        self.tell_if(key, &title, body.trim());
+        let kind = match failed.count() {
+            0 => Kind::Done,
+            _ => Kind::Problem,
+        };
+        self.tell_if(key, kind, &title, body.trim(), Screen::Transfers);
     }
 
-    fn tell(&self, title: &str, body: &str) {
-        self.tell_if(NOTIFY_KEY, title, body);
+    fn tell(&self, kind: Kind, title: &str, body: &str, screen: Screen) {
+        self.tell_if(NOTIFY_KEY, kind, title, body, screen);
     }
 
-    fn tell_if(&self, key: &str, title: &str, body: &str) {
+    /// A click on it leads to `screen`.
+    fn tell_if(&self, key: &str, kind: Kind, title: &str, body: &str, screen: Screen) {
         let wanted = || self.flag(key, true);
         if let Some(notify) = &self.desktop.notify
             && (self.hidden || !self.in_front)
             && wanted()
         {
-            notify(title, body);
+            notify(News::Show(Message {
+                kind,
+                title: title.into(),
+                body: body.into(),
+                buttons: vec![],
+                open: Answer::Show(screen),
+                about: None,
+            }));
         }
     }
 
@@ -1488,9 +1514,10 @@ impl State {
         });
     }
 
+    /// Without syncs that wait for an answer, which nothing else has to wait for.
     pub fn active_jobs(&self) -> usize {
         let jobs = self.core().map(|c| c.jobs.jobs()).unwrap_or_default();
-        jobs.iter().filter(|j| !j.state.is_finished()).count()
+        jobs.iter().filter(|j| j.state.is_active()).count()
     }
 
     pub fn set_limit(&mut self, rate: Option<String>) {

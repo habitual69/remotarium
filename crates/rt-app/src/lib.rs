@@ -1,5 +1,6 @@
 //! Remotarium's egui interface.
 mod app;
+mod asking;
 pub mod backend;
 pub mod canvas;
 pub mod dashboard;

@@ -84,7 +84,8 @@ How full each cloud is, what is running and what comes next, in three sizes and 
 | | |
 |---|---|
 | **Transfers** | Queue, speed limit, pause, retry, resume, and a history of what was done |
-| **Sync** | One way or both ways, after listing what changes; a limit on deletes for runs on a schedule |
+| **Sync** | One way or both ways, after a list of what would be new, updated or deleted. Syncs that start by themselves ask before they delete or replace a file |
+| **Notifications** | Tell you before a sync starts, when something is finished or went wrong. On Windows, a click opens the right place |
 | **Mounts** | Remotes as drives, which come back if rclone restarts; quitting waits for uploads |
 | **Shares** | A folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server |
 | **Media** | Films and music also play in VLC or another player, without downloading them first |

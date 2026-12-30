@@ -21,6 +21,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let t = Tokens::of(ui);
     let all = jobs.jobs();
     let (done, open): (Vec<_>, Vec<_>) = all.iter().partition(|j| j.state.is_finished());
+    let (asking, open): (Vec<_>, Vec<_>) =
+        open.into_iter().partition(|j| j.state == JobState::Asking);
     let (waiting, running): (Vec<_>, Vec<_>) =
         open.into_iter().partition(|j| j.state == JobState::Queued);
     Frame::new()
@@ -63,6 +65,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                         );
                     });
                 }
+                section(ui, s, "Waiting for your OK", asking.iter().rev().copied());
                 section(ui, s, "Running", running.iter().rev().copied());
                 section(ui, s, "Waiting", waiting.iter().rev().copied());
                 let (now, before): (Vec<_>, Vec<_>) = uses.iter().partition(|u| u.active);

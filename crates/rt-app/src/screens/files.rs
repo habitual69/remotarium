@@ -444,7 +444,7 @@ fn heading(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                     Tool::new(
                         icon::ARROWS_LEFT_RIGHT,
                         "Sync both",
-                        "Keep both panes the same",
+                        "Two-way sync: keep both panes the same",
                     ),
                     Tool {
                         texts: [
@@ -521,10 +521,10 @@ fn more(ui: &mut Ui, s: &State, side: Side, todo: &mut Option<Act>) {
             }
         }
         ui.separator();
-        if ui.button("Sync this folder to the other pane…").clicked() {
+        if ui.button("One-way sync to the other pane…").clicked() {
             *todo = Some(Act::Sync);
         }
-        if ui.button("Keep both panes the same…").clicked() {
+        if ui.button("Two-way sync with the other pane…").clicked() {
             *todo = Some(Act::TwoWay);
         }
         if ui.button("Compare with the other pane").clicked() {
@@ -627,8 +627,8 @@ fn toolbar(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     let sort = Tool::new(icon::ARROWS_DOWN_UP, "Sort", "Sort");
     tools.push((sort, None));
     if side == Side::Left {
-        let tip = "Make the other pane the same as this one";
-        let sync = Tool::new(icon::ARROWS_CLOCKWISE, "Sync", tip);
+        let tip = "One-way sync: make the other pane the same as this one";
+        let sync = Tool::new(icon::ARROW_LINE_RIGHT, "Sync", tip);
         tools.push((sync, Some(Act::Sync)));
     }
     let (tools, acts): (Vec<_>, Vec<_>) = tools.into_iter().unzip();

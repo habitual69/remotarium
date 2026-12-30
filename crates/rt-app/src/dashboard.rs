@@ -286,7 +286,7 @@ pub fn news(
     now: &ZonedDateTime,
 ) -> Vec<String> {
     let mut out = vec![];
-    let open: Vec<_> = jobs.iter().filter(|j| !j.state.is_finished()).collect();
+    let open: Vec<_> = jobs.iter().filter(|j| j.state.is_active()).collect();
     let running = open.iter().rev().find(|j| j.state == JobState::Running);
     match running.or(open.last()) {
         Some(job) if job.state == JobState::Running => {
@@ -309,6 +309,12 @@ pub fn news(
         }
         Some(_) => out.push("The next transfer is about to start.".into()),
         None => out.push("Nothing is being transferred.".into()),
+    }
+    let asking = jobs.iter().filter(|j| j.state == JobState::Asking);
+    match asking.count() {
+        0 => {}
+        1 => out.push("One sync is waiting for your OK.".into()),
+        n => out.push(format!("{n} syncs are waiting for your OK.")),
     }
     let failed = recent_failures(jobs, now);
     if failed > 0 {

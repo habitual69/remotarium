@@ -248,14 +248,25 @@ pub struct Tally {
     pub new: usize,
     pub updated: usize,
     pub deleted: usize,
-    /// All of it happens in `from`.
-    pub back: bool,
+    /// How many of all these happen in `from`.
+    pub back: usize,
 }
 
 impl Tally {
     pub fn total(&self) -> usize {
         self.new + self.updated + self.deleted
     }
+}
+
+/// Without the folders that go together with what is in them.
+fn deleted(paths: &[String]) -> impl Iterator<Item = &String> {
+    let mut around = HashSet::new();
+    for p in paths {
+        // Whoever has the outer ones already has them for this folder too.
+        let outer = p.match_indices('/').rev().map(|(i, _)| &p[..i]);
+        outer.take_while(|f| around.insert(*f)).for_each(drop);
+    }
+    paths.iter().filter(move |p| !around.contains(p.as_str()))
 }
 
 impl Preview {
@@ -265,7 +276,7 @@ impl Preview {
         let both: HashSet<_> = self.both.iter().collect();
         let mut all = vec![];
         for (paths, back) in [(&self.deletes, false), (&self.back_deletes, true)] {
-            all.extend(paths.iter().map(|path| Change {
+            all.extend(deleted(paths).map(|path| Change {
                 path: path.clone(),
                 what: What::Deleted,
                 back,
@@ -303,13 +314,14 @@ impl Preview {
 
     pub fn tally(&self) -> Tally {
         let copies = self.copies.len() + self.back.len();
-        let deleted = self.deletes.len() + self.back_deletes.len();
+        let back_deletes = deleted(&self.back_deletes).count();
+        let deleted = deleted(&self.deletes).count() + back_deletes;
         let updated = (self.replaces.len() + self.both.len()).min(copies);
         Tally {
             new: copies - updated,
             updated,
             deleted,
-            back: self.copies.is_empty() && self.deletes.is_empty(),
+            back: self.back.len() + back_deletes,
         }
     }
 

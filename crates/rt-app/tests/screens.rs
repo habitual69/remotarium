@@ -88,6 +88,7 @@ fn job(
         finished_at: Some(at(24, 10) + id as u64 * 3600),
         tries: 0,
         again: false,
+        plan: None,
     }
 }
 
@@ -186,7 +187,7 @@ fn sync_dialog(h: &mut Ui) {
         ),
         task,
     );
-    d.preview = Some(Ok(preview));
+    d.preview = Some(Ok(preview.into()));
     s.show(Dialog::Sync(Box::new(d)));
 }
 
@@ -237,7 +238,8 @@ fn two_way(h: &mut Ui) {
         back: vec!["notes.txt".into()],
         both: vec!["Budget 2026.xlsx".into()],
         ..Preview::default()
-    }));
+    }
+    .into()));
     s.show(Dialog::Sync(Box::new(d)));
 }
 
@@ -268,7 +270,8 @@ fn schedule(h: &mut Ui) {
         copy_bytes: 48_211,
         deletes: vec!["Old/plan.docx".into(), "Old".into()],
         ..Preview::default()
-    }));
+    }
+    .into()));
     s.show(Dialog::Schedule(Box::new(plan)));
 }
 
@@ -516,7 +519,8 @@ fn plans(h: &mut Ui, shot: &mut impl FnMut(&mut Ui, &str)) {
         back: vec!["notes.txt".into(), "Scans/lease.pdf".into()],
         first: true,
         ..Preview::default()
-    }));
+    }
+    .into()));
     s.show(Dialog::Schedule(Box::new(plan)));
     shot(h, "plan_first_sync");
     h.key_press(Key::Escape);
