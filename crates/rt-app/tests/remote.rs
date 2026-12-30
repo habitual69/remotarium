@@ -132,7 +132,7 @@ fn the_picture_is_exactly_the_same_there() {
                 for message in arrived.drain(..) {
                     viewer.receive(ui.ctx(), &message).unwrap();
                 }
-                viewer.paint(ui);
+                viewer.paint(ui, None);
             },
             viewer,
         );

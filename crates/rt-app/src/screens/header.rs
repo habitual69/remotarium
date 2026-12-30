@@ -109,6 +109,14 @@ fn workspace(ui: &mut Ui, s: &mut State) {
         if busy {
             ui.label("Not while something runs or is mounted.");
         }
+        // One without a window leads nowhere else.
+        if !s.is_headless() {
+            ui.separator();
+            if ui.button("Connect to another Remotarium…").clicked() {
+                s.ask_connect();
+                ui.close();
+            }
+        }
     });
 }
 

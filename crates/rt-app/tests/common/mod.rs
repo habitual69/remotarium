@@ -6,6 +6,7 @@ use rt_core::{
     cli::Rclone,
     daemon::DaemonState,
     jobs::Job,
+    mounts::MountFolder,
     rc::{CallFuture, Client, RcError, Transport},
 };
 use serde_json::{Value, json};
@@ -127,7 +128,16 @@ impl Real {
         harness(Theme::Dark, move |ctx| {
             let at = data.clone();
             App::with_core(ctx, data, move |s| {
-                Core::start(&s.tasks, rclone, s.store.clone(), s.secrets.clone(), &at).unwrap()
+                let mounts = MountFolder::own(at.join("mounts"));
+                Core::start(
+                    &s.tasks,
+                    rclone,
+                    s.store.clone(),
+                    s.secrets.clone(),
+                    &at,
+                    mounts,
+                )
+                .unwrap()
             })
             .unwrap()
         })
@@ -235,6 +245,7 @@ pub fn fake_app(
             s.store.clone(),
             s.secrets.clone(),
             dir.path(),
+            MountFolder::own(dir.path().join("mounts")),
             None,
         )
         .unwrap()

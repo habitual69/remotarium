@@ -138,7 +138,7 @@ fun AddScreen(
         val words = MaterialTheme.typography
         Text("Add remotes", style = words.headlineMedium, color = colors.onBackground)
         Text(
-            "On your computer, open Remotarium and choose Remotes, then “Send to a TV or phone…”. Type this there:",
+            "On your computer, open Remotarium and choose Remotes, then “Send to another device…”. Type this there:",
             style = words.bodyLarge, color = colors.onSurfaceVariant,
         )
         if (code != null) {

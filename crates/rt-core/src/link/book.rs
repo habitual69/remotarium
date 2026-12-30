@@ -1,5 +1,5 @@
 //! Who is paired with this computer.
-use super::write_private;
+use crate::secrets::write_private;
 use serde::{Deserialize, Serialize};
 use std::{
     io,

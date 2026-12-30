@@ -1,4 +1,4 @@
-//! Sending remotes to Remotarium on a TV or phone.
+//! Sending remotes to Remotarium on another device.
 use super::{Done, buttons, choose, title};
 use crate::widgets::loader;
 use crate::{
@@ -20,6 +20,10 @@ pub struct Choice {
 #[derive(Default)]
 pub struct Handover {
     pub remotes: Vec<Choice>,
+    /// Paired ones without a window, by key and name.
+    pub servers: Vec<(String, String)>,
+    /// The key of one of them. `None` for a TV or phone.
+    pub to: Option<String>,
     pub address: String,
     pub code: String,
     pub busy: bool,
@@ -49,17 +53,30 @@ impl Handover {
     /// Letters and digits, however they are typed.
     fn is_complete(&self) -> bool {
         let code = self.code.chars().filter(char::is_ascii_alphanumeric);
-        code.count() == 12 && !self.address.trim().is_empty() && !self.chosen().is_empty()
+        let known = self.to.is_some() || code.count() == 12 && !self.address.trim().is_empty();
+        known && !self.chosen().is_empty()
     }
 }
 
 pub(super) fn show(ui: &mut Ui, d: &mut Handover, first: bool) -> Done {
     let t = Tokens::of(ui);
-    title(ui, "Send remotes to a TV or phone");
-    ui.label(
-        "Open Remotarium there and choose “Add remotes”. It shows an address and a code. \
-         Both devices must be in the same network.",
-    );
+    title(ui, "Send remotes to another device");
+    if !d.servers.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut d.to, None, "A TV or phone");
+            for (key, name) in &d.servers {
+                ui.radio_value(&mut d.to, Some(key.clone()), name);
+            }
+        });
+        ui.add_space(4.0);
+    }
+    ui.label(match d.to {
+        Some(_) => "They are added to the remotes there. Nothing there is replaced.",
+        None => {
+            "Open Remotarium there and choose “Add remotes”. It shows an address and a code. \
+             Both devices must be in the same network."
+        }
+    });
     ui.add_space(8.0);
     Frame::new()
         .fill(t.bg)
@@ -79,10 +96,12 @@ pub(super) fn show(ui: &mut Ui, d: &mut Handover, first: bool) -> Done {
             });
         });
     ui.add_space(6.0);
-    for (text, hint, value, focus) in [
+    let fields = [
         ("Address", "192.168.1.20:47620", &mut d.address, first),
         ("Code", "ABCD-EFGH-JKLM", &mut d.code, false),
-    ] {
+    ];
+    let shown = if d.to.is_none() { fields.len() } else { 0 };
+    for (text, hint, value, focus) in fields.into_iter().take(shown) {
         let label = ui.label(text);
         let edit = input(ui, value, hint, false).labelled_by(label.id);
         if focus {

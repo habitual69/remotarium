@@ -155,17 +155,8 @@ fn page(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Lets the person choose the rclone program. The app stays responsive meanwhile.
-pub fn pick_rclone(s: &State) {
-    s.tasks.run(async {
-        let title = "Choose the rclone program";
-        let file = rfd::AsyncFileDialog::new()
-            .set_title(title)
-            .pick_file()
-            .await;
-        move |s: &mut State| {
-            if let Some(f) = file {
-                s.use_rclone(Some(f.path().to_path_buf()));
-            }
-        }
+pub fn pick_rclone(s: &mut State) {
+    s.ask_path("Choose the rclone program", false, |s, path| {
+        s.use_rclone(Some(path));
     });
 }

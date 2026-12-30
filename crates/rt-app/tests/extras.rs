@@ -4,6 +4,7 @@ use common::{Fake, Real, Ui, fake, ready, until};
 use eframe::egui::Theme;
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
+    desktop::pick::Place,
     pane::{Listing, Side},
     state::{Screen, State},
 };
@@ -141,7 +142,8 @@ fn a_list_of_files_is_saved() {
     open(&mut h, left.clone());
     let to = env.path("list.csv");
     let s = &mut h.state_mut().state;
-    s.write_list(left.clone(), true, Format::Csv, to.clone());
+    let place = Place::Here(to.clone());
+    s.write_list(left.clone(), true, Format::Csv, place);
     until(&mut h, "the list", |h| sees(h, "Saved a list of 3 items"));
     let text = std::fs::read_to_string(&to).unwrap();
     let lines: Vec<_> = text.lines().collect();

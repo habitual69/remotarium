@@ -41,7 +41,9 @@ pub use encrypt::Encrypt;
 pub use handover::Handover;
 
 pub mod asking;
+pub mod chooser;
 pub mod command;
+pub mod connect;
 pub mod download;
 pub mod encrypt;
 pub mod handover;
@@ -87,6 +89,8 @@ pub enum Dialog {
     Encrypt(Box<Encrypt>),
     /// Sending remotes to another device.
     Handover(Box<Handover>),
+    /// Opening the Remotarium of another computer.
+    Connect(Box<connect::Connect>),
     Share(Box<shares::Form>),
     RemoveShare {
         id: ShareId,
@@ -230,6 +234,9 @@ enum Done {
     },
     Encrypt,
     Handover,
+    Pair,
+    OpenServer,
+    ForgetServer,
     SaveMount,
     SaveShare,
     Download,
@@ -260,28 +267,14 @@ enum Done {
 /// Between the sides of a dialog and what is in it.
 const SIDE: f32 = 24.0;
 
-pub fn show(ctx: &Context, s: &mut State) {
-    s.look_at_links(ctx);
-    let Some(dialog) = &mut s.dialog else { return };
-    if let Dialog::Transfer(d) = dialog
-        && !d.ask
-    {
-        // Most copies start at once. Only explain the wait if there is one.
-        let grace = Duration::from_millis(300);
-        if let Some(left) = grace.checked_sub(d.opened.elapsed()) {
-            return ctx.request_repaint_after(left);
-        }
-    }
-    let first = ctx.data_mut(|d| {
-        let last = d.get_temp_mut_or(Id::unique("dialog"), 0);
-        std::mem::replace(last, s.dialog_id) != s.dialog_id
-    });
+/// What a dialog lies on.
+fn sheet(ctx: &Context) -> Frame {
     let t = if ctx.style_of(ctx.theme()).visuals.dark_mode {
         Tokens::DARK
     } else {
         Tokens::LIGHT
     };
-    let frame = Frame::new()
+    Frame::new()
         .fill(t.panel)
         .stroke((1.0, t.line))
         .corner_radius(ROUND)
@@ -297,7 +290,27 @@ pub fn show(ctx: &Context, s: &mut State) {
             top: 18,
             // The buttons go down to the edge.
             bottom: 0,
-        });
+        })
+}
+
+pub fn show(ctx: &Context, s: &mut State) {
+    s.look_at_links(ctx);
+    s.update_connect();
+    let Some(dialog) = &mut s.dialog else { return };
+    if let Dialog::Transfer(d) = dialog
+        && !d.ask
+    {
+        // Most copies start at once. Only explain the wait if there is one.
+        let grace = Duration::from_millis(300);
+        if let Some(left) = grace.checked_sub(d.opened.elapsed()) {
+            return ctx.request_repaint_after(left);
+        }
+    }
+    let first = ctx.data_mut(|d| {
+        let last = d.get_temp_mut_or(Id::unique("dialog"), 0);
+        std::mem::replace(last, s.dialog_id) != s.dialog_id
+    });
+    let frame = sheet(ctx);
     let now = s.pretend_now.clone().unwrap_or_else(ZonedDateTime::now);
     let wide = match dialog {
         // Lists of files, and forms with many choices.
@@ -353,6 +366,9 @@ fn apply(s: &mut State, done: Done) {
         Done::SaveTask { run } => s.save_task(run),
         Done::Encrypt => s.encrypt(),
         Done::Handover => s.hand_over(),
+        Done::Pair => s.pair(),
+        Done::OpenServer => s.use_server(true),
+        Done::ForgetServer => s.use_server(false),
         Done::Run { dry } => {
             let Some(Dialog::Command(q)) = s.dialog.take() else {
                 return;
@@ -528,6 +544,7 @@ fn body(
         Dialog::Command(d) => command::show(ui, d, first),
         Dialog::Encrypt(d) => encrypt::show(ui, d, first),
         Dialog::Handover(d) => handover::show(ui, d, first),
+        Dialog::Connect(d) => connect::show(ui, d, first),
         Dialog::Mount(d) => mounts::form(ui, d, folders, first),
         Dialog::Share(d) => shares::form(ui, d, folders, first),
         Dialog::Download(d) => download::form(ui, d, folders, first),

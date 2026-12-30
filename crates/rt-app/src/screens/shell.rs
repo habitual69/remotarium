@@ -146,7 +146,10 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             for (item, note) in badges {
                 badge(ui, item, note, open);
             }
-            let label = "Quit Remotarium";
+            let label = match s.is_headless() {
+                true => "Close this window",
+                false => "Quit Remotarium",
+            };
             let r = ui.interact(quit, Id::unique(label), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             entry(ui, &r, (icon::SIGN_OUT, label), open);

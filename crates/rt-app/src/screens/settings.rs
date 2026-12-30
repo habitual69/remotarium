@@ -3,7 +3,7 @@ use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
     asking::SYNC_KEY,
     dialogs::{Dialog, Encrypt, download::agents, limit_box},
-    motion,
+    format, motion,
     peek::Found,
     state::{NOTIFY_KEY, OPTIONS_KEY, SCHEDULE_KEY, State, UPDATES_KEY, sentence},
     theme::Tokens,
@@ -17,7 +17,6 @@ use eframe::egui::{Id, RichText, Role, ScrollArea, Slider, ThemePreference, Ui, 
 use egui_phosphor::regular as icon;
 use rt_core::{
     downloads::{Settings, aria2, browser::AGENTS},
-    mpv,
     proxy::Proxy,
 };
 use std::path::PathBuf;
@@ -92,17 +91,23 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                 card(ui, icon::DATABASE, "Your data", about, |ui| data(ui, s));
             }
         });
-        block(ui, |ui| {
-            let about = "How full your storage is and what goes on, on your desktop.";
-            card(
-                ui,
-                icon::PICTURE_IN_PICTURE,
-                "Desktop widget",
-                about,
-                |ui| {
-                    desktop_widget(ui, s);
-                },
-            );
+        block(ui, |ui| match s.is_headless() {
+            true => {
+                let about = "Who may open this Remotarium from another computer.";
+                card(ui, icon::DEVICES, "Paired devices", about, |ui| {
+                    devices(ui, s)
+                });
+            }
+            false => {
+                let about = "How full your storage is and what goes on, on your desktop.";
+                card(
+                    ui,
+                    icon::PICTURE_IN_PICTURE,
+                    "Desktop widget",
+                    about,
+                    |ui| desktop_widget(ui, s),
+                );
+            }
         });
         let busy = s.engine_in_use();
         pair(ui, "rclone", |ui, i| match i {
@@ -147,6 +152,49 @@ fn card(ui: &mut Ui, glyph: &str, title: &str, about: &str, add: impl FnOnce(&mu
     ui.add_space(4.0);
     divide(ui);
     add(ui);
+}
+
+/// Everybody who was let in with a code.
+fn devices(ui: &mut Ui, s: &mut State) {
+    let Some(host) = s.far.as_ref().map(|f| f.host.clone()) else {
+        return;
+    };
+    let here = s.visitor().map(|v| v.link.peer.key.clone());
+    for d in host.devices() {
+        let since = format::date_time(d.since.as_second());
+        let this = here.as_ref() == Some(&d.key);
+        let text = match this {
+            true => format!("This one. Paired {since}."),
+            false => format!("Paired {since}."),
+        };
+        setting(ui, &d.name, &text, |ui| {
+            let r = ui.add_enabled(!this, eframe::egui::Button::new("Remove"));
+            named(&r, &format!("Remove {}", d.name));
+            if r.clicked()
+                && let Err(e) = host.forget(|key| key == d.key)
+            {
+                s.complain(e.to_string());
+            }
+        });
+        divide(ui);
+    }
+    let id = Id::unique("pairing code");
+    let code = ui.data(|d| d.get_temp::<String>(id));
+    let code = code.filter(|_| host.is_open());
+    let text = match &code {
+        Some(code) => format!("Type {code} there. It works once, for ten minutes."),
+        None => "Lets one more device in, with a code.".into(),
+    };
+    setting(ui, "Another device", &text, |ui| {
+        if ui.button("Show a code").clicked() {
+            match host.let_in() {
+                Ok(code) => {
+                    ui.data_mut(|d| d.insert_temp(id, code));
+                }
+                Err(e) => s.complain(sentence(&e.to_string())),
+            }
+        }
+    });
 }
 
 fn desktop_widget(ui: &mut Ui, s: &mut State) {
@@ -316,23 +364,15 @@ fn downloads(ui: &mut Ui, s: &mut State) {
 }
 
 /// Asks for a program or a folder, and saves it in the settings for downloads.
-fn pick(s: &State, title: &'static str, folder: bool, set: fn(&mut Settings, PathBuf)) {
-    s.tasks.run(async move {
-        let dialog = rfd::AsyncFileDialog::new().set_title(title);
-        let picked = match folder {
-            true => dialog.pick_folder().await,
-            false => dialog.pick_file().await,
+fn pick(s: &mut State, title: &'static str, folder: bool, set: fn(&mut Settings, PathBuf)) {
+    s.ask_path(title, folder, move |s, path| {
+        let Some(core) = s.core().map(|c| c.downloads.clone()) else {
+            return;
         };
-        move |s: &mut State| {
-            let core = s.core().map(|c| c.downloads.clone());
-            let (Some(core), Some(p)) = (core, picked) else {
-                return;
-            };
-            let mut new = core.settings();
-            set(&mut new, p.path().to_path_buf());
-            if let Err(e) = core.set_settings(new) {
-                s.complain(e.to_string());
-            }
+        let mut new = core.settings();
+        set(&mut new, path);
+        if let Err(e) = core.set_settings(new) {
+            s.complain(e.to_string());
         }
     });
 }
@@ -638,6 +678,11 @@ fn proxy(ui: &mut Ui, s: &mut State) {
 }
 
 fn player(ui: &mut Ui, s: &mut State) {
+    if s.is_headless() {
+        let text = "Films open on the computer you sit at, in the player that is chosen in its \
+                    own Remotarium.";
+        return setting(ui, "Player", text, |_| {});
+    }
     // Looking for programs on every frame would be slow.
     let id = Id::unique("player");
     let known: Option<Option<String>> = ui.data(|d| d.get_temp(id));
@@ -653,15 +698,9 @@ fn player(ui: &mut Ui, s: &mut State) {
     });
     if choose {
         let ctx = ui.ctx().clone();
-        s.tasks.run(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a player");
-            let file = dialog.pick_file().await;
-            move |s: &mut State| {
-                if let Some(f) = file {
-                    s.use_player(f.path());
-                    ctx.data_mut(|d| d.remove::<Option<String>>(id));
-                }
-            }
+        s.ask_path("Choose a player", false, move |s, path| {
+            s.use_player(&path);
+            ctx.data_mut(|d| d.remove::<Option<String>>(id));
         });
     }
 }
@@ -671,24 +710,26 @@ fn preview(ui: &mut Ui, s: &mut State) {
     if matches!(s.mpv, Found::Unknown) {
         s.look_for_mpv();
     }
+    let command = s.mpv_command();
     let text = match &s.mpv {
         _ if s.mpv_progress.is_some() => "Getting mpv…".into(),
         Found::Unknown | Found::Looking => "Looking for mpv…".into(),
         Found::Ready(m) => format!("Uses mpv {} for films, music and HEIC photos.", m.version()),
+        Found::There { version, .. } => {
+            format!("Uses mpv {version} of the computer you sit at.")
+        }
         Found::Missing(Some(why)) => sentence(why),
-        Found::Missing(None) if mpv::CAN_INSTALL => {
-            "Films, music and HEIC photos need mpv, which is not here yet.".into()
-        }
-        Found::Missing(None) => {
-            format!("Films, music and HEIC photos need mpv. Get it with: {GET_MPV}")
-        }
+        Found::Missing(None) => match &command {
+            None => "Films, music and HEIC photos need mpv, which is not here yet.".into(),
+            Some(c) => format!("Films, music and HEIC photos need mpv. Get it with: {c}"),
+        },
     };
     let missing = matches!(s.mpv, Found::Missing(_)) && s.mpv_progress.is_none();
     setting(ui, "Preview with Space", &text, |ui| {
         if !missing {
             return;
         }
-        if mpv::CAN_INSTALL {
+        if command.is_none() {
             if ui.button("Get mpv (56 MB)").clicked() {
                 s.install_mpv();
             }
@@ -698,15 +739,8 @@ fn preview(ui: &mut Ui, s: &mut State) {
     });
 }
 
-pub fn pick_config(s: &State) {
-    s.tasks.run(async {
-        let title = "Choose an rclone config file";
-        let file = rfd::AsyncFileDialog::new().set_title(title);
-        let file = file.pick_file().await;
-        move |s: &mut State| {
-            if let Some(f) = file {
-                s.use_config(Some(f.path().to_path_buf()));
-            }
-        }
+pub fn pick_config(s: &mut State) {
+    s.ask_path("Choose an rclone config file", false, |s, path| {
+        s.use_config(Some(path));
     });
 }

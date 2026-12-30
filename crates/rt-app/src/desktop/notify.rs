@@ -1,13 +1,14 @@
 //! Messages from the system: what happened, with a picture for its kind, and what to do about it.
 use crate::{backend::Tasks, state::Screen, state::State};
 use rt_core::jobs::JobId;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, channel},
 };
 
 /// What a message is about, which decides its picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Sync,
     Done,
@@ -17,28 +18,30 @@ pub enum Kind {
 }
 
 /// What the person chose by clicking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answer {
     Show(Screen),
     /// Shows what a waiting sync would do.
     Question(JobId),
     NotNow(JobId),
+    /// About another computer. The number stands for what it means there.
+    There(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub kind: Kind,
     pub title: String,
     pub body: String,
     /// At most two.
-    pub buttons: Vec<(&'static str, Answer)>,
+    pub buttons: Vec<(String, Answer)>,
     /// For a click on the message itself.
     pub open: Answer,
     /// The waiting sync that this is about.
     pub about: Option<JobId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum News {
     Show(Message),
     /// This sync no longer waits for an answer.
@@ -328,8 +331,8 @@ mod tests {
             title: "Fish & <chips> \"now\" is waiting".into(),
             body: "1 deleted\nin D:\\a\u{1}b".into(),
             buttons: vec![
-                ("See changes", Answer::Question(3)),
-                ("Not now", Answer::NotNow(3)),
+                ("See changes".into(), Answer::Question(3)),
+                ("Not now".into(), Answer::NotNow(3)),
             ],
             open: Answer::Question(3),
             about: Some(3),

@@ -8,10 +8,7 @@ use super::{
 use crate::widgets::loader;
 use crate::{
     format, motion,
-    screens::{
-        settings::GET_MPV,
-        shell::{primary_button, progress},
-    },
+    screens::shell::{primary_button, progress},
     state::{State, sentence},
     theme::{ROUND, Tokens, regular, semibold},
     widgets::glass::round_button,
@@ -22,7 +19,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use egui_phosphor::regular as icon;
-use rt_core::{mpv::CAN_INSTALL, peek::Kind};
+use rt_core::peek::Kind;
 use std::cmp::Ordering;
 
 const HEAD: f32 = 56.0;
@@ -95,6 +92,7 @@ pub fn show(ctx: &Context, s: &mut State) {
     s.peek_room = [inside.x, inside.y].map(|n| (n * pixels).max(1.0) as usize);
     let (place, room) = (s.peek_place(), s.peek_room);
     let mut width = None;
+    let command = s.mpv_command();
     let (mpv, getting) = (&s.mpv, s.mpv_progress);
     let Some(p) = &mut s.peek else { return };
     if let Shown::Film(f) = &mut p.shown {
@@ -148,7 +146,7 @@ pub fn show(ctx: &Context, s: &mut State) {
             motion::swap(ui, id, &now, waits, Look::way, |ui| match &mut p.shown {
                 Shown::Loading => loader::wide(ui, loader::Kind::Swirl, "Loading…"),
                 Shown::Nothing(why) => says(ui, t, why, Some(glyph(p.is_dir, &p.name))),
-                Shown::NoMpv => no_mpv(ui, t, mpv, getting, &mut todo),
+                Shown::NoMpv => no_mpv(ui, t, mpv, getting, command.as_deref(), &mut todo),
                 Shown::Picture(i) => {
                     let size = i.texture.resolution_vec2() / pixels;
                     let rect = fit(size, middle.shrink(1.0), false);
@@ -182,7 +180,7 @@ pub fn show(ctx: &Context, s: &mut State) {
         Some(Act::Volume(v, keep)) => s.set_volume(v, keep),
         Some(Act::Install) => s.install_mpv(),
         Some(Act::Look) => s.look_for_mpv(),
-        Some(Act::Copy) => s.tasks.copy_text(GET_MPV.into()),
+        Some(Act::Copy) => s.tasks.copy_text(command.unwrap_or_default()),
         Some(act) => match s.peek.as_mut().map(|p| &mut p.shown) {
             Some(Shown::Film(f)) => match act {
                 Act::Seek(to) => f.seek(to),
@@ -280,6 +278,7 @@ fn no_mpv(
     t: Tokens,
     mpv: &Found,
     getting: Option<(u64, Option<u64>)>,
+    command: Option<&str>,
     todo: &mut Option<Act>,
 ) {
     centered(ui, 190.0, |ui| {
@@ -307,13 +306,13 @@ fn no_mpv(
             ui.label(RichText::new(sentence(why)).color(t.danger));
             ui.add_space(6.0);
         }
-        if CAN_INSTALL {
+        let Some(command) = command else {
             if primary_button(ui, "Get mpv (56 MB)").clicked() {
                 *todo = Some(Act::Install);
             }
             return;
-        }
-        ui.label(RichText::new(GET_MPV).monospace());
+        };
+        ui.label(RichText::new(command).monospace());
         ui.add_space(6.0);
         if ui.button("Copy command").clicked() {
             *todo = Some(Act::Copy);

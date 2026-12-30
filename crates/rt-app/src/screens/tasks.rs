@@ -3,6 +3,7 @@ use super::shell::{primary_button, top};
 use crate::widgets::glass::tile;
 use crate::{
     backend::{Core, ready},
+    desktop::pick::Want,
     dialogs::{Dialog, schedule::Plan, transfer::Edit},
     format,
     state::{State, job_title, sentence},
@@ -23,7 +24,7 @@ use rt_core::{
     schedule::{Schedule, When},
     tasks::{Task, TaskId},
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 impl State {
     pub fn load_tasks(&mut self) {
@@ -298,30 +299,23 @@ impl State {
 
     /// Reads RcloneBrowser's file from its usual place, or asks where it is.
     fn find_import(&mut self) {
-        self.tasks.run(async {
-            let usual = import::default_path().filter(|p| p.is_file());
-            let path = match usual {
-                Some(p) => Some(p),
-                None => {
-                    let dialog = rfd::AsyncFileDialog::new()
-                        .set_title("Open RcloneBrowser's tasks.bin")
-                        .add_filter("RcloneBrowser tasks", &["bin"]);
-                    let file = dialog.pick_file().await;
-                    file.map(|f| f.path().to_path_buf())
-                }
-            };
-            let bytes = path.map(std::fs::read);
-            move |s: &mut Self| match bytes {
-                None => {}
-                Some(Ok(b)) => s.import(&b),
-                Some(Err(e)) => {
-                    s.show(Dialog::message(
-                        "The file could not be read",
-                        &e.to_string(),
-                    ));
-                }
+        let usual = import::default_path().filter(|p| p.is_file() && !self.is_headless());
+        if let Some(p) = usual {
+            return self.import_file(&p);
+        }
+        let want = Want::new("Open RcloneBrowser's tasks.bin");
+        let want = want.only("RcloneBrowser tasks", "bin");
+        self.ask_files(want, false, |s, files| s.import_file(&files[0]));
+    }
+
+    fn import_file(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(b) => self.import(&b),
+            Err(e) => {
+                let title = "The file could not be read";
+                self.show(Dialog::message(title, &e.to_string()));
             }
-        });
+        }
     }
 
     /// Shows what would be imported. Tasks that are already here are left out.

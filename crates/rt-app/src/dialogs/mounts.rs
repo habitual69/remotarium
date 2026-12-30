@@ -23,12 +23,15 @@ pub struct Form {
     at: String,
     /// It is mounted right now.
     on: bool,
+    letters: bool,
     pub error: Option<String>,
 }
 
 impl Form {
-    pub fn new(spec: MountSpec, on: bool) -> Self {
+    /// `letters` if a drive letter is chosen automatically.
+    pub fn new(spec: MountSpec, on: bool, letters: bool) -> Self {
         Self {
+            letters,
             from: spec.from.display(),
             at: match &spec.target {
                 Target::Auto => String::new(),
@@ -73,9 +76,10 @@ pub(super) fn form(ui: &mut Ui, d: &mut Form, folders: &Folders, first: bool) ->
     if first && d.from.is_empty() {
         from.request_focus();
     }
-    let (name, example) = match cfg!(windows) {
-        true => ("Drive", "Any free letter, or X:"),
-        false => ("Folder", "Chosen automatically, or /home/me/Cloud"),
+    let (name, example) = match (d.letters, cfg!(windows)) {
+        (true, _) => ("Drive", "Any free letter, or X:"),
+        (false, true) => ("Folder", r"Chosen automatically, or D:\Cloud"),
+        (false, false) => ("Folder", "Chosen automatically, or /home/me/Cloud"),
     };
     let label = ui.label(RichText::new(name).font(semibold(14.0)));
     input(ui, &mut d.at, example, false).labelled_by(label.id);

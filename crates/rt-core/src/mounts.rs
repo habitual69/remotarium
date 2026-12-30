@@ -108,11 +108,50 @@ pub struct Mount {
     pub state: MountState,
 }
 
+/// Where a mount goes that has no place of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MountFolder {
+    pub path: PathBuf,
+    /// For programs of other users as well. A service needs this, because it runs as a user of
+    /// its own, and on Windows nobody else sees its drive letters. Who may open `path` is up to
+    /// that folder.
+    pub for_all: bool,
+}
+
+impl MountFolder {
+    /// Only for the person who uses this app.
+    pub fn own(path: PathBuf) -> Self {
+        let for_all = false;
+        Self { path, for_all }
+    }
+}
+
+/// Takes away what is left of a mount whose rclone was killed. Nothing can be opened or made at
+/// that place before.
+#[cfg(target_os = "linux")]
+async fn clear(at: &Path) {
+    const NOT_CONNECTED: i32 = 107;
+    let Err(e) = tokio::fs::metadata(at).await else {
+        return;
+    };
+    if e.raw_os_error() != Some(NOT_CONNECTED) {
+        return;
+    }
+    for tool in ["fusermount3", "fusermount"] {
+        let done = tokio::process::Command::new(tool)
+            .arg("-uz")
+            .arg(at)
+            .status();
+        if done.await.is_ok_and(|s| s.success()) {
+            return;
+        }
+    }
+}
+
 struct Inner {
     client: Client,
     store: Arc<Store>,
-    /// Where folders are made if there are no drive letters.
-    folders: PathBuf,
+    folders: MountFolder,
     mounts: Mutex<Vec<Mount>>,
     /// Places where something is being mounted or unmounted right now. Two mounts starting
     /// together would choose the same free letter, and one that starts while another ends
@@ -144,7 +183,7 @@ impl Mounts {
         client: Client,
         daemon: watch::Receiver<DaemonState>,
         store: Arc<Store>,
-        folders: PathBuf,
+        folders: MountFolder,
     ) -> Result<Self, StoreError> {
         let saved = store.mounts()?.into_iter().map(|spec| Mount {
             spec,
@@ -279,24 +318,43 @@ impl Mounts {
         let turn = match (back_at, &spec.target) {
             (Some(at), _) => self.turn(at).await,
             (None, Target::Path(p)) => self.turn(p).await,
-            (None, Target::Auto) if cfg!(windows) => self.free_letter().await?,
+            (None, Target::Auto) if cfg!(windows) && !self.0.folders.for_all => {
+                self.free_letter().await?
+            }
             (None, Target::Auto) => {
                 let name = folder_name(spec.from.root_name(), spec.id);
-                self.turn(&self.0.folders.join(name).to_string_lossy())
-                    .await
+                let at = self.0.folders.path.join(name);
+                self.turn(&at.to_string_lossy()).await
             }
         };
         let at = turn.at.clone();
-        if !cfg!(windows) {
-            let made = tokio::fs::create_dir_all(&at).await;
+        // On Windows the last folder must not be there yet.
+        let path = folder(&at);
+        let make = match cfg!(windows) {
+            true => path.parent().filter(|_| !at.ends_with(':')),
+            false => Some(path.as_path()),
+        };
+        #[cfg(target_os = "linux")]
+        clear(&path).await;
+        if let Some(make) = make {
+            let made = tokio::fs::create_dir_all(make).await;
             made.map_err(|e| format!("Could not create {at}: {e}"))?;
         }
         let mut vfs = spec.preset.options();
         vfs["ReadOnly"] = spec.read_only.into();
+        let mut mount = json!({ "VolumeName": label(&spec.from) });
+        if self.0.folders.for_all {
+            mount["AllowOther"] = true.into();
+            if cfg!(windows) {
+                // Usually everybody there may change everything. This lets them only read.
+                vfs["FilePerms"] = 0o644.into();
+                vfs["DirPerms"] = 0o755.into();
+            }
+        }
         let body = json!({
             "fs": spec.from.full(),
             "mountPoint": at,
-            "mountOpt": { "VolumeName": label(&spec.from) },
+            "mountOpt": mount,
             "vfsOpt": vfs,
         });
         let reply = self.0.client.raw("mount/mount", body).await;
@@ -420,7 +478,7 @@ impl Mounts {
             // Last, rclone strikes this letter off its list, even if it belongs to a new
             // mount by then. It does not tell when, but it takes only a few milliseconds.
             sleep(SETTLE).await;
-            let ours = Path::new(&at).starts_with(&self.0.folders);
+            let ours = Path::new(&at).starts_with(&self.0.folders.path);
             if ours && !cfg!(windows) {
                 let _ = tokio::fs::remove_dir(&at).await;
             }

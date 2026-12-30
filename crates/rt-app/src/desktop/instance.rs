@@ -85,6 +85,22 @@ impl Instance {
         });
     }
 
+    /// For a program without a window: `reply` talks with each program that may talk to us.
+    pub fn answer(self, reply: impl Fn(TcpStream) + Send + Sync + 'static) {
+        std::thread::spawn(move || {
+            std::thread::scope(|all| {
+                for stream in self.listener.incoming().flatten() {
+                    let (me, reply) = (&self, &reply);
+                    all.spawn(move || {
+                        if me.is_ours(&stream).unwrap_or(false) {
+                            reply(stream);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
     fn is_ours(&self, mut stream: &TcpStream) -> io::Result<bool> {
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         let mut said = vec![0; self.token.len()];
@@ -93,13 +109,23 @@ impl Instance {
     }
 }
 
-fn call(contact: &Path) -> io::Result<bool> {
+/// Reaches the program that runs with this data folder.
+pub fn contact(data: &Path) -> io::Result<TcpStream> {
+    reach(&data.join("instance"))
+}
+
+fn reach(contact: &Path) -> io::Result<TcpStream> {
     let text = std::fs::read_to_string(contact)?;
     let (port, token) = text.split_once(' ').unwrap_or_default();
     let port: u16 = port.parse().map_err(io::Error::other)?;
     let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), PATIENCE)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
     stream.write_all(token.as_bytes())?;
+    Ok(stream)
+}
+
+fn call(contact: &Path) -> io::Result<bool> {
+    let mut stream = reach(contact)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
     let mut answer = [0; ANSWER.len()];
     stream.read_exact(&mut answer)?;
     Ok(answer == *ANSWER)

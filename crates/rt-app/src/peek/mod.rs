@@ -1,11 +1,13 @@
 //! A quick look at one file, above the file list. Space opens and closes it.
+use crate::remote::{film::FarPlayer, talk::Say};
 use crate::{
+    canvas::Canvas,
     format,
     pane::Side,
     state::{Phase, State},
 };
 use eframe::egui::{Context, Event, Key, Modifiers, ViewportId};
-use film::Film;
+use film::{Film, Plays};
 use page::Pages;
 use picture::Picture;
 use player::Player;
@@ -74,6 +76,11 @@ pub enum Found {
     /// And why it does not work, if there is one.
     Missing(Option<String>),
     Ready(Mpv),
+    /// On the computer that shows our interface.
+    There {
+        version: String,
+        tiles: bool,
+    },
 }
 
 impl Drop for Peek {
@@ -90,7 +97,10 @@ impl Peek {
     }
     fn into_player(mut self) -> Option<Player> {
         match std::mem::replace(&mut self.shown, Shown::Loading) {
-            Shown::Film(f) => f.player,
+            Shown::Film(f) => match f.player {
+                Some(Plays::Here(p)) => Some(p),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -219,13 +229,18 @@ impl State {
                     Found::Ready(m) => Some(m.clone()),
                     _ => None,
                 };
+                let tasks = s.tasks.clone();
+                let far = s.far.as_ref();
+                let there = far.and_then(|f| {
+                    let link = f.visitor.as_ref()?.link.clone();
+                    Some((link, f.told.clone(), tasks.enter()))
+                });
                 let Some(p) = s.peek_for(ticket) else { return };
                 p.shown = match r {
                     Ok(Loaded::Picture(i)) => Shown::Picture(Picture::new(&ctx, i)),
                     Ok(Loaded::Pages(d)) => Shown::Pages(Box::new(d)),
                     Ok(Loaded::Text(text, cut)) => Shown::Text { text, cut },
                     Ok(Loaded::Address(address, turn)) => {
-                        let Some(mpv) = mpv else { return };
                         let photo = p.kind() == Kind::Photo;
                         let open = Open {
                             address,
@@ -236,7 +251,17 @@ impl State {
                             paused: false,
                         };
                         let tell = move || ctx.request_repaint_of(ViewportId::ROOT);
-                        match Player::open(&exe, &mpv, open, tell) {
+                        let player = match (there, mpv) {
+                            (Some((link, told, _inside)), _) => {
+                                told.note(&open.address);
+                                Ok(Plays::There(FarPlayer::open(link, open, tell)))
+                            }
+                            (None, Some(mpv)) => {
+                                Player::open(&exe, &mpv, open, tell).map(Plays::Here)
+                            }
+                            (None, None) => return,
+                        };
+                        match player {
                             Ok(p) => Shown::Film(Box::new(Film::new(p, photo, turn, volume))),
                             Err(e) => Shown::Nothing(crate::state::sentence(&e)),
                         }
@@ -267,6 +292,7 @@ impl State {
             Found::Looking => return,
             Found::Missing(_) => None,
             Found::Ready(m) => Some((!m.joins_tiles()).then(|| m.version().to_owned())),
+            Found::There { version, tiles } => Some((!tiles).then(|| version.clone())),
         };
         let Some(p) = self.peek_for(ticket) else {
             return;
@@ -283,6 +309,7 @@ impl State {
             return;
         }
         streams.looks(true);
+        let headless = self.is_headless();
         self.peek_work(ticket, async move {
             let turn = match kind {
                 Kind::Photo => {
@@ -291,7 +318,8 @@ impl State {
                 }
                 _ => Turn::default(),
             };
-            let address = match folder.is_local() {
+            // Another computer can't open our files, only what we send.
+            let address = match folder.is_local() && !headless {
                 true => folder.join(&name).display(),
                 false => {
                     let url = streams.glance(&folder, &name).await;
@@ -354,9 +382,19 @@ impl State {
         }
     }
 
+    /// The image in whose place the computer with the window shows its film.
+    pub(crate) fn film_there(&self) -> Option<eframe::egui::TextureId> {
+        match &self.peek.as_ref()?.shown {
+            Shown::Film(f) if matches!(f.player, Some(Plays::There(_))) => {
+                f.texture.as_ref().map(Canvas::id)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether something lies above the page.
     pub fn is_covered(&self) -> bool {
-        self.dialog.is_some() || self.peek.is_some()
+        self.dialog.is_some() || self.peek.is_some() || self.chooser.is_some()
     }
 
     /// Ends the preview for good, and waits for that. For the end of the app.
@@ -403,6 +441,16 @@ impl State {
     }
 
     pub fn look_for_mpv(&mut self) {
+        if self.is_headless() {
+            self.mpv = match self.visitor() {
+                Some(v) => {
+                    v.say(&Say::GetMpv);
+                    Found::Looking
+                }
+                None => Found::Missing(None),
+            };
+            return;
+        }
         if matches!(self.mpv, Found::Looking) {
             return;
         }
@@ -429,7 +477,7 @@ impl State {
     }
 
     /// Goes on with a file that waited for mpv.
-    fn peek_again(&mut self) {
+    pub(crate) fn peek_again(&mut self) {
         if let Some(p) = &mut self.peek
             && p.kind().needs_mpv()
             && matches!(p.shown, Shown::NoMpv | Shown::Loading)
@@ -441,6 +489,9 @@ impl State {
     }
 
     pub fn install_mpv(&mut self) {
+        if self.is_headless() {
+            return self.get_mpv_there();
+        }
         if self.mpv_progress.is_some() || matches!(self.phase, Phase::Locating) {
             return;
         }

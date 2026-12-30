@@ -461,6 +461,14 @@ pub(crate) fn start(
     true
 }
 
+/// Starts a task as at its time, so a person answers in the app before files are lost. `false` if
+/// nobody agreed to a schedule for it.
+pub fn start_now(jobs: &JobManager, task: &Task) -> bool {
+    let schedule = task.schedule.as_ref();
+    let agreed = schedule.filter(|s| task.spec.kind.is_sync() && s.covers(&task.spec));
+    agreed.is_some_and(|s| start(jobs, task, s, None))
+}
+
 /// Waits, but not longer than until the network returns. Whether it did.
 pub(crate) async fn came_back(
     returns: &mut Option<watch::Receiver<Return>>,

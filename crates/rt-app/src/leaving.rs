@@ -55,6 +55,10 @@ impl State {
         if self.leaving {
             return;
         }
+        if self.is_headless() {
+            // It goes on. Only the window of the person closes.
+            return self.tasks.window([Close]);
+        }
         let core = self.core().cloned();
         let transfers = self.changing > 0 || self.active_jobs() > 0;
         let all = self.downloads();
@@ -135,9 +139,7 @@ impl State {
             return;
         }
         self.gone.store(true, Ordering::Relaxed);
-        if let Some(notify) = &self.desktop.notify {
-            notify(News::Bye);
-        }
+        self.announce(News::Bye);
         self.dialog = None;
         let preview = self.end_preview();
         self.hide_window();

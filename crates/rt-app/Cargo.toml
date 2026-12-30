@@ -12,6 +12,11 @@ name = "remotarium_app"
 name = "remotarium"
 path = "src/main.rs"
 
+# The same without a window, for servers.
+[[bin]]
+name = "remotarium-cli"
+path = "src/bin/remotarium-cli.rs"
+
 [dependencies]
 # Pictures and input that go over the network.
 bytemuck = "1"
@@ -20,8 +25,11 @@ egui = { version = "0.38", features = ["bytemuck", "serde"] }
 flate2 = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 thiserror.workspace = true
+# How two Remotariums talk to each other.
+quinn = { version = "0.11", default-features = false }
 egui-phosphor = { version = "0.15", features = ["fill"] }
 auto-launch = "0.6"
+clap = { version = "4", features = ["derive"] }
 # PDF pages. Written in Rust without unsafe code.
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
@@ -31,7 +39,8 @@ rt-core = { path = "../rt-core" }
 rt-forms = { path = "../rt-forms" }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
@@ -60,6 +69,7 @@ windows = { version = "0.62", features = [
 ] }
 windows-numerics = "0.3"
 windows-registry = "0.6"
+windows-service = "0.8"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
@@ -67,4 +77,3 @@ winresource = "0.1"
 [dev-dependencies]
 egui_kittest.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true

@@ -30,7 +30,7 @@ struct Start {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Ask {
+pub enum Ask {
     Room([usize; 2]),
     Pause(bool),
     Seek(f64),
@@ -222,7 +222,7 @@ impl Player {
         lock(&self.child).id()
     }
 
-    fn ask(&self, ask: Ask) {
+    pub fn ask(&self, ask: Ask) {
         // Without a helper there is an error to see already.
         let _ = self.asks.send(ask);
     }

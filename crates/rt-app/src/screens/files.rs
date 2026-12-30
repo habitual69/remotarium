@@ -845,6 +845,11 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
                     None => sentence(&e),
                 };
                 ui.label(RichText::new(text).color(t.muted));
+                if let Some(way) = s.way_into(side, &e) {
+                    ui.add_space(4.0);
+                    ui.label("Remotarium has a user of its own there. To let it in, type this:");
+                    ui.add(Label::new(RichText::new(way).monospace()).selectable(true));
+                }
                 ui.add_space(8.0);
                 if ui.button("Try again").clicked() {
                     *todo = Some(Act::Refresh);
@@ -1072,6 +1077,8 @@ fn drops(ui: &Ui, s: &mut State, panes: [(Side, Rect); 2]) {
     let under = panes
         .into_iter()
         .find(|(_, r)| pointer.is_some_and(|p| r.contains(p)));
+    // Files that are still on their way from another computer were dropped there, too.
+    s.aimed = under.map(|(side, _)| side);
 
     let files = ctx.input(|i| {
         let files = i.raw.dropped_files.iter();

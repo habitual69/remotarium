@@ -7,7 +7,13 @@ use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     canvas::Canvas,
     pane::{Listing, Side},
-    peek::{Found, Shown, film::Film, page::Pages, picture::Picture, worker::Book},
+    peek::{
+        Found, Shown,
+        film::{Film, Plays},
+        page::Pages,
+        picture::Picture,
+        worker::Book,
+    },
     state::{Screen, State},
 };
 use rt_core::{
@@ -377,8 +383,10 @@ fn films_songs_and_new_photos_are_shown_by_mpv() {
         });
 
         // mpv may end its own process. The app goes on, and so does the next file.
-        let helper = film(&h).unwrap().player.as_ref().unwrap().process();
-        kill(helper);
+        let Some(Plays::Here(player)) = &film(&h).unwrap().player else {
+            panic!("it plays here");
+        };
+        kill(player.process());
         until(&mut h, "words about it", |h| {
             h.query_by_label_contains("mpv stopped working").is_some()
         });

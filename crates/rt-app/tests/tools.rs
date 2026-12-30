@@ -690,7 +690,7 @@ fn remotes_are_sent_to_another_device() {
 
     let mut h = open(&env);
     press(&mut h, "Remotes");
-    press(&mut h, "Send to a TV or phone…");
+    press(&mut h, "Send to another device…");
     until(&mut h, "the dialog", |h| {
         h.query_by_label("Address").is_some()
     });

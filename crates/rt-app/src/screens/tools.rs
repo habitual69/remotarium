@@ -4,6 +4,7 @@ use super::{
     shell::{icon_button, line},
     usage,
 };
+use crate::desktop::pick::Want;
 use crate::widgets::loader;
 use crate::{
     dialogs::{Dialog, Question, problem},
@@ -239,18 +240,14 @@ impl State {
     }
 
     /// Asks for a file on this computer, for an option of the open form.
-    fn browse(&self, flag: String) {
+    fn browse(&mut self, flag: String) {
         let View::Command(path) = &self.tools.view else {
             return;
         };
         let path = path.clone();
-        self.tasks.run(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a file");
-            let file = dialog.pick_file().await;
-            move |s: &mut Self| {
-                if let (Some(file), Some(f)) = (file, s.tools.forms.get_mut(&path)) {
-                    f.add_file(&flag, &file.path().to_string_lossy());
-                }
+        self.ask_path("Choose a file", false, move |s, file| {
+            if let Some(f) = s.tools.forms.get_mut(&path) {
+                f.add_file(&flag, &file.to_string_lossy());
             }
         });
     }
@@ -301,20 +298,16 @@ impl State {
     }
 
     fn save_output(&self, text: String, name: String) {
-        self.tasks.run(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Save what the command printed")
-                .set_file_name(name);
-            let file = dialog.save_file().await;
-            let r = match file {
-                Some(f) => f.write(text.as_bytes()).await.map_err(|e| e.to_string()),
-                None => Ok(()),
-            };
-            move |s: &mut Self| {
-                if let Err(e) = r {
-                    s.show(Dialog::message("The output was not saved", &e));
+        let want = Want::new("Save what the command printed").named(name);
+        self.ask_place(want, move |s, to| {
+            s.tasks.run(async move {
+                let r = to.write(text.as_bytes()).await;
+                move |s: &mut Self| {
+                    if let Err(e) = r {
+                        s.show(Dialog::message("The output was not saved", &e));
+                    }
                 }
-            }
+            });
         });
     }
 }

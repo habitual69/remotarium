@@ -29,7 +29,7 @@ pub struct Start {
     pub old: Option<JobId>,
 }
 
-type Looked = (Check, Option<Result<Preview, String>>);
+pub(crate) type Looked = (Check, Option<Result<Preview, String>>);
 
 impl State {
     /// Copies or moves the selection to the other pane.
@@ -316,7 +316,7 @@ impl State {
     }
 }
 
-async fn look(core: &Core, spec: &JobSpec, preview: bool) -> Looked {
+pub(crate) async fn look(core: &Core, spec: &JobSpec, preview: bool) -> Looked {
     let narrow = match preview::narrowed(&core.client, spec).await {
         Ok(s) => s,
         Err(PreviewError::Failed(e)) => return (Check::Refused(e), None),

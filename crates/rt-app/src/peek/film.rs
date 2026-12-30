@@ -1,13 +1,57 @@
 //! Films, songs and photos that mpv shows.
 use crate::canvas::Canvas;
-use eframe::egui::{ColorImage, Context, Vec2};
+use eframe::egui::{Color32, ColorImage, Context, Vec2};
 use rt_core::{mpv::Playing, peek::Turn};
 
-use super::{picture::turned, player::Player};
+use super::{
+    picture::turned,
+    player::{Ask, Player},
+};
+use crate::remote::film::FarPlayer;
+
+/// Where mpv runs.
+pub enum Plays {
+    Here(Player),
+    /// On the computer that shows our interface.
+    There(FarPlayer),
+}
+
+impl Plays {
+    fn now(&self) -> Playing {
+        match self {
+            Self::Here(p) => p.now(),
+            Self::There(p) => p.now(),
+        }
+    }
+    fn set_room(&self, room: [usize; 2]) {
+        match self {
+            Self::Here(p) => p.set_room(room),
+            Self::There(p) => p.set_room(room),
+        }
+    }
+    fn pause(&self, pause: bool) {
+        self.ask(Ask::Pause(pause));
+    }
+    fn skip(&self, by: f64) {
+        self.ask(Ask::Skip(by));
+    }
+    fn seek(&self, to: f64) {
+        self.ask(Ask::Seek(to));
+    }
+    pub fn set_volume(&self, volume: f64) {
+        self.ask(Ask::Volume(volume));
+    }
+    fn ask(&self, ask: Ask) {
+        match self {
+            Self::Here(p) => p.ask(ask),
+            Self::There(p) => p.ask(ask),
+        }
+    }
+}
 
 pub struct Film {
     /// Missing in pictures of the app.
-    pub player: Option<Player>,
+    pub player: Option<Plays>,
     pub photo: bool,
     /// Read from the notes of a photo by ourselves.
     turn: Turn,
@@ -19,7 +63,7 @@ pub struct Film {
 }
 
 impl Film {
-    pub fn new(player: Player, photo: bool, turn: Turn, volume: f64) -> Self {
+    pub fn new(player: Plays, photo: bool, turn: Turn, volume: f64) -> Self {
         Self {
             now: player.now(),
             player: Some(player),
@@ -51,6 +95,14 @@ impl Film {
         // The player draws the picture before it is turned.
         let [w, h] = room;
         player.set_room(if turn.swaps_sides() { [h, w] } else { room });
+        let Plays::Here(player) = player else {
+            // The computer with the window puts its picture in the place of this.
+            if self.texture.is_none() && self.now.size.is_some() {
+                let black = ColorImage::filled([2, 2], Color32::BLACK);
+                self.texture = Some(Canvas::new(ctx, black));
+            }
+            return;
+        };
         if let Some(f) = player.frame() {
             let image = ColorImage::from_rgba_premultiplied(f.size, &f.pixels);
             match &mut self.texture {

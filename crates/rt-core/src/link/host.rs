@@ -2,13 +2,13 @@
 use super::{
     Announcement, Answer, Book, Hello, Identity, Link, LinkError, PATIENCE, PORT, PROOF_PATIENCE,
     Peer, SHORT, broken, hear, is_near, key_at, own_name, proofs, same, say_as, server_config,
-    tame,
+    tame, trust,
 };
 use crate::{handover, shares::own_address};
 use quinn::{Connection, Endpoint, Incoming};
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -23,6 +23,10 @@ pub const OPEN: Duration = Duration::from_secs(10 * 60);
 const TRIES: u8 = 5;
 /// Who are not known yet, at the same time.
 const STRANGERS: usize = 16;
+/// Of those, from one address. So one computer alone can't keep everybody else out.
+const FROM_ONE: usize = 4;
+/// For the first words, which need no work.
+const HELLO: Duration = Duration::from_secs(5);
 
 /// Somebody who may use everything here.
 pub type Guest = Link;
@@ -60,7 +64,7 @@ impl Host {
         let me = Identity::open(data).map_err(broken)?;
         let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, how.port));
         let endpoint = Endpoint::server(server_config(&me)?, at)
-            .map_err(|e| broken(format!("UDP port {} can't be used: {e}", how.port)))?;
+            .map_err(|e| LinkError::Port(how.port, e.to_string()))?;
         let port = endpoint.local_addr().map_err(broken)?.port();
         let (name, key) = (own_name(), me.name());
         // Without it the address still works.
@@ -108,11 +112,12 @@ impl Host {
 
     /// Shuts out devices, also those that are connected now.
     pub fn forget(&self, which: impl Fn(&str) -> bool) -> io::Result<()> {
-        self.devices.keep(|p| !which(&p.key))?;
+        let kept = self.devices.keep(|p| !which(&p.key));
+        // Also if that could not be saved.
         for (_, c) in lock(&self.here).iter().filter(|(key, _)| which(key)) {
             c.close(0_u32.into(), b"");
         }
-        Ok(())
+        kept
     }
 
     /// Lets one new device in, for some minutes. Returns the code for it, as `ABCD-EFGH-JKLM`.
@@ -141,18 +146,28 @@ impl Host {
 
     async fn serve(self: Arc<Self>, tx: mpsc::Sender<Guest>) {
         let strangers = Arc::new(Semaphore::new(STRANGERS));
+        let from: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
         while let Some(incoming) = self.endpoint.accept().await {
             if !is_near(incoming.remote_address().ip()) {
                 incoming.ignore();
                 continue;
             }
-            let Ok(place) = strangers.clone().try_acquire_owned() else {
+            let ip = incoming.remote_address().ip();
+            let many = lock(&from).iter().filter(|i| **i == ip).count() >= FROM_ONE;
+            let place = strangers.clone().try_acquire_owned();
+            let Some(place) = place.ok().filter(|_| !many) else {
                 incoming.refuse();
                 continue;
             };
-            let (host, tx) = (self.clone(), tx.clone());
+            lock(&from).push(ip);
+            let (host, tx, from) = (self.clone(), tx.clone(), from.clone());
             tokio::spawn(async move {
                 let greeted = timeout(PROOF_PATIENCE, host.greet(incoming)).await;
+                {
+                    let mut from = lock(&from);
+                    let at = from.iter().position(|i| *i == ip);
+                    at.map(|at| from.swap_remove(at));
+                }
                 drop(place);
                 if let Ok(Ok(guest)) = greeted {
                     host.remember(&guest);
@@ -174,12 +189,17 @@ impl Host {
 
     async fn greet(&self, incoming: Incoming) -> Result<Guest, LinkError> {
         let connecting = incoming.accept().map_err(broken)?;
-        let connection = timeout(PATIENCE, connecting).await.map_err(broken)?;
+        let connection = timeout(HELLO, connecting).await.map_err(broken)?;
         let connection = connection.map_err(broken)?;
         let key = key_at(&connection)?;
-        let (mut send, mut recv) = connection.accept_bi().await.map_err(broken)?;
-        let hello: Hello =
-            serde_json::from_slice(&hear(&mut recv, SHORT).await?).map_err(broken)?;
+        // A caller with a code works on its proof first, which takes a moment on a slow computer.
+        let first = async {
+            let (send, mut recv) = connection.accept_bi().await.map_err(broken)?;
+            let hello = hear(&mut recv, SHORT).await?;
+            Ok::<_, LinkError>((send, hello))
+        };
+        let (mut send, hello) = timeout(PATIENCE, first).await.map_err(broken)??;
+        let hello: Hello = serde_json::from_slice(&hello).map_err(broken)?;
         let peer = Peer {
             name: tame(&hello.name),
             key,
@@ -187,6 +207,9 @@ impl Host {
             since: jiff::Timestamp::now(),
         };
         let answer = self.answer(&connection, &hello, &peer).await?;
+        if matches!(answer, Answer::Welcome { .. }) {
+            trust(&connection);
+        }
         say_as(&mut send, &answer).await?;
         let _ = send.finish();
         if !matches!(answer, Answer::Welcome { .. }) {

@@ -6,6 +6,7 @@ use crate::{
     leaving,
     motion::{self, Moves, swap},
     palette, peek,
+    remote::window,
     screens::{
         carry, dashboard, downloads, files, frame, header, messages, mounts, remotes, settings,
         setup, shares, shell, tasks, tools, transfers,
@@ -56,10 +57,7 @@ impl App {
         if !paths.portable {
             app.state.secrets = Arc::new(secrets::System);
         }
-        let saved = app.state.store.setting(settings::THEME_KEY).ok().flatten();
-        ctx.set_theme(settings::theme_from(saved.as_deref()));
-        let saved = app.state.store.setting(settings::MOTION_KEY).ok().flatten();
-        motion::choose(ctx, saved.as_deref());
+        app.state.look_as_saved(ctx);
         if let Some(p) = problem {
             app.state.show(Dialog::Message {
                 title: "Your history and settings could not be opened".into(),
@@ -100,6 +98,27 @@ impl App {
         Ok(app)
     }
 
+    /// For a computer without a screen. Everything stays in `data`.
+    pub fn headless(
+        ctx: &Context,
+        data: PathBuf,
+        mounts: Option<PathBuf>,
+    ) -> Result<Self, Failure> {
+        // Without its settings a server would do nothing, and nobody would notice.
+        let store = Store::open(&data.join("remotarium.db"))?;
+        let secrets = secrets::File::new(data.join("secrets.json"));
+        let mut app = Self::prepare(ctx, store, data)?;
+        app.state.look_as_saved(ctx);
+        app.state.secrets = Arc::new(secrets);
+        app.state.check_for_updates = true;
+        app.state.releases = option_env!("REMOTARIUM_RELEASES").map(Into::into);
+        app.state.become_headless();
+        app.state.mounts_for_all = mounts;
+        app.state.screen = Screen::Dashboard;
+        app.state.locate();
+        Ok(app)
+    }
+
     /// Starts with a given engine, skipping the search for rclone.
     pub fn with_core(
         ctx: &Context,
@@ -127,6 +146,21 @@ impl App {
             runtime: Some(runtime),
             drawn: false,
         })
+    }
+}
+
+impl State {
+    fn look_as_saved(&self, ctx: &Context) {
+        let saved = |key| self.store.setting(key).ok().flatten();
+        ctx.set_theme(settings::theme_from(saved(settings::THEME_KEY).as_deref()));
+        motion::choose(ctx, saved(settings::MOTION_KEY).as_deref());
+    }
+
+    /// Nobody sees a widget here, and nobody looks at the window yet.
+    pub fn become_headless(&mut self) {
+        self.headless = true;
+        self.hidden = true;
+        self.widget.options.on = false;
     }
 }
 
@@ -161,6 +195,7 @@ impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.state;
         widget::window::show(ui.ctx(), s);
+        window::show(ui.ctx(), s);
         if !std::mem::replace(&mut self.drawn, true) && s.hidden {
             // The first picture shows the window, even one that was only drawn for the widget.
             ui.ctx()
@@ -235,6 +270,7 @@ impl App {
         s.after_preview();
         palette::show(&ctx, s);
         dialogs::show(&ctx, s);
+        dialogs::chooser::show(&ctx, s);
         messages::latest(&ctx, s);
         carry::fly(&ctx, t);
         frame::edges(&ctx);

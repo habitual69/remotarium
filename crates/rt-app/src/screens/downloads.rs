@@ -1,5 +1,6 @@
 //! Files on their way from the internet to a remote.
 use super::shell::{icon_button, primary_button, progress, top};
+use crate::desktop::pick::Want;
 use crate::{
     dialogs::{
         Dialog,
@@ -143,16 +144,10 @@ impl State {
     }
 
     pub fn pick_torrent(&mut self) {
-        self.tasks.run(async {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Open a torrent file");
-            let file = dialog
-                .add_filter("Torrents", &["torrent"])
-                .pick_file()
-                .await;
-            move |s: &mut Self| {
-                if let Some(f) = file {
-                    s.open_torrent(f.path().to_path_buf());
-                }
+        let want = Want::new("Open a torrent file").only("Torrents", "torrent");
+        self.ask_files(want, false, |s, files| {
+            if let Some(f) = files.into_iter().next() {
+                s.open_torrent(f);
             }
         });
     }
@@ -343,16 +338,22 @@ fn drop_file(ui: &Ui, s: &mut State) {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_path_buf()).collect::<Vec<_>>()
     });
-    let is_torrent = |p: &PathBuf| {
-        p.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
-    };
     if files.is_empty() || s.dialog.is_some() {
         return;
     }
-    match files.into_iter().find(is_torrent) {
-        Some(f) => s.open_torrent(f),
-        None => s.notify("Only torrent files can be dropped here."),
+    s.drop_torrent(files);
+}
+
+impl State {
+    pub(crate) fn drop_torrent(&mut self, files: Vec<PathBuf>) {
+        let is_torrent = |p: &PathBuf| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+        };
+        match files.into_iter().find(is_torrent) {
+            Some(f) => self.open_torrent(f),
+            None => self.notify("Only torrent files can be dropped here."),
+        }
     }
 }
 

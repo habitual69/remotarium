@@ -85,9 +85,7 @@ impl State {
         for id in over.into_iter().filter(|id| !asks(id)) {
             self.syncs.asked.remove(&id);
             self.syncs.unseen.retain(|j| *j != id);
-            if let Some(notify) = &self.desktop.notify {
-                notify(News::Over(id));
-            }
+            self.announce(News::Over(id));
             if matches!(&self.dialog, Some(Dialog::Asking(d)) if d.job == id) {
                 self.close_dialog();
             }
@@ -128,9 +126,7 @@ impl State {
             open: Answer::Show(Screen::Transfers),
             about: None,
         };
-        if let Some(notify) = &self.desktop.notify {
-            notify(News::Show(message));
-        }
+        self.announce(News::Show(message));
     }
 
     fn ask_about(&mut self, job: &Job, q: &Question) {
@@ -141,15 +137,13 @@ impl State {
             title: format!("{name} is waiting for your OK"),
             body: format!("{} {}", counted(n), place(n, &job.spec)),
             buttons: vec![
-                ("See changes", Answer::Question(id)),
-                ("Not now", Answer::NotNow(id)),
+                ("See changes".into(), Answer::Question(id)),
+                ("Not now".into(), Answer::NotNow(id)),
             ],
             open: Answer::Question(id),
             about: Some(id),
         };
-        if let Some(notify) = &self.desktop.notify {
-            notify(News::Show(message));
-        }
+        self.announce(News::Show(message));
         self.remember_question(format!("{name} is waiting for your OK: {}", counted(n)), id);
         self.syncs.unseen.retain(|j| *j != id);
         self.syncs.unseen.push_back(id);
@@ -198,6 +192,7 @@ impl State {
                 self.open_question(id);
             }
             Answer::NotNow(id) => self.answer_sync(id, false),
+            Answer::There(at) => self.answered_there(at),
         }
     }
 

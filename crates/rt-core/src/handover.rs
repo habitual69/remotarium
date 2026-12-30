@@ -44,6 +44,8 @@ pub enum HandoverError {
     Broken(#[from] std::io::Error),
     #[error("the other device uses a version that this one does not understand")]
     Unknown,
+    #[error("{0}")]
+    There(String),
     #[error(transparent)]
     Rclone(#[from] RcError),
 }

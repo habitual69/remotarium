@@ -137,8 +137,8 @@ fn a_loss_comes_up_and_waits_for_the_answer() {
     assert_eq!(m.title, "Work is waiting for your OK");
     assert!(m.body.starts_with("1 new, 1 deleted in "), "{}", m.body);
     let buttons = [
-        ("See changes", Answer::Question(id)),
-        ("Not now", Answer::NotNow(id)),
+        ("See changes".into(), Answer::Question(id)),
+        ("Not now".into(), Answer::NotNow(id)),
     ];
     assert_eq!(m.buttons, buttons);
 

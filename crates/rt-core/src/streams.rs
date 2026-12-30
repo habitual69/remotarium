@@ -182,15 +182,24 @@ impl Streams {
             *dir = Some(new);
         }
         let dir = dir.as_ref().expect("made above");
-        let title: String = name.chars().filter(|c| !c.is_control()).collect();
-        let mut file = tempfile::Builder::new()
-            .prefix("play-")
-            .suffix(".m3u8")
-            .tempfile_in(dir)?;
-        write!(file, "#EXTM3U\n#EXTINF:-1,{title}\n{url}\n")?;
-        let (_, path) = file.keep().map_err(|e| e.error)?;
-        Ok(path)
+        write_playlist(dir.path(), name, url)
     }
+}
+
+/// A file in `folder` that leads a player to an address. Only this user can read it.
+pub fn write_playlist(folder: &Path, name: &str, url: &str) -> std::io::Result<PathBuf> {
+    // A second line would be a second entry.
+    if url.contains(char::is_control) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let title: String = name.chars().filter(|c| !c.is_control()).collect();
+    let mut file = tempfile::Builder::new()
+        .prefix("play-")
+        .suffix(".m3u8")
+        .tempfile_in(folder)?;
+    write!(file, "#EXTM3U\n#EXTINF:-1,{title}\n{url}\n")?;
+    let (_, path) = file.keep().map_err(|e| e.error)?;
+    Ok(path)
 }
 
 fn encode(name: &str) -> String {

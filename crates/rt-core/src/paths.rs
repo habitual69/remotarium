@@ -45,6 +45,24 @@ pub fn choose(program: &Path, user: Option<PathBuf>) -> Option<Paths> {
     })
 }
 
+/// Of the program without a window, when a person starts it. Beside the app's own folder, so both
+/// can run.
+pub fn server() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("Remotarium server"))
+}
+
+/// Of the same program as a service.
+pub fn service() -> PathBuf {
+    if cfg!(windows) {
+        let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+        PathBuf::from(base).join("Remotarium")
+    } else if cfg!(target_os = "macos") {
+        "/Library/Application Support/Remotarium".into()
+    } else {
+        "/var/lib/remotarium".into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

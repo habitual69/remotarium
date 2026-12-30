@@ -118,7 +118,13 @@ async fn setup() -> Setup {
     let store = Arc::new(Store::in_memory().unwrap());
     let (client, state) = (d.client(), d.state());
     let folder = env.dir.path().join("mounts");
-    let mounts = Mounts::new(client.clone(), state.clone(), store.clone(), folder).unwrap();
+    let mounts = Mounts::new(
+        client.clone(),
+        state.clone(),
+        store.clone(),
+        MountFolder::own(folder),
+    )
+    .unwrap();
     let secrets = Arc::new(Session::default());
     let shares = Shares::new(client.clone(), state.clone(), store.clone(), secrets).unwrap();
     let jobs = JobManager::new(client.clone(), env.rclone.clone(), state, store).unwrap();

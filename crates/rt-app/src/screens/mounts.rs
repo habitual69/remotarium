@@ -36,7 +36,16 @@ impl State {
             read_only: false,
             at_start: false,
         };
-        self.show(Dialog::Mount(Box::new(Form::new(spec, false))));
+        self.show(Dialog::Mount(Box::new(Form::new(
+            spec,
+            false,
+            self.has_letters(),
+        ))));
+    }
+
+    /// Whether mounts become drives. Nobody else sees the letters of a service.
+    fn has_letters(&self) -> bool {
+        cfg!(windows) && self.mounts_for_all.is_none()
     }
 
     /// Saves the form that is open. A new one is mounted at once.
@@ -185,7 +194,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         Act::UnmountNow => s.unmount(id, true),
         Act::Open(at) => s.open_folder(&at),
         Act::Edit => {
-            let form = Form::new(m.spec, m.state.is_on());
+            let form = Form::new(m.spec, m.state.is_on(), s.has_letters());
             s.show(Dialog::Mount(Box::new(form)));
         }
         Act::Remove => {

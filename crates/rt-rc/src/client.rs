@@ -73,6 +73,18 @@ impl Client {
         )
         .await
     }
+    /// Adds one with settings that were read from another rclone, so nothing is asked.
+    pub async fn put_remote(
+        &self,
+        name: &str,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<(), RcError> {
+        let mut parameters = settings.clone();
+        let kind = parameters.remove("type").unwrap_or_default();
+        let body = json!({ "name": name, "type": kind, "parameters": parameters,
+                           "opt": { "nonInteractive": true, "noObscure": true } });
+        self.raw("config/create", body).await.map(drop)
+    }
     pub async fn update_remote(
         &self,
         name: &str,

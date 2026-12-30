@@ -3,11 +3,11 @@
 //! Each side has a key of its own. The first time, both prove that they know the same code, and
 //! from then on each accepts the other by its key. The proof counts for one connection only, so
 //! somebody in between can't pass it on.
-use crate::handover::typed;
+use crate::{handover::typed, secrets::write_private};
 use argon2::Argon2;
 use quinn::{
     ClientConfig, Connection, Endpoint, IdleTimeout, RecvStream, SendStream, ServerConfig,
-    TransportConfig,
+    TransportConfig, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -20,7 +20,7 @@ use rustls::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, Write},
+    io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     sync::Arc,
@@ -66,8 +66,13 @@ pub enum LinkError {
     TheyAreOlder(String),
     #[error("the Remotarium on {0} is newer than this one. Update this one")]
     TheyAreNewer(String),
+    #[error("UDP port {0} can't be used: {1}")]
+    Port(u16, String),
     #[error("the connection broke off: {0}")]
     Broken(String),
+    /// What the other side could not do, in its own words.
+    #[error("{0}")]
+    There(String),
 }
 
 fn broken(e: impl std::fmt::Display) -> LinkError {
@@ -88,16 +93,6 @@ pub fn own_name() -> String {
 fn tame(name: &str) -> String {
     let fine = name.chars().filter(|c| !c.is_control());
     fine.take(60).collect()
-}
-
-/// Writes a file that nobody but this user can read, and never half of it.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    // Closed to others from the start.
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map(drop).map_err(|e| e.error)
 }
 
 /// The key of this computer.
@@ -238,12 +233,28 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-fn transport() -> Arc<TransportConfig> {
+fn transport() -> TransportConfig {
     let mut t = TransportConfig::default();
     let idle = IdleTimeout::try_from(Duration::from_secs(12)).expect("a short time");
     t.keep_alive_interval(Some(Duration::from_secs(3)));
     t.max_idle_timeout(Some(idle));
-    Arc::new(t)
+    // Everything here is a conversation in both directions.
+    t.max_concurrent_uni_streams(0_u8.into());
+    t.datagram_receive_buffer_size(None);
+    t
+}
+
+/// Strangers get one conversation with little in it, so that they can't fill the memory.
+fn for_strangers() -> TransportConfig {
+    let mut t = transport();
+    t.max_concurrent_bidi_streams(1_u8.into());
+    t.receive_window(VarInt::from_u32(32 << 10));
+    t
+}
+/// The usual amount, for somebody who is known.
+fn trust(connection: &Connection) {
+    connection.set_max_concurrent_bi_streams(100_u8.into());
+    connection.set_receive_window(VarInt::MAX);
 }
 
 fn server_config(me: &Identity) -> Result<ServerConfig, LinkError> {
@@ -258,7 +269,7 @@ fn server_config(me: &Identity) -> Result<ServerConfig, LinkError> {
     tls.alpn_protocols = vec![ALPN.into()];
     let tls = QuicServerConfig::try_from(tls).map_err(broken)?;
     let mut config = ServerConfig::with_crypto(Arc::new(tls));
-    config.transport_config(transport());
+    config.transport_config(Arc::new(for_strangers()));
     Ok(config)
 }
 
@@ -275,7 +286,7 @@ fn client_config(me: &Identity) -> Result<ClientConfig, LinkError> {
     tls.alpn_protocols = vec![ALPN.into()];
     let tls = QuicClientConfig::try_from(tls).map_err(broken)?;
     let mut config = ClientConfig::new(Arc::new(tls));
-    config.transport_config(transport());
+    config.transport_config(Arc::new(transport()));
     Ok(config)
 }
 

@@ -15,7 +15,13 @@ use crate::{
 use board::{Board, Doing, Facts};
 use eframe::egui::Pos2;
 use options::Options;
-use rt_core::{daemon::DaemonState, location::Location, network, store::Store};
+use rt_core::{
+    daemon::DaemonState,
+    jobs::Job,
+    location::Location,
+    network::{self, Network},
+    store::Store,
+};
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -129,8 +135,6 @@ impl State {
             }
         });
         let now = self.now();
-        // Pictures of the app are the same without a network.
-        let route = self.pretend_now.is_some() || network::has_route();
         Board::new(Facts {
             message,
             remotes: &self.places.remotes,
@@ -139,18 +143,21 @@ impl State {
             jobs: &jobs,
             tasks: &self.saved,
             paused: core.is_some_and(|c| c.jobs.is_paused()),
-            network: network::state(
-                route,
-                &jobs,
-                now.timestamp().as_second(),
-                self.connection.since,
-            ),
+            network: self.network(&jobs),
             speeds: self.speeds(),
             samples: &self.traffic.samples,
             doing: doing.collect(),
             drives: self.widget.options.drives,
             now: &now,
         })
+    }
+
+    /// Whether storage can be reached, as far as it is known without asking.
+    pub(crate) fn network(&self, jobs: &[Job]) -> Network {
+        // Pictures of the app are the same without a network.
+        let route = self.pretend_now.is_some() || network::has_route();
+        let now = self.now().timestamp().as_second();
+        network::state(route, jobs, now, self.connection.since)
     }
 
     pub fn set_widget(&mut self, options: Options) {

@@ -917,6 +917,7 @@ fn screens_match_their_pictures() {
                     s.store.clone(),
                     s.secrets.clone(),
                     "data".as_ref(),
+                    rt_core::mounts::MountFolder::own("data/mounts".into()),
                     None,
                 )
                 .unwrap()

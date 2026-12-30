@@ -29,7 +29,13 @@ fn no_driver() -> bool {
 
 fn mounts(env: &Env, d: &Daemon) -> Mounts {
     let store = Arc::new(Store::in_memory().unwrap());
-    Mounts::new(d.client(), d.state(), store, env.dir.path().join("mounts")).unwrap()
+    Mounts::new(
+        d.client(),
+        d.state(),
+        store,
+        MountFolder::own(env.dir.path().join("mounts")),
+    )
+    .unwrap()
 }
 
 fn spec(env: &Env, folder: &str) -> MountSpec {
@@ -235,7 +241,13 @@ async fn mounts_at_start_by_itself() {
     s.at_start = true;
     store.save_mount(&s).unwrap();
     store.save_mount(&spec(&env, "other")).unwrap();
-    let m = Mounts::new(d.client(), d.state(), store, env.dir.path().join("mounts")).unwrap();
+    let m = Mounts::new(
+        d.client(),
+        d.state(),
+        store,
+        MountFolder::own(env.dir.path().join("mounts")),
+    )
+    .unwrap();
     let all = wait(&m, "mounted", |all| all[0].state.is_on()).await;
     assert_eq!(all[1].state, MountState::Off);
     m.unmount_all().await;
@@ -288,7 +300,13 @@ async fn a_drive_is_gone_if_rclone_does_not_come_back() {
     let ready = d.state().borrow().clone();
     let (tx, rx) = tokio::sync::watch::channel(ready.clone());
     let store = Arc::new(Store::in_memory().unwrap());
-    let m = Mounts::new(d.client(), rx, store, env.dir.path().join("mounts")).unwrap();
+    let m = Mounts::new(
+        d.client(),
+        rx,
+        store,
+        MountFolder::own(env.dir.path().join("mounts")),
+    )
+    .unwrap();
     let id = m.save(spec(&env, "a")).unwrap();
     m.mount(id).await;
     let place = at(&m, id);

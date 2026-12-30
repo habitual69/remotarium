@@ -1,8 +1,11 @@
 //! Runs the app without a window, and draws it for somebody else.
-use super::wire::{Around, Known, Picture};
+use super::{
+    server::no_window,
+    wire::{Around, Known, Picture},
+};
 use crate::App;
 use eframe::{
-    egui::{ColorImage, Context, RawInput, TextureId, TextureOptions, ViewportId},
+    egui::{ColorImage, Context, OutputCommand, RawInput, TextureId, TextureOptions, ViewportId},
     epaint::{ImageData, ImageDelta, textures::TexturesDelta},
 };
 use std::{collections::HashMap, time::Duration};
@@ -13,6 +16,8 @@ pub struct Stage {
     known: Known,
     /// Everything that the pictures use, for somebody who comes later.
     textures: HashMap<TextureId, (ColorImage, TextureOptions)>,
+    /// Pages and texts for the person, from a time when nothing was drawn.
+    later: Vec<OutputCommand>,
 }
 
 /// One picture, ready to be sent.
@@ -20,6 +25,8 @@ pub struct Shown {
     pub message: Vec<u8>,
     /// When the next one is due, if nothing happens until then.
     pub next: Duration,
+    /// Pages that it opens.
+    pub links: Vec<String>,
 }
 
 impl Stage {
@@ -31,15 +38,19 @@ impl Stage {
             app,
             known: Known::default(),
             textures: HashMap::new(),
+            later: vec![],
         })
     }
 
-    /// Goes on with everything while nobody looks.
-    pub fn idle(&mut self) {
-        let hidden = RawInput::default();
-        let done = self.ctx.run_logic(&hidden, |ctx| self.app.step(ctx));
-        // Nobody is there to copy a text or to see a window.
-        drop(done);
+    /// Goes on with everything while nothing is drawn. `looks` if somebody only waits, such as with
+    /// a minimized window.
+    pub fn idle(&mut self, looks: bool) {
+        let done = self.ctx.run_logic(&no_window(), |ctx| self.app.step(ctx));
+        match looks {
+            true => self.later.extend(done.platform_output.commands),
+            // Nobody is there to copy a text or to see a page.
+            false => self.later.clear(),
+        }
     }
 
     /// Draws the next picture. `whole` sends every image again, for somebody new.
@@ -61,9 +72,17 @@ impl Stage {
         let shapes = std::mem::take(&mut out.shapes);
         let picture = Picture::new(scale, self.ctx.tessellate(shapes, scale));
         let window = out.viewport_output.remove(&ViewportId::ROOT);
+        let page = |c: &OutputCommand| match c {
+            OutputCommand::OpenUrl(o) => Some(o.url.clone()),
+            _ => None,
+        };
+        let mut commands = std::mem::take(&mut self.later);
+        commands.append(&mut out.platform_output.commands);
+        let links = commands.iter().filter_map(page).collect();
         let around = Around {
+            film: self.app.state.film_there(),
             cursor: out.platform_output.cursor_icon,
-            commands: std::mem::take(&mut out.platform_output.commands),
+            commands,
             ime: out.platform_output.ime,
             window: window
                 .as_ref()
@@ -71,6 +90,7 @@ impl Stage {
                 .unwrap_or_default(),
         };
         Shown {
+            links,
             next: window.map_or(Duration::MAX, |w| w.repaint_delay),
             message: self.known.send(picture, delta, around),
         }

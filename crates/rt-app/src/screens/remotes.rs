@@ -331,6 +331,8 @@ impl State {
     }
 
     fn sign_in(&mut self) {
+        // rclone needs the port on this computer now.
+        self.links.sign_in = None;
         let tasks = self.tasks.clone();
         let Some(e) = &mut self.editor else { return };
         let (id, Some(mut wizard)) = (e.id, e.wizard.clone()) else {
@@ -427,7 +429,8 @@ fn list(ui: &mut Ui, s: &mut State) {
                 if primary_button(ui, "Add a remote").clicked() {
                     s.add_remote();
                 }
-                if !s.places.remotes.is_empty() && ui.button("Send to a TV or phone…").clicked() {
+                if !s.places.remotes.is_empty() && ui.button("Send to another device…").clicked()
+                {
                     s.ask_handover();
                 }
             });
@@ -438,6 +441,11 @@ fn list(ui: &mut Ui, s: &mut State) {
                     RichText::new("Add your cloud storage to browse it, copy files and more.")
                         .color(t.muted),
                 );
+                if s.is_headless() {
+                    let text = "Or bring those of your own computer: choose “Send to another \
+                                device…” on this page of its own window.";
+                    ui.label(RichText::new(text).color(t.muted));
+                }
             }
             ScrollArea::vertical()
                 .auto_shrink([false, false])

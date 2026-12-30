@@ -6,12 +6,18 @@ use crate::{
 };
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, CursorIcon, Frame, Id, Panel, PointerButton, Pos2,
-    Rect, ResizeDirection, Sense, TextureHandle, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    Rect, ResizeDirection, Sense, TextureHandle, Ui, UiBuilder, ViewportCommand,
+    os::OperatingSystem, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 /// On a Mac the system's own title bar is what people expect.
 pub const OWN: bool = !cfg!(target_os = "macos");
+
+/// The same for the computer that shows the window.
+fn is_own(ctx: &Context) -> bool {
+    ctx.os() != OperatingSystem::Mac
+}
 
 /// Width of the window's buttons.
 const BUTTON: f32 = 36.0;
@@ -38,7 +44,7 @@ pub fn logo(ui: &Ui, rect: Rect) {
 /// Lets people move the window here. `behind` a dialog nothing gets the pointer, but a window
 /// can still be moved.
 pub fn grip(ui: &Ui, rect: Rect, name: &str, behind: bool) {
-    if !OWN {
+    if !is_own(ui.ctx()) {
         return;
     }
     let max = is_maximized(ui);
@@ -74,12 +80,13 @@ pub fn title_bar(ui: &mut Ui, behind: bool, add: impl FnOnce(&mut Ui)) {
         .frame(Frame::new())
         .show(ui, |ui| {
             let mut rect = ui.max_rect();
-            if OWN {
+            let own = is_own(ui.ctx());
+            if own {
                 rect.max.x -= 3.0 * BUTTON + 10.0;
             }
             grip(ui, rect, "title", behind);
             ui.scope_builder(UiBuilder::new().max_rect(rect), add);
-            if OWN {
+            if own {
                 buttons(ui, behind);
             }
         });
@@ -171,7 +178,7 @@ pub fn edges(ctx: &Context) {
         let v = i.viewport();
         v.maximized.unwrap_or(false) || v.fullscreen.unwrap_or(false)
     });
-    if !OWN || whole {
+    if !is_own(ctx) || whole {
         return;
     }
     let window = ctx.content_rect();

@@ -1,5 +1,6 @@
 //! Adding, editing and removing entries in rclone's config.
 use crate::cli::{Leash, Rclone};
+use crate::handover;
 use crate::runner::Run;
 use rt_forms::Values;
 use rt_rc::{
@@ -26,6 +27,8 @@ pub enum RemoteError {
     Name(&'static str),
     #[error("a remote named {0} already exists")]
     Exists(String),
+    #[error("rclone did not keep the settings of {0} as they were sent")]
+    Changed(String),
     #[error("could not back up your rclone settings, so nothing was changed: {0}")]
     Backup(String),
     #[error("sign-in did not finish: {0}")]
@@ -123,6 +126,43 @@ impl Remotes {
                 Err(e)
             }
         }
+    }
+
+    /// Adds what another computer sent, and never replaces one of ours. Returns how many are new.
+    pub async fn take(&self, new: handover::Remotes) -> Result<usize, RemoteError> {
+        // Its sign-in may have been renewed on one side since.
+        let same = |a: &Values, b: &Values| {
+            let mut all = a.keys().chain(b.keys()).filter(|k| *k != "token");
+            all.all(|k| a.get(k) == b.get(k))
+        };
+        let ours = self.client.dump_config().await?;
+        for (name, values) in &new {
+            check_name(name)?;
+            if ours.get(name).is_some_and(|o| !same(o, values)) {
+                return Err(RemoteError::Exists(name.clone()));
+            }
+        }
+        self.backup().await?;
+        let mut added = 0;
+        for (name, values) in &new {
+            // Somebody else may have added it meanwhile.
+            match self.client.dump_config().await?.get(name) {
+                None => {}
+                Some(o) if same(o, values) => continue,
+                Some(_) => return Err(RemoteError::Exists(name.clone())),
+            }
+            // The answer may be a question that has no meaning here. What counts is what it kept.
+            let answer = self.client.put_remote(name, values).await;
+            let mut now = self.client.dump_config().await?;
+            if !now.remove(name).is_some_and(|kept| same(&kept, values)) {
+                // Half of it would be in the way of the next try.
+                let _ = self.client.delete_remote(name).await;
+                answer?;
+                return Err(RemoteError::Changed(name.clone()));
+            }
+            added += 1;
+        }
+        Ok(added)
     }
 
     /// `changes` holds only the values that differ.

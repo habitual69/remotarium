@@ -2,6 +2,8 @@
 //!
 //! A finished picture is a list of triangles and the images in them. Most of it is the same as
 //! the picture before, so only what lies between the first and the last change is sent.
+use super::talk::Facts;
+use crate::desktop::notify::Answer;
 use eframe::{
     egui::{
         ColorImage, CursorIcon, Mesh, OutputCommand, RawInput, Rect, TextureId, TextureOptions,
@@ -36,6 +38,10 @@ pub enum Ask {
     Input(Box<RawInput>),
     /// The last picture arrived, so the next one may come.
     Seen,
+    /// The person clicked on a message of the system.
+    Answered(Answer),
+    /// Something changed about this computer.
+    Facts(Facts),
 }
 
 /// Everything that is not in the picture itself.
@@ -45,6 +51,8 @@ pub struct Around {
     pub commands: Vec<OutputCommand>,
     /// Text is being typed there.
     pub ime: Option<IMEOutput>,
+    /// The app with the window shows a film in the place of this image.
+    pub film: Option<TextureId>,
     /// For the window, such as to close it.
     pub window: Vec<ViewportCommand>,
 }

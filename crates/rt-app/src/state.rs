@@ -6,14 +6,20 @@ use crate::{
     desktop::{
         Desktop,
         notify::{Answer, Kind, Message, News},
+        pick::{Place, Want},
     },
-    dialogs::{Dialog, Handover},
+    dialogs::{Dialog, Handover, chooser::Chooser},
     folders::Folders,
     format,
     palette::Palette,
     pane::{Load, Pane, Side},
     peek::{Found, Peek},
     reconnect::Connection,
+    remote::{
+        client::Links,
+        server::{Far, INCOMING},
+        talk::Say,
+    },
     screens::{messages::Note, remotes::Editor, tools::Tools},
     traffic::Traffic,
     transfers::Start,
@@ -30,7 +36,7 @@ use rt_core::{
     installer::{self, Located},
     jobs::{Job, JobId, JobKind, JobSpec, JobState},
     location::Location,
-    mounts::{MountId, MountState},
+    mounts::{MountFolder, MountId, MountState},
     options::{self, OptionError, Options},
     proxy::Proxy,
     rc::types::Provider,
@@ -42,6 +48,7 @@ use rt_core::{
     streams,
     tasks::Task,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -50,7 +57,7 @@ use std::{
 };
 use tokio::{sync::watch, task::AbortHandle};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Screen {
     Dashboard,
     Files,
@@ -137,6 +144,18 @@ pub struct State {
     pub pretend_now: Option<jiff::ZonedDateTime>,
     pub secrets: Arc<dyn Secrets>,
     pub portable: bool,
+    /// Without a window of its own.
+    pub headless: bool,
+    /// Set for a service, whose mounts are for others.
+    pub mounts_for_all: Option<PathBuf>,
+    /// Set with `headless`, once others can connect.
+    pub far: Option<Far>,
+    /// Other computers whose interface is shown here.
+    pub links: Links,
+    /// Asks for a file or folder of this computer, above everything else.
+    pub chooser: Option<Chooser>,
+    /// The pane under the pointer.
+    pub aimed: Option<Side>,
     /// Off in tests, which must not use the internet.
     pub check_for_updates: bool,
     /// Where new versions of this app appear: a service, and `owner/name` on it.
@@ -178,7 +197,7 @@ pub struct State {
     /// Deletes, renames and remote setups under way. Quitting would leave them half done.
     pub changing: usize,
     /// Dropped files from further folders, asked about one after another.
-    waiting: VecDeque<JobSpec>,
+    pub(crate) waiting: VecDeque<JobSpec>,
     /// A retry whose remaining files are still being looked up.
     pub retrying: Option<JobId>,
     /// Tasks saved to run again.
@@ -259,6 +278,12 @@ impl State {
             pretend_now: None,
             secrets: Arc::new(Session::default()),
             portable: false,
+            headless: false,
+            mounts_for_all: None,
+            far: None,
+            links: Links::default(),
+            chooser: None,
+            aimed: None,
             check_for_updates: false,
             releases: None,
             newer_app: None,
@@ -411,11 +436,17 @@ impl State {
         };
     }
 
+    /// Everything is in our own folder: on a stick, or on a server where the service has no
+    /// folder of its own.
+    fn keeps_together(&self) -> bool {
+        self.portable || self.headless
+    }
+
     /// The chosen config file. `None` leaves it to rclone.
     pub fn config_file(&self) -> Option<PathBuf> {
         let chosen = self.saved_path(CONFIG_KEY);
         let given = || std::env::var_os("RCLONE_CONFIG").map(PathBuf::from);
-        let own = || self.portable.then(|| self.data.join("rclone.conf"));
+        let own = || self.keeps_together().then(|| self.data.join("rclone.conf"));
         chosen.or_else(given).or_else(own)
     }
     pub fn has_own_config(&self) -> bool {
@@ -439,7 +470,7 @@ impl State {
             .unwrap_or_default();
         let remember = self.flag(REMEMBER_KEY, false);
         let mut env = vec![];
-        if self.portable {
+        if self.keeps_together() {
             let cache = self.data.join("cache").to_string_lossy().into_owned();
             env.push(("RCLONE_CACHE_DIR".to_owned(), cache));
         }
@@ -478,12 +509,23 @@ impl State {
                     s.store.clone(),
                     s.secrets.clone(),
                     &s.data,
+                    s.mount_folder(),
                 ) {
                     Ok(core) => s.run(core),
                     Err(e) => s.phase = Phase::NeedRclone(sentence(&e.to_string())),
                 }
             }
         });
+    }
+
+    fn mount_folder(&self) -> MountFolder {
+        match self.mounts_for_all.clone() {
+            Some(path) => MountFolder {
+                path,
+                for_all: true,
+            },
+            None => MountFolder::own(self.data.join("mounts")),
+        }
     }
 
     /// Options for everything that rclone does.
@@ -714,6 +756,7 @@ impl State {
             self.check(spec, ask);
         }
         self.quit_if_done();
+        self.tick_links();
         self.traffic.note(self.speeds(), Instant::now());
         self.follow_network();
         self.update_folders();
@@ -910,11 +953,8 @@ impl State {
     /// A click on it leads to `screen`.
     fn tell_if(&self, key: &str, kind: Kind, title: &str, body: &str, screen: Screen) {
         let wanted = || self.flag(key, true);
-        if let Some(notify) = &self.desktop.notify
-            && (self.hidden || !self.in_front)
-            && wanted()
-        {
-            notify(News::Show(Message {
+        if (self.hidden || !self.in_front) && wanted() {
+            self.announce(News::Show(Message {
                 kind,
                 title: title.into(),
                 body: body.into(),
@@ -922,6 +962,16 @@ impl State {
                 open: Answer::Show(screen),
                 about: None,
             }));
+        }
+    }
+
+    /// Hands it to the system of the computer that the person sits at. Without anybody there it
+    /// only waits behind the bell.
+    pub fn announce(&self, news: News) {
+        if let Some(notify) = &self.desktop.notify {
+            notify(news);
+        } else if let Some(v) = self.visitor() {
+            v.say(&Say::News(news));
         }
     }
 
@@ -1367,6 +1417,9 @@ impl State {
             return;
         };
         let (name, streams) = (item.name.clone(), core.streams.clone());
+        if self.is_headless() {
+            return self.play_there(at, name, streams);
+        }
         let Some(player) = self.player() else {
             self.show(Dialog::Message {
                 title: "No player was found".into(),
@@ -1391,37 +1444,27 @@ impl State {
 
     /// Asks where to save the list of files, then writes it.
     pub fn export(&mut self, at: Location, subfolders: bool, format: Format) {
-        self.tasks.run(async move {
-            let name = format!("{}.{}", at.name().trim_end_matches(':'), format.extension());
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Save the list of files")
-                .set_file_name(name)
-                .add_filter(format.extension(), &[format.extension()]);
-            let file = dialog.save_file().await;
-            move |s: &mut Self| {
-                if let Some(f) = file {
-                    s.write_list(at, subfolders, format, f.path().to_path_buf());
-                }
-            }
+        let end = format.extension();
+        let name = format!("{}.{end}", at.name().trim_end_matches(':'));
+        let want = Want::new("Save the list of files").named(name);
+        self.ask_place(want.only(end, end), move |s, to| {
+            s.write_list(at, subfolders, format, to);
         });
     }
-    pub fn write_list(&mut self, at: Location, subfolders: bool, format: Format, to: PathBuf) {
+    pub fn write_list(&mut self, at: Location, subfolders: bool, format: Format, to: Place) {
         let Some(client) = self.core().map(|c| c.client.clone()) else {
             return;
         };
         self.notify("Reading the list of files…");
         self.tasks.run(async move {
             let r = match export::list(&client, &at, subfolders, format).await {
-                Ok((text, n)) => tokio::fs::write(&to, text)
-                    .await
-                    .map(|()| n)
-                    .map_err(|e| e.to_string()),
+                Ok((text, n)) => to.write(text.as_bytes()).await.map(|to| (to, n)),
                 Err(e) => Err(e.to_string()),
             };
             move |s: &mut Self| match r {
-                Ok(n) => {
+                Ok((to, n)) => {
                     let n = format::count(n, "item");
-                    s.notify(format!("Saved a list of {n} to {}.", to.display()));
+                    s.notify(format!("Saved a list of {n} to {to}."));
                 }
                 Err(e) => {
                     s.show(Dialog::message("The list was not saved", &e));
@@ -1454,15 +1497,11 @@ impl State {
 
     /// Asks for files of this computer, and copies them to this pane.
     pub fn upload(&mut self, side: Side) {
-        self.tasks.run(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose files to copy");
-            let files = dialog.pick_files().await.unwrap_or_default();
-            move |s: &mut Self| {
-                let paths: Vec<_> = files.iter().map(|f| f.path().to_path_buf()).collect();
-                if !paths.is_empty() {
-                    s.dropped(side, paths);
-                }
-            }
+        let Some(to) = self.pane(side).tab().at.clone() else {
+            return;
+        };
+        self.ask_files(Want::new("Choose files to copy"), true, move |s, files| {
+            s.bring(to, files);
         });
     }
 
@@ -1471,6 +1510,17 @@ impl State {
         let Some(to) = self.pane(side).tab().at.clone() else {
             return self.notify("Open a folder first, then drop the files on it.");
         };
+        self.bring(to, paths);
+    }
+
+    /// Copies files of the person to a folder.
+    pub fn bring(&mut self, to: Location, paths: Vec<PathBuf>) {
+        // Those that came over the network are only here for this.
+        let incoming = self.data.join(INCOMING);
+        let kind = match paths.iter().all(|p| p.starts_with(&incoming)) {
+            true => JobKind::Move,
+            false => JobKind::Copy,
+        };
         self.tasks.run(async move {
             // Off the interface, because a network drive may take long to answer.
             let r = tokio::task::spawn_blocking(move || by_folder(&paths)).await;
@@ -1478,7 +1528,7 @@ impl State {
                 let (groups, unreadable) = r.unwrap_or_default();
                 for (from, items) in groups {
                     s.waiting
-                        .push_back(JobSpec::new(JobKind::Copy, from, items, to.clone()));
+                        .push_back(JobSpec::new(kind, from, items, to.clone()));
                 }
                 if !unreadable.is_empty() {
                     s.show(Dialog::Message {
@@ -1539,11 +1589,16 @@ impl State {
         let Some(client) = self.core().map(|c| c.client.clone()) else {
             return;
         };
+        let servers = self.servers_to_send_to();
+        let servers: Vec<_> = servers.into_iter().map(|p| (p.key, p.name)).collect();
         self.tasks.run(async move {
             let all = client.dump_config().await;
             move |s: &mut Self| {
                 s.show(match all {
-                    Ok(all) => Dialog::Handover(Box::new(Handover::new(&all))),
+                    Ok(all) => Dialog::Handover(Box::new(Handover {
+                        servers,
+                        ..Handover::new(&all)
+                    })),
                     Err(e) => Dialog::message("The remotes can't be read", &e.to_string()),
                 });
             }
@@ -1555,19 +1610,33 @@ impl State {
         let Some(client) = self.core().map(|c| c.client.clone()) else {
             return;
         };
+        let to = match &self.dialog {
+            Some(Dialog::Handover(d)) if !d.busy => d.to.clone(),
+            _ => return,
+        };
+        let way = to.map(|key| self.way_to(&key)).transpose();
         let Some(Dialog::Handover(d)) = &mut self.dialog else {
             return;
         };
-        if d.busy {
-            return;
-        }
+        let way = match way {
+            Ok(w) => w,
+            Err(e) => return d.error = Some(sentence(&e)),
+        };
         (d.busy, d.error) = (true, None);
         let (names, address, code) = (d.chosen(), d.address.clone(), d.code.clone());
         self.tasks.run(async move {
+            let mut kept = 0;
             let send = async {
                 let remotes = handover::pack(&client.dump_config().await?, &names)?;
                 let n = remotes.len();
-                handover::send(&address, &code, remotes).await?;
+                match way {
+                    Some(way) => {
+                        let r = way.give(&remotes).await;
+                        let new = r.map_err(|e| HandoverError::There(e.to_string()))?;
+                        kept = n.saturating_sub(new);
+                    }
+                    None => handover::send(&address, &code, remotes).await?,
+                }
                 Ok::<_, HandoverError>(n)
             };
             let r = send.await;
@@ -1576,7 +1645,15 @@ impl State {
                     if s.dialog_for(id).is_some() {
                         s.close_dialog();
                     }
-                    s.notify(format!("Sent {}.", format::count(n, "remote")));
+                    let sent = format::count(n - kept, "remote");
+                    s.notify(match kept {
+                        0 => format!("Sent {sent}."),
+                        // Perhaps with another account.
+                        1 => format!("Sent {sent}. One was there already and keeps its sign-in."),
+                        _ => format!(
+                            "Sent {sent}. The others were there already and keep their sign-ins."
+                        ),
+                    });
                 }
                 Err(e) => {
                     let e = sentence(&e.to_string());

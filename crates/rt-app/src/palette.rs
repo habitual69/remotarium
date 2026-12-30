@@ -25,6 +25,7 @@ enum Target {
     Task(TaskId),
     Command(String),
     Download,
+    Connect,
 }
 
 struct Entry {
@@ -80,6 +81,11 @@ impl State {
         let also = "web address url magnet torrent aria2";
         let text = "Download from a link…";
         all.push(new(text, "Start", also, Target::Download));
+        if !self.is_headless() {
+            let also = "server headless service pair code remote computer";
+            let text = "Connect to another Remotarium…";
+            all.push(new(text, "Open", also, Target::Connect));
+        }
         for r in &self.places.remotes {
             let at = Location::remote(&r.name);
             all.push(new(&r.name, "Open", &r.kind, Target::Place(at)));
@@ -129,6 +135,7 @@ impl State {
             }
             Target::Command(path) => self.open_command(&path),
             Target::Download => self.ask_download(None),
+            Target::Connect => self.ask_connect(),
         }
     }
 }

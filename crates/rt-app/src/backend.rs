@@ -9,7 +9,7 @@ use rt_core::{
     downloads::Downloads,
     files::FileOps,
     jobs::JobManager,
-    mounts::Mounts,
+    mounts::{MountFolder, Mounts},
     rc::Client,
     reconnect::{Reconnect, Return},
     remotes::Remotes,
@@ -86,6 +86,11 @@ impl Tasks {
     /// For starting something that needs tokio around it.
     pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
         self.handle.enter()
+    }
+
+    /// Waits for work, from a thread that may stand still.
+    pub fn wait<T>(&self, work: impl Future<Output = T>) -> T {
+        self.handle.block_on(work)
     }
 
     /// Shows a page in the person's browser.
@@ -198,6 +203,7 @@ impl Core {
         store: Arc<Store>,
         secrets: Arc<dyn Secrets>,
         data: &Path,
+        mounts: MountFolder,
     ) -> Result<Self, StoreError> {
         let _inside = tasks.handle.enter();
         let daemon = Arc::new(Daemon::start(rclone.clone()));
@@ -210,6 +216,7 @@ impl Core {
             store,
             secrets,
             data,
+            mounts,
             Some(daemon),
         )
     }
@@ -223,11 +230,12 @@ impl Core {
         store: Arc<Store>,
         secrets: Arc<dyn Secrets>,
         data: &Path,
+        mounts: MountFolder,
         daemon: Option<Arc<Daemon>>,
     ) -> Result<Self, StoreError> {
         let _inside = tasks.handle.enter();
         let (d, saved) = (daemon_state.clone(), store.clone());
-        let mounts = Mounts::new(client.clone(), d, saved, data.join("mounts"))?;
+        let mounts = Mounts::new(client.clone(), d, saved, mounts)?;
         let (d, saved) = (daemon_state.clone(), store.clone());
         let shares = Shares::new(client.clone(), d, saved, secrets)?;
         let (d, saved) = (daemon_state.clone(), store.clone());
