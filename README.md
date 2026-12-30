@@ -57,6 +57,15 @@ Save a transfer as a task and choose when it runs: by hand, once, repeating, or 
   <img src="site/img/task-dark.webp" alt="The form for a task, with the choices By hand, Once, Repeat and On changes">
 </picture>
 
+### Syncs that ask first
+
+New files go through at once. Before a sync deletes or replaces something, you get a notification and see each file with where it comes from and where it goes. Nothing changes until you press "Sync".
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="site/img/sync-light.webp">
+  <img src="site/img/sync-dark.webp" alt="A sync that waits for an OK: the files it would add, update and delete, each with its icon and where it goes">
+</picture>
+
 ### From a link to your cloud
 
 Paste web links or magnet links, or open a torrent file, and choose a folder on a remote. [aria2](https://aria2.github.io) downloads in several connections, goes on after a break, and rclone sends the result on. With "Send straight to the remote", a web file never touches your disk.

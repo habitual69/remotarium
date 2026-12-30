@@ -110,18 +110,23 @@ mod desk {
         core::{HSTRING, IInspectable, Interface, Result},
     };
 
-    const ID: &str = "Remotarium";
+    const NAME: &str = "Remotarium";
+    /// Windows never looks again for the picture of a name it knows, and 0.1.0 used `NAME`
+    /// without one.
+    const ID: &str = "Remotarium.Desktop";
+    const KNOWN: &str = r"Software\Classes\AppUserModelId";
     /// Every Windows has it. Without an entry of our own, only a known program may say anything.
     const POWERSHELL: &str =
         r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
 
     fn register(picture: Option<PathBuf>) -> bool {
-        let key = format!(r"Software\Classes\AppUserModelId\{ID}");
+        let _ = windows_registry::CURRENT_USER.remove_tree(format!(r"{KNOWN}\{NAME}"));
+        let key = format!(r"{KNOWN}\{ID}");
         let known = windows_registry::CURRENT_USER.create(key).and_then(|k| {
             if let Some(p) = picture {
                 k.set_string("IconUri", p.to_string_lossy().as_ref())?;
             }
-            k.set_string("DisplayName", ID)
+            k.set_string("DisplayName", NAME)
         });
         known.is_ok()
     }

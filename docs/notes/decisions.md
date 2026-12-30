@@ -40,7 +40,7 @@ Decided:
 - the same folder can't be mounted twice at once, since rclone can't tell their uploads apart — cost if wrong: a person who wants two presets for one folder must choose one
 - tests and probes had filled rclone's real cache folder; deleted vfs and vfsMeta there (both made today by these tests, nothing else in them), and tests now use their own — cost: none
 - "Quit when finished" waits for transfers and uploads and then looks again, instead of a waiting dialog; a banner cancels it — cost if wrong: none
-- on Windows notifications need one entry in the person's registry (Software\Classes\AppUserModelId\Remotarium), or they would claim to be from PowerShell — cost if wrong: an uninstaller must remove it (M4)
+- on Windows notifications need one entry in the person's registry (Software\Classes\AppUserModelId\Remotarium.Desktop), or they would claim to be from PowerShell — cost if wrong: an uninstaller must remove it (M4)
 - a portable copy keeps passwords only until it quits, has no start at login and writes nothing to the registry — cost if wrong: portable users type their password at each start
 - the daily rclone version check is on by default and can be turned off; it sends nothing but the request — cost if wrong: privacy-minded people must untick it
 - a copied command holds the options and places as the person typed them, because hiding a value would break the command; Remotarium adds no password of its own (config and proxy logins are never in it), only --config — cost if wrong: someone who typed a secret into the options pastes it along

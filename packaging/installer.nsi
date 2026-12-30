@@ -654,6 +654,7 @@ Section Uninstall
   gone:
     ; The name for its messages, and starting at login
     DeleteRegKey HKCU "Software\Classes\AppUserModelId\${PRODUCTNAME}"
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${PRODUCTNAME}.Desktop"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   uninstall_done:
 SectionEnd
