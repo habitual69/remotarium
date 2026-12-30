@@ -64,6 +64,11 @@ fn look(h: &Ui, days: i64) {
     let jobs = s.core().unwrap().jobs.clone();
     Scheduler::new(s.store.clone(), jobs).look(&later);
 }
+/// Agrees, once the button may be pressed.
+fn agree(h: &mut Ui) {
+    h.run_steps(4);
+    press(h, "Sync");
+}
 /// The latest job, once it is in this state.
 fn job(h: &mut Ui, state: JobState) -> JobId {
     let latest = |h: &Ui| h.state().state.core().unwrap().jobs.jobs().first().cloned();
@@ -149,7 +154,7 @@ fn a_loss_comes_up_and_waits_for_the_answer() {
     assert!(sees(&h, &gone) && !sees(&h, "New: a.txt, "));
     assert!(env.path("right/old/film.mp4").exists() && !env.path("right/a.txt").exists());
 
-    press(&mut h, "Sync");
+    agree(&mut h);
     job(&mut h, JobState::Succeeded);
     assert!(!env.path("right/old/film.mp4").exists() && env.path("right/a.txt").exists());
     assert!(told.lock().unwrap().contains(&News::Over(id)));
@@ -288,6 +293,7 @@ fn shown(preview: Preview, kind: JobKind) -> Asking {
         shown: preview.into(),
         warning: None,
         at: 1_798_000_000,
+        since: Some(-1.0),
         typed: String::new(),
     }
 }
@@ -360,4 +366,23 @@ fn questions_match_their_pictures() {
         d.warning = Some("This would delete more files than the 50 you allowed.".into());
         shot(&mut h, "asking_many", d);
     }
+}
+
+#[test]
+fn a_click_that_was_on_its_way_agrees_to_nothing() {
+    common::STEP.set(0.02);
+    let env = Real::new("");
+    let mut h = start(&env, JobKind::Sync);
+    env.file("right/old.txt", "x");
+    look(&h, 1);
+    let id = job(&mut h, JobState::Asking);
+    h.get_by_label("Sync").click();
+    h.run_steps(3);
+    assert_eq!(asked(&h), Some(id));
+    h.run_steps(35);
+    h.get_by_label("Sync").click();
+    h.run_steps(3);
+    assert_eq!(asked(&h), None);
+    job(&mut h, JobState::Succeeded);
+    assert!(!env.path("right/old.txt").exists());
 }

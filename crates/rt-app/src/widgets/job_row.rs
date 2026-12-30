@@ -113,7 +113,8 @@ fn actions(ui: &mut Ui, s: &mut State, job: &Job) {
                     s.retry(job.id);
                 }
             }
-            if job.error.is_some() || !job.failures.is_empty() {
+            let told = job.state == JobState::Cancelled;
+            if (job.error.is_some() && !told) || !job.failures.is_empty() {
                 let open = s.expanded_job == Some(job.id);
                 if ui
                     .button(if open { "Hide details" } else { "Details" })
@@ -209,6 +210,9 @@ fn note(ui: &mut Ui, s: &State, job: &Job, tint: Color32, t: Tokens) {
             (format!("Nothing needed copying.  {when}"), t.muted)
         }
         JobState::Succeeded => (format!("{moved}.  {when}"), t.muted),
+        JobState::Cancelled if !error.is_empty() => {
+            (format!("{}  {when}", sentence(error)), t.muted)
+        }
         JobState::Cancelled => (format!("Stopped after {moved}.  {when}"), t.muted),
         JobState::Failed => {
             let what = match job.failures.len() {

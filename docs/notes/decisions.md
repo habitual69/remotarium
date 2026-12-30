@@ -273,6 +273,8 @@ Postponed:
 - a sync that starts by itself and only brings new files is told and runs; one that deletes or replaces waits for an answer, as the user chose. This also holds for schedules made before, and can be turned off in each — cost if wrong: people find syncs waiting that ran before
 - "One-way sync" is the new name of "Sync": the old one was taken for a two-way sync, and then deletes what was added in the cloud — cost if wrong: a text
 - after the answer it looks again, and asks again if more would be lost by then — cost if wrong: a second dry run
+- files may also change between that look and the run. rclone is then told to delete nothing, and in a one-way sync to replace nothing, if the look found nothing of that kind. For replaced files in a two-way sync rclone has no such option, so a file that is saved during those seconds replaces the other version without a question — cost if wrong: that one version, unless the cloud keeps old ones
+- whether a file replaces another one is decided by the rules of the side it is written to: Windows takes `Budget.xlsx` and `budget.xlsx` for one file, Google Drive does not — cost if wrong: a file is lost without a question
 - while a sync waits, its new files wait too, because rclone can't run half of a two-way sync — cost if wrong: "Not now" delays them until the next change
 - the window comes up by itself, but not over a full-screen program (`desktop/busy.rs`), and an open dialog is finished first — cost if wrong: one condition in `asking.rs`
 - Windows notifications are made with the `windows` crate: they need a tag to be taken back once a question is answered, which the smaller crates don't offer — cost if wrong: about 200 lines in `notify.rs`

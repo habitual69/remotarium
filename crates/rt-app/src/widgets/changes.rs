@@ -24,6 +24,8 @@ pub struct Shown {
     preview: Preview,
     /// Those with the same fate are next to each other.
     rows: Vec<Change>,
+    /// How many would be replaced by an older version.
+    older: usize,
     /// Only these, if any.
     only: Option<What>,
 }
@@ -35,6 +37,7 @@ impl From<Preview> for Shown {
     fn from(preview: Preview) -> Self {
         Self {
             rows: preview.changes(),
+            older: preview.replaces.iter().filter(|c| c.loses_newer()).count(),
             preview,
             only: None,
         }
@@ -169,9 +172,8 @@ pub fn show(ui: &mut Ui, d: &mut Shown, spec: &JobSpec) -> bool {
                     you go on.";
         ui.label(RichText::new(text).color(t.danger));
     }
-    let newer = d.replaces.iter().filter(|c| c.loses_newer()).count();
-    if newer > 0 {
-        let n = format::count(newer, "file");
+    if d.older > 0 {
+        let n = format::count(d.older, "file");
         let text = format!("{n} would be replaced by an older version.");
         ui.label(RichText::new(text).color(t.warn));
     }

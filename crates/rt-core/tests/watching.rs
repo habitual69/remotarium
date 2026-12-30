@@ -510,7 +510,9 @@ async fn an_unanswered_question_comes_back_after_a_restart() {
     drop(w);
     let (env, store) = (&s.env, s.store.clone());
     let jobs = JobManager::new(s.d.client(), env.rclone.clone(), s.d.state(), store).unwrap();
-    assert_eq!(jobs.job(id).unwrap().state, JobState::Cancelled);
+    let old = jobs.job(id).unwrap();
+    // The clock asks again too, for tasks that follow no folder.
+    assert_eq!((old.state, old.again), (JobState::Cancelled, true));
     assert!(jobs.cut_off().is_empty());
     let s = Setup { jobs, ..s };
     let _w = s.watch();

@@ -142,7 +142,12 @@ mod desk {
                 News::Show(m) => {
                     if let Ok(toast) = show(&m, &id, pictures, tasks) {
                         held.push_front((m.about, toast));
-                        held.truncate(30);
+                        // A question has to be heard, however long it waits.
+                        let mut others = 0;
+                        held.retain(|(about, _)| {
+                            others += usize::from(about.is_none());
+                            about.is_some() || others <= 30
+                        });
                     }
                 }
                 News::Over(job) => {

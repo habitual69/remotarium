@@ -251,8 +251,8 @@ fn agreement(ui: &mut Ui, d: &mut Plan) -> bool {
             let text = "Ask me before it deletes or replaces files";
             check(ui, &mut d.ask, text);
             if d.ask {
-                let text = "New files are copied at once. Anything else waits until you have \
-                            seen it, and changes nothing before.";
+                let text = "New files are copied at once. If anything would be deleted or \
+                            replaced, nothing changes until you have seen it.";
                 ui.label(RichText::new(text).color(Tokens::of(ui).muted));
                 return keep;
             }

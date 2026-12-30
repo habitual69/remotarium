@@ -146,6 +146,21 @@ impl Location {
         }
     }
 
+    /// For places where others may read it: without settings that somebody wrote into the
+    /// remote's name, as they may hold a password.
+    pub fn without_settings(&self) -> String {
+        let shown = Self {
+            fs: self.fs.replace(SHARED, ""),
+            path: self.path.clone(),
+        };
+        if self.is_local() || !shown.fs.contains([',', '=']) {
+            return shown.display();
+        }
+        let name = shown.fs.trim_start_matches(':');
+        let end = name.find([',', ':']).unwrap_or(name.len());
+        format!("{}:{}", &name[..end], self.path)
+    }
+
     /// Whether both are on one drive or remote, so that a move need not send anything.
     pub fn same_drive(&self, other: &Self) -> bool {
         let top = Self {
@@ -179,6 +194,17 @@ mod tests {
             fs: fs.into(),
             path: path.into(),
         }
+    }
+
+    #[test]
+    fn a_password_in_a_name_is_not_shown() {
+        let shown = |fs| at(fs, "Work").without_settings();
+        assert_eq!(shown("gdrive:"), "gdrive:Work");
+        assert_eq!(shown("gdrive,shared_with_me=true:"), "gdrive:Work");
+        assert_eq!(shown(":sftp,host=h,user=u,pass=\"a:b\":"), "sftp:Work");
+        assert_eq!(shown("box,token=x:"), "box:Work");
+        let disk = at("D:/", "a, b=c").without_settings();
+        assert_eq!(disk.replace('\\', "/"), "D:/a, b=c");
     }
 
     #[test]

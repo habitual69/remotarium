@@ -24,7 +24,12 @@ pub struct Asking {
     /// When it looked. Seconds since 1970.
     pub at: i64,
     pub typed: String,
+    /// When it came up, by the clock of the window.
+    pub since: Option<f64>,
 }
+
+/// It comes up by itself, maybe right below a click that was meant for something else.
+const HOLD: f64 = 0.6;
 
 impl Asking {
     pub fn new(job: JobId, name: String, spec: JobSpec, q: &Question) -> Self {
@@ -36,6 +41,7 @@ impl Asking {
             warning: q.warning.clone(),
             at: q.at as i64,
             typed: String::new(),
+            since: None,
         }
     }
 }
@@ -72,8 +78,13 @@ pub(super) fn show(ui: &mut Ui, d: &mut Asking) -> Done {
         ok
     });
     let mut done = Done::No;
+    let now = ui.input(|i| i.time);
+    let wait = *d.since.get_or_insert(now) + HOLD - now;
+    if wait > 0.0 {
+        ui.ctx().request_repaint_after_secs(wait as f32);
+    }
     footer(ui, |ui| {
-        let sync = ui.add_enabled_ui(ok, |ui| danger_button(ui, "Sync"));
+        let sync = ui.add_enabled_ui(ok && wait <= 0.0, |ui| danger_button(ui, "Sync"));
         if sync.inner.clicked() {
             done = Done::Answer(true);
         }

@@ -47,7 +47,7 @@ pub fn counted(n: Tally) -> String {
 
 /// Where that happens.
 fn place(n: Tally, spec: &JobSpec) -> String {
-    let at = |l: &Location| format!("in {}", l.display());
+    let at = |l: &Location| format!("in {}", l.without_settings());
     match n.back {
         0 => at(&spec.to),
         b if b == n.total() => at(&spec.from),
@@ -134,7 +134,7 @@ impl State {
     }
 
     fn ask_about(&mut self, job: &Job, q: &Question) {
-        let (id, n) = (job.id, q.preview.tally());
+        let (id, n) = (job.id, q.count);
         let name = self.task_name(&job.spec);
         let message = Message {
             kind: Kind::Asks,
@@ -279,7 +279,7 @@ impl State {
 
     /// How many there are of these files, and how they are spoken of.
     pub fn question_text(q: &Question) -> String {
-        let n = q.preview.tally();
+        let n = q.count;
         let files = format::count(n.total(), "change");
         format!("Waits for your OK. {files}: {}", counted(n))
     }
