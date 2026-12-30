@@ -67,6 +67,16 @@ impl Setup {
         };
         self.store.save_task(&task).unwrap()
     }
+    /// As a person starts it.
+    async fn first_run(&self, spec: &JobSpec) {
+        let (rclone, client) = (&self.env.rclone, self.d.client());
+        let shown = preview::dry_run(rclone, &client, spec).await.unwrap();
+        let approved = spec.sync_action(shown).approve("").unwrap();
+        let consent = Consent::Sync(approved);
+        self.jobs.submit(spec.clone(), consent).unwrap();
+        self.until("the first run", |s| s.ended() == 1).await;
+        self.jobs.clear_finished().unwrap();
+    }
     fn watch(&self) -> (Stop, watch::Receiver<Troubles>) {
         let (store, jobs) = (self.store.clone(), self.jobs.clone());
         let w = Watcher::new(store, jobs, self.d.client(), self.d.state());
@@ -176,17 +186,35 @@ async fn both_sides_of_a_two_way_sync_are_followed() {
     s.env.file("src/a.txt", b"a");
     s.env.file("dst/b.txt", b"b");
     let spec = s.spec(JobKind::TwoWay);
-    // As a person starts it.
-    let (rclone, client) = (&s.env.rclone, s.d.client());
-    let shown = preview::dry_run(rclone, &client, &spec).await.unwrap();
-    let approved = spec.sync_action(shown).approve("").unwrap();
-    s.jobs
-        .submit(spec.clone(), Consent::Sync(approved))
-        .unwrap();
-    s.until("the first run", |s| s.ended() == 1).await;
-    s.jobs.clear_finished().unwrap();
+    s.first_run(&spec).await;
 
     s.save(spec, |_| {}).await;
+    let _w = s.watch();
+    s.runs(1).await;
+    s.env.file("dst/theirs.txt", b"theirs");
+    s.runs(2).await;
+    assert_eq!(s.read("src/theirs.txt"), b"theirs");
+    s.env.file("src/mine.txt", b"mine");
+    s.runs(3).await;
+    assert_eq!(s.read("dst/mine.txt"), b"mine");
+}
+
+/// A file that somebody adds in the cloud comes here, and the other way round.
+#[tokio::test]
+async fn a_two_way_sync_brings_what_is_new_in_the_cloud() {
+    let s = setup().await;
+    let dir = s.env.dir.path().to_string_lossy().replace('\\', "/");
+    let config = serde_json::from_value(serde_json::json!({ "remote": dir })).unwrap();
+    let client = s.d.client();
+    client
+        .create_remote("cloud", "alias", &config)
+        .await
+        .unwrap();
+    s.env.file("src/a.txt", b"a");
+    let mut spec = s.spec(JobKind::TwoWay);
+    spec.to = Location::remote("cloud").join("dst");
+    s.first_run(&spec).await;
+    s.save(spec, |s| s.when = "changes/1".into()).await;
     let _w = s.watch();
     s.runs(1).await;
     s.env.file("dst/theirs.txt", b"theirs");
