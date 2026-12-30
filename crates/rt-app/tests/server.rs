@@ -136,13 +136,13 @@ impl Desk {
     /// As a person does it.
     fn pair(&mut self, with: &Running) {
         let code = with.handle.host.let_in().unwrap();
+        self.pair_with(with.address(), &code);
+    }
+    fn pair_with(&mut self, address: String, code: &str) {
         let h = &mut self.app;
         h.state_mut().state.ask_connect();
         h.run_steps(4);
-        for (label, text) in [
-            ("Name or address", with.address()),
-            ("Code", code.to_lowercase()),
-        ] {
+        for (label, text) in [("Name or address", address), ("Code", code.to_lowercase())] {
             let field = h
                 .get_all_by_label(label)
                 .find(|n| n.accesskit_node().is_text_input());
@@ -604,6 +604,48 @@ fn quitting_there_only_closes_the_window() {
 }
 
 /// Pictures to look at.
+/// Remotarium that is installed as a service, at `SERVICE_ADDRESS` with `SERVICE_CODE`. Sends it
+/// the remote `trial`, a WebDAV server at `SERVICE_TRIAL`.
+#[test]
+#[ignore = "needs an installed service"]
+fn an_installed_service_is_set_up_from_here() {
+    let env = |name| std::env::var(name).unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let ours = format!("[trial]\ntype = webdav\nurl = {}\n", env("SERVICE_TRIAL"));
+    let mut desk = Desk::with(&ours);
+    until(&mut desk.app, "rclone", |h| {
+        h.state().state.places.remotes.len() == 1
+    });
+    desk.pair_with(env("SERVICE_ADDRESS"), &env("SERVICE_CODE"));
+    desk.rest();
+    let save = |desk: &mut Desk, name: &str| {
+        let picture = desk.window.render().unwrap();
+        picture.save(dir.join(name)).unwrap();
+    };
+    save(&mut desk, "service-first.png");
+
+    let h = &mut desk.app;
+    h.state_mut().state.ask_handover();
+    until(h, "the dialog", |h| {
+        matches!(h.state().state.dialog, Some(Dialog::Handover(_)))
+    });
+    let Some(Dialog::Handover(d)) = &mut h.state_mut().state.dialog else {
+        unreachable!()
+    };
+    d.to = Some(d.servers[0].0.clone());
+    d.remotes[0].chosen = true;
+    h.run_steps(2);
+    h.get_by_label("Send").click();
+    h.step();
+    until(h, "the end", |h| h.state().state.dialog.is_none());
+    desk.rest();
+    desk.click(place("Remotes"));
+    for _ in 0..5 {
+        desk.rest();
+    }
+    save(&mut desk, "service-remotes.png");
+}
+
 #[test]
 #[ignore = "only makes pictures"]
 fn pictures() {

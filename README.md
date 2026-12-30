@@ -189,7 +189,7 @@ On Windows, `service install` says where the program is; it is not on the PATH. 
 - What travels between them is encrypted. Only paired devices get in, and a paired device can do everything there that the service can.
 - The firewall of the server has to let UDP port 47621 in, and 5353 for finding it. `service install` does that on Windows, for private networks, and shows the commands on Linux.
 - The service has a user of its own, who can't open your folders at first. `service install` shows the command that lets it into one. On Linux, `--user NAME` runs it as somebody else.
-- Mounts are in `/mnt/remotarium` on Linux, for the group `remotarium`, and in `C:\Remotarium` on Windows, since drive letters of a service are invisible to others. There, everybody who uses the computer can read them.
+- Mounts are in `/mnt/remotarium` on Linux, for the group `remotarium`, and in `C:\Remotarium` on Windows, since drive letters of a service are invisible to others. There, everybody who uses the computer can read them, but only the service can change them.
 - Films and music play on the computer you sit at, and sign-in pages open there.
 
 ## Keyboard and mouse
