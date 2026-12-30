@@ -288,7 +288,7 @@ fn sync_shows_deletions_before_doing_them() {
     env.file("right/only here.txt", "x");
     let mut h = open(&env);
     h.state_mut().state.sync(Side::Left, JobKind::Sync);
-    until(&mut h, "the preview", |h| sees(h, "Delete 1 item:"));
+    until(&mut h, "the preview", |h| sees(h, "Deleted 1"));
     assert!(env.path("right/only here.txt").exists());
     press(&mut h, "Sync");
     until(&mut h, "the sync", |h| names(h, Side::Right) == ["new.txt"]);
@@ -502,7 +502,7 @@ fn an_encrypted_config_is_unlocked() {
     }
     settle(&mut h);
     h.state_mut().state.sync(Side::Left, JobKind::Sync);
-    until(&mut h, "the preview", |h| sees(h, "Copy 1 file in all"));
+    until(&mut h, "the preview", |h| sees(h, "1 new file"));
     press(&mut h, "Cancel");
     start_sign_in(&mut h);
     press(&mut h, "Cancel");
@@ -647,7 +647,7 @@ fn options_apply_to_a_copy() {
     });
     enter(&mut h, "Other rclone options", "--max-depth=1");
     press(&mut h, "Preview");
-    until(&mut h, "the preview", |h| sees(h, "Copy 1 file in all"));
+    until(&mut h, "the preview", |h| sees(h, "1 updated"));
     press(&mut h, "Copy");
     until(&mut h, "the copy", |_| {
         std::fs::read_to_string(env.path("right/Trip/a.jpg")).unwrap() == "x"
@@ -664,12 +664,12 @@ fn changing_sync_options_needs_a_new_preview() {
     env.file("right/old.txt", "x");
     let mut h = open(&env);
     h.state_mut().state.sync(Side::Left, JobKind::Sync);
-    until(&mut h, "the preview", |h| sees(h, "Delete 2 items:"));
+    until(&mut h, "the preview", |h| sees(h, "Deleted 2"));
     press(&mut h, "More options");
     enter(&mut h, "Skip files like", "*.log");
-    assert!(h.query_by_label("Sync").is_none() && !sees(&h, "Delete 2 items:"));
+    assert!(h.query_by_label("Sync").is_none() && !sees(&h, "Deleted 2"));
     press(&mut h, "Preview changes");
-    until(&mut h, "the new preview", |h| sees(h, "Delete 1 item:"));
+    until(&mut h, "the new preview", |h| sees(h, "Deleted 1"));
     press(&mut h, "Sync");
     until(&mut h, "the sync", |h| {
         names(h, Side::Right) == ["keep.log", "new.txt"]

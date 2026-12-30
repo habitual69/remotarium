@@ -279,7 +279,7 @@ pub fn line(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) {
 /// The transfer that runs now, and how many wait behind it.
 fn running(s: &State) -> Option<(Job, usize)> {
     let all = s.core()?.jobs.jobs();
-    let mut open = all.iter().rev().filter(|j| !j.state.is_finished());
+    let mut open = all.iter().rev().filter(|j| j.state.is_active());
     let job = open.next()?.clone();
     Some((job, open.count()))
 }

@@ -112,7 +112,7 @@ impl State {
             }
         }
         (d.go, d.ask) = (false, true);
-        (d.check, d.preview) = (check, preview);
+        (d.check, d.preview) = (check, preview.map(|p| p.map(Into::into)));
     }
 
     /// Checks again, with the options as they are now.
@@ -251,7 +251,7 @@ impl State {
             let r = preview::dry_run(&core.rclone, &core.client, &spec).await;
             move |s: &mut Self| {
                 if let Some(Dialog::Sync(d)) = s.dialog_for(id) {
-                    d.preview = Some(r.map_err(|e| e.to_string()));
+                    d.preview = Some(r.map(Into::into).map_err(|e| e.to_string()));
                 }
             }
         }))

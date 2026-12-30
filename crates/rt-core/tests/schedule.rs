@@ -50,7 +50,10 @@ fn agree(spec: &JobSpec, typed: &str) -> Option<Approved> {
 }
 fn plan(when: &str, spec: &JobSpec, places: String, now: &ZonedDateTime) -> Schedule {
     let approved = agree(spec, "");
-    Schedule::new(when, spec, places, approved.as_ref(), now).unwrap()
+    let mut plan = Schedule::new(when, spec, places, approved.as_ref(), now).unwrap();
+    // Most of these are about what happens without a person.
+    plan.ask = false;
+    plan
 }
 
 impl Setup {
@@ -346,6 +349,68 @@ fn saving_a_task_keeps_its_newer_result() {
     store.save_task(&task).unwrap();
     let got = store.tasks().unwrap().remove(0);
     assert_eq!((got.name.as_str(), got.last_run), ("new", Some(run)));
+}
+
+/// Asking is new, and tasks from before don't mention it.
+#[test]
+fn an_older_schedule_asks_too() {
+    let spec = JobSpec::new(
+        JobKind::Copy,
+        Location::remote("a"),
+        vec![],
+        Location::remote("b"),
+    );
+    let new = plan("changes/5", &spec, String::new(), &at(NOON));
+    let mut old = serde_json::to_value(&new).unwrap();
+    old.as_object_mut().unwrap().remove("ask").unwrap();
+    let read: Schedule = serde_json::from_value(old).unwrap();
+    assert!(read.ask);
+    assert_eq!(read.watches(), Some(Look::Minutes(5)));
+    for (text, look) in [
+        ("changes/auto", Some(Look::Soon)),
+        ("changes/0", None),
+        ("changes/x", None),
+    ] {
+        let when = When::read(text);
+        let found = match when {
+            When::Changes(look) => Some(look),
+            _ => None,
+        };
+        assert_eq!((found, when.cron().as_str()), (look, text));
+    }
+}
+
+/// With a person to ask, what looks wrong is a warning and no failure.
+#[tokio::test]
+async fn an_unusual_sync_asks_with_a_warning() {
+    let s = setup().await;
+    s.env.file("src/still.txt", b"x");
+    for i in 0..5 {
+        s.env.file(&format!("dst/{i}.txt"), b"x");
+    }
+    s.daily(s.spec(JobKind::Sync));
+    s.edit(|t| {
+        let s = t.schedule.as_mut().unwrap();
+        (s.ask, s.max_delete) = (true, 4);
+    });
+    s.scheduler.look(&at("2026-12-25T13:00:05"));
+    for _ in 0..200 {
+        if s.last().state == JobState::Asking {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let q = s.jobs.question(s.last().id).expect("a question");
+    assert!(q.warning.as_ref().unwrap().contains('5'), "{q:?}");
+    assert_eq!(q.preview.deletes.len(), 5);
+    // The next day it still waits, and doesn't ask twice.
+    s.scheduler.look(&at("2026-12-26T13:00:05"));
+    assert_eq!(s.jobs.jobs().len(), 1);
+    // Turned off, there is nothing to answer.
+    s.edit(|t| t.schedule.as_mut().unwrap().on = false);
+    s.scheduler.look(&at("2026-12-26T13:00:25"));
+    assert_eq!(s.last().state, JobState::Cancelled);
+    assert!(s.env.exists("dst/4.txt"));
 }
 
 /// The folder is still there, but nothing in it matches the filters any more.

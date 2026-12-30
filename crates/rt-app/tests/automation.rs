@@ -1,6 +1,6 @@
 //! Two-way syncs, schedules, filters and shares.
 mod common;
-use common::{Fake, Real, Ui, fake, ready, until};
+use common::{Fake, Real, Ui, fake, ready, texts, told, until};
 use eframe::egui::{Key, Modifiers, Theme};
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
@@ -11,15 +11,16 @@ use remotarium_app::{
 use rt_core::{
     jobs::{JobKind, JobSpec, JobState},
     location::Location,
-    schedule::{Schedule, Scheduler},
+    schedule::{Look, Schedule, Scheduler},
     tasks::Task,
 };
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    sync::{Arc, Mutex},
     time::Duration,
 };
+
+const ASK: &str = "Ask me before it deletes or replaces files";
 
 fn sees(h: &Ui, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
@@ -89,7 +90,7 @@ fn two_way_from_the_files_menu() {
     let mut h = open(&env);
     h.get_all_by_label("More actions").next().unwrap().click();
     h.run_steps(6);
-    press(&mut h, "Keep both panes the same…");
+    press(&mut h, "Two-way sync with the other pane…");
     until(&mut h, "the first preview", |h| {
         sees(h, "This is the first run")
     });
@@ -107,7 +108,7 @@ fn two_way_from_the_files_menu() {
         env.file(&format!("left/more {i}.txt"), "x");
     }
     h.state_mut().state.sync(Side::Left, JobKind::TwoWay);
-    until(&mut h, "the next preview", |h| sees(h, "Delete 1 item"));
+    until(&mut h, "the next preview", |h| sees(h, "Deleted 1"));
     assert!(!sees(&h, "This is the first run"));
     press(&mut h, "Sync");
     assert_eq!(ended(&mut h, 2), JobState::Succeeded);
@@ -123,22 +124,22 @@ fn a_schedule_is_agreed_to_and_runs() {
         env.file(f, "kept");
     }
     let mut h = open(&env);
-    let told = Arc::new(Mutex::new(vec![]));
-    let list = told.clone();
-    let note = move |title: &str, body: &str| list.lock().unwrap().push(format!("{title}: {body}"));
-    h.state_mut().state.desktop.notify = Some(Box::new(note));
+    let told = told(&mut h);
     let id = save(&mut h.state_mut().state, spec(&env, JobKind::Sync));
     h.state_mut().state.ask_schedule(id, None);
     h.run_steps(3);
     // Nothing can be agreed to before it was shown.
     press(&mut h, "Save");
     assert!(h.state().state.saved[0].schedule.is_none());
-    until(&mut h, "what it does", |h| sees(h, "Delete 1 item"));
+    until(&mut h, "what it does", |h| sees(h, "Deleted 1"));
+    // For a computer where nobody sits.
+    press(&mut h, ASK);
+    assert!(sees(&h, "Do nothing if more files than this"));
     press(&mut h, "Save");
     let schedule = h.state().state.saved[0].schedule.clone().unwrap();
     assert_eq!(
-        (schedule.when.as_str(), schedule.max_delete),
-        ("0 20 * * *", 50)
+        (schedule.when.as_str(), schedule.max_delete, schedule.ask),
+        ("0 20 * * *", 50, false)
     );
     h.run_steps(3);
     assert!(sees(&h, "Every day at 20:00"));
@@ -147,7 +148,9 @@ fn a_schedule_is_agreed_to_and_runs() {
     look(&h, 1);
     assert_eq!(ended(&mut h, 1), JobState::Succeeded);
     // Every few minutes would be too often to hear that all is well.
-    assert_eq!(told.lock().unwrap().len(), 0);
+    let right = Location::local(&env.path("right")).display();
+    let before = format!("Syncing Work: 1 new, 1 deleted in {right}");
+    assert_eq!(texts(&told), [before]);
     assert!(env.path("right/new.txt").exists() && !env.path("right/old.txt").exists());
 
     // An edited task waits until somebody agrees again. A failure is told.
@@ -162,7 +165,7 @@ fn a_schedule_is_agreed_to_and_runs() {
     assert!(sees(&h, "it was changed"));
     look(&h, 2);
     assert_eq!(ended(&mut h, 2), JobState::Failed);
-    let told = told.lock().unwrap().join("\n");
+    let told = texts(&told).join("\n");
     assert!(told.contains("Not finished: Sync left"), "{told}");
 }
 
@@ -330,14 +333,14 @@ fn a_task_can_run_when_files_change() {
     assert!(sees(&h, "whenever a file is added or changed in “From”"));
     assert!(sees(&h, "The first run starts right away"));
     // This computer tells by itself, so there is nothing to choose.
-    assert!(!sees(&h, "Look for changes every") && !sees(&h, "Cloud storage can't tell"));
+    assert!(!sees(&h, "Look for changes in") && !sees(&h, "Cloud storage can't tell"));
     fill(&mut h, "Name", "Inbox");
     press(&mut h, "Schedule");
     until(&mut h, "it to be saved", |h| {
         h.state().state.dialog.is_none()
     });
-    assert_eq!(planned(&h).when, "changes/5");
-    assert_eq!(planned(&h).watches(), Some(5));
+    assert_eq!(planned(&h).when, "changes/auto");
+    assert_eq!(planned(&h).watches(), Some(Look::Soon));
 
     h.state_mut().state.screen = Screen::Tasks;
     h.run_steps(3);
@@ -393,7 +396,7 @@ fn a_task_gets_its_times_where_it_is_edited() {
     assert!(sees(&h, "whenever a file is added or changed"));
     press(&mut h, "Save");
     closed(&mut h);
-    assert_eq!(planned(&h).watches(), Some(5));
+    assert_eq!(planned(&h).watches(), Some(Look::Soon));
     let agreed = |h: &Ui| planned(h).covers(&h.state().state.saved[0].spec);
     assert!(agreed(&h));
 
@@ -410,19 +413,19 @@ fn a_task_gets_its_times_where_it_is_edited() {
     press(&mut h, "Move");
     press(&mut h, "Save");
     closed(&mut h);
-    assert_eq!(planned(&h).watches(), Some(5));
+    assert_eq!(planned(&h).watches(), Some(Look::Soon));
     assert!(agreed(&h));
 
     edit(&mut h);
     press(&mut h, "By hand");
     press(&mut h, "Save");
     closed(&mut h);
-    assert!(!planned(&h).on && planned(&h).when == "changes/5");
+    assert!(!planned(&h).on && planned(&h).when == "changes/auto");
     edit(&mut h);
     assert!(sees(&h, "It runs only when you press Run."));
 
     // A sync is seen before it may run by itself.
-    press(&mut h, "Sync");
+    press(&mut h, "One-way sync");
     press(&mut h, "Repeat");
     press(&mut h, "Save");
     assert!(sees(&h, "Schedule Inbox") && !sees(&h, "Remove schedule"));
@@ -474,17 +477,18 @@ fn a_planned_sync_repeats_and_is_seen_first() {
     places(&env, &mut h);
     assert!(sees(&h, "It runs once"));
     // To keep folders the same takes more than one run.
-    press(&mut h, "Sync");
+    press(&mut h, "One-way sync");
     assert!(sees(&h, "The next run is 25 Dec 2026, 20:00."));
     press(&mut h, "Preview changes");
     assert!(h.state().state.saved.is_empty());
-    until(&mut h, "what it does", |h| sees(h, "Delete 1 item"));
+    until(&mut h, "what it does", |h| sees(h, "Deleted 1"));
     assert!(sees(&h, "Every day at 20:00"));
     press(&mut h, "Back");
     // Nothing that was filled in is lost.
     assert!(sees(&h, "Schedule a task"));
     press(&mut h, "Preview changes");
-    until(&mut h, "what it does", |h| sees(h, "Delete 1 item"));
+    until(&mut h, "what it does", |h| sees(h, "Deleted 1"));
+    press(&mut h, ASK);
     press(&mut h, "Schedule");
     assert!(h.state().state.dialog.is_none());
     let plan = planned(&h);
@@ -530,7 +534,7 @@ fn filters_show_what_they_match() {
     env.file("left/D/c.tmp", "x");
     let mut h = open(&env);
     h.state_mut().state.sync(Side::Left, JobKind::Sync);
-    until(&mut h, "the preview", |h| sees(h, "Copy 3 files"));
+    until(&mut h, "the preview", |h| sees(h, "3 new files"));
     press(&mut h, "More options");
     fill(&mut h, "Skip files like", "*.tmp");
     press(&mut h, "Show which files match");
@@ -658,7 +662,7 @@ fn a_schedule_for_a_whole_remote_needs_its_name() {
     let id = save(&mut h.state_mut().state, spec);
     h.state_mut().state.ask_schedule(id, None);
     until(&mut h, "what it does", |h| sees(h, "Type box to continue"));
-    assert!(sees(&h, "will be made identical to") && sees(&h, "replaces files that differ"));
+    assert!(sees(&h, "will be made identical to") && sees(&h, ASK));
     press(&mut h, "Save");
     assert!(h.state().state.saved[0].schedule.is_none());
     fill(&mut h, "Type box to continue", "box");

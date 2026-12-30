@@ -17,18 +17,25 @@ use egui_phosphor::regular as icon;
 use jiff::{ZonedDateTime, civil::Date};
 use rt_core::{
     import,
-    jobs::{Consent, JobKind, JobSpec, JobState},
+    jobs::{Consent, JobId, JobKind, JobSpec, JobState, Question},
     options::OptionError,
     places, preview,
     schedule::{Schedule, When},
     tasks::{Task, TaskId},
 };
+use std::sync::Arc;
 
 impl State {
     pub fn load_tasks(&mut self) {
         self.forget_runs();
         match self.store.tasks() {
-            Ok(t) => self.saved = t,
+            Ok(t) => {
+                self.saved = t;
+                // An answer would no longer be about what the task does.
+                if let Some(core) = self.core() {
+                    core.jobs.withdraw(&self.saved);
+                }
+            }
             Err(e) => self.complain(e.to_string()),
         }
     }
@@ -39,7 +46,7 @@ impl State {
 
     pub fn is_running(&self, id: TaskId) -> bool {
         let jobs = self.core().map(|c| c.jobs.jobs()).unwrap_or_default();
-        let mine = |j: &rt_core::jobs::Job| j.spec.task == Some(id) && !j.state.is_finished();
+        let mine = |j: &rt_core::jobs::Job| j.spec.task == Some(id) && j.state.is_active();
         jobs.iter().any(mine)
     }
 
@@ -48,6 +55,9 @@ impl State {
         let Some(mut spec) = self.saved_task(id).map(|t| t.spec) else {
             return;
         };
+        if let Some((job, _)) = self.question_of(id) {
+            return self.open_question(job);
+        }
         if self.is_running(id) {
             return self.notify("This task is already running.");
         }
@@ -232,7 +242,7 @@ impl State {
             move |s: &mut Self| {
                 if let Some(Dialog::Schedule(d)) = s.dialog_for(dialog) {
                     d.places = Some(places.map_err(|e| e.to_string()));
-                    d.preview = preview.map(|p| p.map_err(|e| e.to_string()));
+                    d.preview = preview.map(|p| p.map(Into::into).map_err(|e| e.to_string()));
                 }
             }
         });
@@ -354,6 +364,8 @@ enum Act {
     Schedule,
     Command,
     Remove,
+    /// See what it would do, and decide.
+    Answer(JobId),
 }
 
 pub fn show(ui: &mut Ui, s: &mut State) {
@@ -386,8 +398,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
                     let troubles = troubles.unwrap_or_default();
                     for task in &s.saved {
                         let running = s.is_running(task.id);
+                        let asks = s.question_of(task.id);
+                        let trouble = troubles.get(&task.id);
                         ui.push_id(task.id, |ui| {
-                            if let Some(act) = row(ui, task, running, troubles.get(&task.id), &now) {
+                            if let Some(act) = row(ui, task, running, asks, trouble, &now) {
                                 todo = Some((task.clone(), act));
                             }
                         });
@@ -401,6 +415,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             s.show(Dialog::Task(Box::new(Edit::new(task, &now))));
         }
         Act::Schedule => s.ask_schedule(task.id, None),
+        Act::Answer(job) => s.open_question(job),
         Act::Command => s.copy_command(task.spec),
         Act::Remove => {
             s.show(Dialog::RemoveTask {
@@ -415,6 +430,7 @@ fn row(
     ui: &mut Ui,
     task: &Task,
     running: bool,
+    asks: Option<(JobId, Arc<Question>)>,
     trouble: Option<&String>,
     now: &ZonedDateTime,
 ) -> Option<Act> {
@@ -423,7 +439,7 @@ fn row(
     let glyph = match task.spec.kind {
         JobKind::Copy => icon::COPY,
         JobKind::Move => icon::ARROW_RIGHT,
-        JobKind::Sync => icon::ARROWS_CLOCKWISE,
+        JobKind::Sync => icon::ARROW_LINE_RIGHT,
         JobKind::TwoWay => icon::ARROWS_LEFT_RIGHT,
     };
     tile(t).show(ui, |ui| {
@@ -452,9 +468,18 @@ fn row(
             });
             let name = format!("More actions for {}", task.name);
             more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
-            let run = ui.add_enabled(!running, Button::new("Run"));
-            if run.clicked() {
-                todo = Some(Act::Run(false));
+            match &asks {
+                Some((job, _)) => {
+                    if primary_button(ui, "See changes").clicked() {
+                        todo = Some(Act::Answer(*job));
+                    }
+                }
+                None => {
+                    let run = ui.add_enabled(!running, Button::new("Run"));
+                    if run.clicked() {
+                        todo = Some(Act::Run(false));
+                    }
+                }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.label(RichText::new(glyph).size(18.0).color(t.accent));
@@ -467,7 +492,10 @@ fn row(
             });
         });
         let times = [
-            Some(last_run(task, running, t)),
+            Some(match &asks {
+                Some((_, q)) => (State::question_text(q), t.warn),
+                None => last_run(task, running, t),
+            }),
             next_run(task, trouble, now, t),
         ];
         for (text, color) in times.into_iter().flatten() {

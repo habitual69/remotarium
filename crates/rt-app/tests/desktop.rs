@@ -1,6 +1,6 @@
 //! Tray, quitting and the single instance. Nothing here touches the real desktop.
 mod common;
-use common::{Real, Ui, until};
+use common::{Real, Ui, texts, told, until};
 use egui_kittest::kittest::Queryable;
 use remotarium_app::{
     desktop::instance::{Claim, Instance, claim, claim_within},
@@ -183,10 +183,7 @@ fn only_those_who_look_away_are_told() {
     let env = Real::new("");
     env.file("a/f.txt", "x");
     let mut h = open(&env);
-    let told = Arc::new(Mutex::new(vec![]));
-    let list = told.clone();
-    let note = move |title: &str, body: &str| list.lock().unwrap().push(format!("{title}: {body}"));
-    h.state_mut().state.desktop.notify = Some(Box::new(note));
+    let told = told(&mut h);
     for hidden in [false, true] {
         let s = &mut h.state_mut().state;
         s.hidden = hidden;
@@ -200,7 +197,7 @@ fn only_those_who_look_away_are_told() {
             jobs.len() == n && jobs.iter().all(|j| j.state.is_finished())
         });
     }
-    assert_eq!(*told.lock().unwrap(), ["Finished: Copy everything in a"]);
+    assert_eq!(texts(&told), ["Finished: Copy everything in a"]);
 }
 
 /// Two apps at once could choose the same drive letter.

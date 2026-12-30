@@ -90,6 +90,7 @@
       <button type="button" role="tab" id="t-files" aria-controls="p-files" aria-selected="true">Files</button>
       <button type="button" role="tab" id="t-preview" aria-controls="p-preview" aria-selected="false" tabindex="-1">Preview</button>
       <button type="button" role="tab" id="t-task" aria-controls="p-task" aria-selected="false" tabindex="-1">Tasks</button>
+      <button type="button" role="tab" id="t-sync" aria-controls="p-sync" aria-selected="false" tabindex="-1">Syncs</button>
       <button type="button" role="tab" id="t-transfers" aria-controls="p-transfers" aria-selected="false" tabindex="-1">Transfers</button>
       <button type="button" role="tab" id="t-downloads" aria-controls="p-downloads" aria-selected="false" tabindex="-1">Downloads</button>
       <button type="button" role="tab" id="t-tools" aria-controls="p-tools" aria-selected="false" tabindex="-1">Tools</button>
@@ -106,6 +107,10 @@
   <figure id="p-task" role="tabpanel" aria-labelledby="t-task" hidden>
     <figcaption>Save a transfer once and run it again whenever you like, by hand or by itself.</figcaption>
     <div class="shot"><img class="for-dark" loading="lazy" src="img/task-dark.webp" width="2560" height="1600" alt="The form for a task, with the choices By hand, Once, Repeat and On changes"><img class="for-light" loading="lazy" src="img/task-light.webp" width="2560" height="1600" alt="The form for a task, with the choices By hand, Once, Repeat and On changes"></div>
+  </figure>
+  <figure id="p-sync" role="tabpanel" aria-labelledby="t-sync" hidden>
+    <figcaption>New files go through at once. Before a sync deletes or replaces something, it shows you what, and waits.</figcaption>
+    <div class="shot"><img class="for-dark" loading="lazy" src="img/sync-dark.webp" width="2560" height="1600" alt="A sync that waits for an OK: the files it would add, update and delete, each with its icon and where it goes"><img class="for-light" loading="lazy" src="img/sync-light.webp" width="2560" height="1600" alt="A sync that waits for an OK: the files it would add, update and delete, each with its icon and where it goes"></div>
   </figure>
   <figure id="p-transfers" role="tabpanel" aria-labelledby="t-transfers" hidden>
     <figcaption>Limit the speed, pause the queue, and pick up a transfer that was cut off.</figcaption>
@@ -138,11 +143,11 @@
   </div>
   <div class="card">
     <h2>You see what a sync deletes</h2>
-    <p class="muted">A sync lists every file it would delete or replace and waits for your yes. Scheduled syncs stop when they would delete more than you allow.</p>
+    <p class="muted">A sync lists each file with where it comes from and where it goes. New files go through by themselves. Before a scheduled sync deletes or replaces anything, you get a notification and it waits for your OK.</p>
     <ul class="changes">
-      <li><b class="good">12</b> files to copy</li>
-      <li><b class="warn">3</b> files to replace</li>
-      <li><b class="bad">1</b> file to delete</li>
+      <li><b class="good">12</b> new files</li>
+      <li><b class="warn">3</b> updated</li>
+      <li><b class="bad">1</b> deleted</li>
     </ul>
     <p class="muted small">An example of what you're asked before a sync.</p>
   </div>

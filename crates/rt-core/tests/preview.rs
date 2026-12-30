@@ -233,3 +233,41 @@ async fn copied_command_survives_the_shell() {
         assert!(env.exists(&format!("dst/{n}")), "{n}\n{text}\n{out:?}");
     }
 }
+
+#[tokio::test]
+async fn an_accent_written_in_two_ways_is_one_file() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    // One letter here, and a letter with a sign there, as a Mac does it.
+    env.file("src/\u{e9}.txt", b"newer");
+    env.file("dst/e\u{301}.txt", b"old");
+    let root = Location::local(env.dir.path());
+    let spec = JobSpec::new(JobKind::Sync, root.join("src"), vec![], root.join("dst"));
+    let c = d.client();
+    let p = preview::dry_run(&env.rclone, &c, &spec).await.unwrap();
+    assert_eq!((p.replaces.len(), p.is_risky()), (1, true));
+}
+
+#[tokio::test]
+async fn a_yes_is_for_the_deleted_file_that_was_shown() {
+    let env = Env::new();
+    let d = env.daemon().await;
+    let c = d.client();
+    env.file("src/a.txt", b"x");
+    env.file("dst/a.txt", b"x");
+    env.file("dst/only here.txt", b"x");
+    let root = Location::local(env.dir.path());
+    let spec = JobSpec::new(JobKind::Sync, root.join("src"), vec![], root.join("dst"));
+    let look = async || preview::dry_run(&env.rclone, &c, &spec).await.unwrap();
+    let shown = look().await;
+    assert!(shown.covers(&look().await));
+    let file = env.dir.path().join("dst/only here.txt");
+    // Of the same size, and later of another one.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(later).unwrap();
+    drop(f);
+    assert!(!shown.covers(&look().await));
+    std::fs::write(&file, b"another text").unwrap();
+    assert!(!shown.covers(&look().await));
+}

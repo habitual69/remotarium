@@ -1,6 +1,7 @@
 //! App settings.
 use super::{setup::pick_rclone, shell::primary_button};
 use crate::{
+    asking::SYNC_KEY,
     dialogs::{Dialog, Encrypt, download::agents, limit_box},
     motion,
     peek::Found,
@@ -400,6 +401,10 @@ fn background(ui: &mut Ui, s: &mut State) {
             ui.data_mut(|d| d.remove::<bool>(id));
             s.complain(e);
         }
+    }
+    let mut on = s.flag(SYNC_KEY, true);
+    if switch(ui, &mut on, "Tell me before a sync starts by itself").changed() {
+        s.set_flag(SYNC_KEY, on);
     }
     let mut on = s.flag(NOTIFY_KEY, true);
     let text = "Tell me when transfers end while the window is not in front";

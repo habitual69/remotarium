@@ -496,7 +496,8 @@ fn item(place: &str, is_dir: bool) -> Result<(Location, Item)> {
 fn download(job: &Job) -> Download {
     let items = &job.spec.items;
     let state = match job.state {
-        JobState::Queued => Progress::Waiting,
+        // Only syncs ask, and there are none on a phone.
+        JobState::Queued | JobState::Asking => Progress::Waiting,
         JobState::Starting | JobState::Running => Progress::Running,
         JobState::Succeeded => Progress::Done,
         JobState::Failed => Progress::Failed,

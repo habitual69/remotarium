@@ -304,7 +304,7 @@ fn row(ui: &mut Ui, side: Side, tab: &mut Tab, position: usize, events: &mut Eve
     }
 }
 
-fn file_icon(name: &str) -> &'static str {
+pub(crate) fn file_icon(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "svg" | "tif" | "tiff" => {

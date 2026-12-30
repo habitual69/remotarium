@@ -21,6 +21,7 @@ tempfile.workspace = true
 dirs = "7"
 sha2 = "0.11"
 percent-encoding = "2"
+icu_normalizer = "2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 # An Android app brings rclone along, and keeps secrets in its private folder.

@@ -9,14 +9,14 @@
 use crate::{
     cli::Rclone,
     jobs::JobSpec,
-    preview::{LOG, LogLine, Preview, PreviewError, Rules, conflict, is_harmless, list},
+    preview::{LOG, LogLine, Preview, PreviewError, Rules, is_harmless, list, replaced},
     runner::Run,
 };
 use rt_rc::{Client, types::Stats};
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 /// Which version keeps its name if both sides changed a file. The other one is kept too,
 /// under a new name, except in the first run.
@@ -189,18 +189,23 @@ pub(crate) async fn preview(
     };
     let mut found = found?;
     found.first = first;
-    if first && !(found.copies.is_empty() && found.back.is_empty()) {
-        // Only the first run writes over files that nobody compared before.
-        let rules = Rules::of(client, &spec.from, &spec.to).await?;
-        let here = rules.index(list(client, &spec.from, true, &Map::new()).await?);
-        let there = rules.index(list(client, &spec.to, true, &Map::new()).await?);
-        for (paths, new, old) in [(&found.copies, &here, &there), (&found.back, &there, &here)] {
-            for path in paths {
-                let key = rules.key(path);
-                if let (Some(new), Some(old)) = (new.get(&key), old.get(&key)) {
-                    found.replaces.push(conflict(path.clone(), new, old));
-                }
-            }
+    if !(found.copies.is_empty() && found.back.is_empty()) {
+        // Of these, both versions are kept.
+        let both: HashSet<_> = found.both.iter().collect();
+        let (from, to) = (&spec.from, &spec.to);
+        let here = list(client, from, true, &Map::new()).await?;
+        let there = list(client, to, true, &Map::new()).await?;
+        // Each side has its own idea of which names are the same.
+        let rules = Rules::of(client, from, to, &spec.options).await?;
+        let back_rules = Rules::of(client, to, from, &spec.options).await?;
+        for (paths, new, old, rules) in [
+            (&found.copies, &here, &there, rules),
+            (&found.back, &there, &here, back_rules),
+        ] {
+            let paths = paths.iter().filter(|p| !both.contains(p)).cloned();
+            let paths: Vec<_> = paths.collect();
+            let more = replaced(&paths, new, old.clone(), &rules, &found.sizes);
+            found.replaces.extend(more);
         }
     }
     Ok(found)
@@ -211,7 +216,7 @@ fn has_forgotten(error: &str) -> bool {
     error.contains("cannot find prior")
 }
 
-fn is_drastic(error: &str) -> bool {
+pub(crate) fn is_drastic(error: &str) -> bool {
     ["too many deletes", "all files were changed"]
         .iter()
         .any(|t| error.contains(t))
@@ -247,6 +252,9 @@ async fn look(
             found
                 .both
                 .push(path.trim_start_matches([' ', '-']).trim_end().to_owned());
+        }
+        if l.size >= 0 && !l.skipped.is_empty() {
+            found.sizes.insert(l.object.clone(), l.size);
         }
         match l.skipped.as_str() {
             "copy" | "move" => {
@@ -292,19 +300,20 @@ fn note(error: &mut String, l: &LogLine) {
     }
 }
 
-/// Runs it. Returns `false` if it was stopped.
+/// Runs it. Returns `false` if it was stopped. With `keep`, it ends with an error that
+/// [`is_drastic`] instead of deleting even one file.
 pub(crate) async fn run(
     rclone: &Rclone,
     spec: &JobSpec,
-    first: bool,
-    force: bool,
+    (first, force, keep): (bool, bool, bool),
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut progress: impl FnMut(Stats),
 ) -> Result<bool, String> {
-    let args = logged(
-        args(rclone, spec, first, force, spec.dry_run),
-        "--stats=500ms",
-    );
+    let mut args = args(rclone, spec, first, force, spec.dry_run);
+    if keep {
+        args.insert(1, "--max-delete=0".into());
+    }
+    let args = logged(args, "--stats=500ms");
     let mut run = Run::start(rclone, &args, None).map_err(|e| e.to_string())?;
     let mut error = String::new();
     loop {

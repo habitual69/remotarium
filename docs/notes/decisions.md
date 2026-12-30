@@ -40,7 +40,7 @@ Decided:
 - the same folder can't be mounted twice at once, since rclone can't tell their uploads apart — cost if wrong: a person who wants two presets for one folder must choose one
 - tests and probes had filled rclone's real cache folder; deleted vfs and vfsMeta there (both made today by these tests, nothing else in them), and tests now use their own — cost: none
 - "Quit when finished" waits for transfers and uploads and then looks again, instead of a waiting dialog; a banner cancels it — cost if wrong: none
-- on Windows notifications need one entry in the person's registry (Software\Classes\AppUserModelId\Remotarium), or they would claim to be from PowerShell — cost if wrong: an uninstaller must remove it (M4)
+- on Windows notifications need one entry in the person's registry (Software\Classes\AppUserModelId\Remotarium.Desktop), or they would claim to be from PowerShell — cost if wrong: an uninstaller must remove it (M4)
 - a portable copy keeps passwords only until it quits, has no start at login and writes nothing to the registry — cost if wrong: portable users type their password at each start
 - the daily rclone version check is on by default and can be turned off; it sends nothing but the request — cost if wrong: privacy-minded people must untick it
 - a copied command holds the options and places as the person typed them, because hiding a value would break the command; Remotarium adds no password of its own (config and proxy logins are never in it), only --config — cost if wrong: someone who typed a secret into the options pastes it along
@@ -259,7 +259,7 @@ Postponed:
 ## Running when files change
 
 - "as occurs" became a third choice beside Once and Repeat; it follows the folder that files come from, and both folders of a two-way sync — cost if wrong: `watching::sides`
-- folders on this computer tell by themselves through `notify` (CC0); cloud storage is listed every 5 minutes, or as often as people choose, because rclone passes on such messages only to drives — cost if wrong: more or fewer requests to the cloud
+- folders on this computer tell by themselves through `notify` (CC0); cloud storage has to be listed, because rclone passes on such messages only to drives. "As soon as possible" does so every 15 seconds, but pauses at least 20 times as long as a listing took, up to 5 minutes; storage billed by request stays at 5 minutes. Times saved earlier are kept — cost if wrong: more or fewer requests to the cloud
 - a run starts when the list of files differs (names, sizes, times), and not when a message arrives, so what a task changed itself does not start it again; only a sync cares for deleted files — cost if wrong: a run that finds nothing to do
 - files must be the same for 2 seconds, and on Windows not held by another program, but after 5 minutes it runs anyway, since some files are never at rest — cost if wrong: `QUIET` and `PATIENCE`
 - the first run starts right away with everything there is, as the first change would have copied all of it too — cost if wrong: one line in `follow`
@@ -267,6 +267,18 @@ Postponed:
 - the forms for a new and an old task also say when it runs, as people looked for it there; "Schedule…" in the menu stays for the rest, such as the limit for deletes — cost if wrong: two ways to the same
 - saving that form agrees to what a copy or move does by itself, since it says so right there; a sync still shows what it would do first — cost if wrong: `Edit::keeps`
 - "By hand" turns a schedule off and keeps its times — cost if wrong: none
+
+## Syncs that ask
+
+- a sync that starts by itself and only brings new files is told and runs; one that deletes or replaces waits for an answer, as the user chose. This also holds for schedules made before, and can be turned off in each — cost if wrong: people find syncs waiting that ran before
+- "One-way sync" is the new name of "Sync": the old one was taken for a two-way sync, and then deletes what was added in the cloud — cost if wrong: a text
+- after the answer it looks again, and asks again if more would be lost by then — cost if wrong: a second dry run
+- files may also change between that look and the run. rclone is then told to delete nothing, and in a one-way sync to replace nothing, if the look found nothing of that kind. For replaced files in a two-way sync rclone has no such option, so a file that is saved during those seconds replaces the other version without a question — cost if wrong: that one version, unless the cloud keeps old ones
+- whether a file replaces another one is decided by the rules of the side it is written to: Windows takes `Budget.xlsx` and `budget.xlsx` for one file, Google Drive does not — cost if wrong: a file is lost without a question
+- while a sync waits, its new files wait too, because rclone can't run half of a two-way sync — cost if wrong: "Not now" delays them until the next change
+- the window comes up by itself, but not over a full-screen program (`desktop/busy.rs`), and an open dialog is finished first — cost if wrong: one condition in `asking.rs`
+- Windows notifications are made with the `windows` crate: they need a tag to be taken back once a question is answered, which the smaller crates don't offer — cost if wrong: about 200 lines in `notify.rs`
+- the portable version shows notifications under the name of PowerShell, since Windows wants a registry entry for any other — cost if wrong: a name
 
 ## The download page
 

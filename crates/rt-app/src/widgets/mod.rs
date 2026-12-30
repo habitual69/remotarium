@@ -1,3 +1,4 @@
+pub mod changes;
 pub mod charts;
 pub mod command_form;
 pub mod date_field;

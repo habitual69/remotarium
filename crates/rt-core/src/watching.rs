@@ -1,7 +1,7 @@
 //! Runs saved tasks as soon as files change in the folders that they read.
 //!
 //! This computer tells when something happens in a folder. rclone can't ask that of cloud
-//! storage, so those folders are listed again every few minutes. Either way the list of files
+//! storage, so those folders are listed again and again. Either way the list of files
 //! decides, not the message, so what a task changed itself does not start it again.
 use crate::{
     daemon::DaemonState,
@@ -9,7 +9,7 @@ use crate::{
     location::Location,
     options::{Catalog, OptionError, Request},
     preview,
-    schedule::start,
+    schedule::{Look, start},
     store::Store,
     tasks::{Task, TaskId},
 };
@@ -166,19 +166,13 @@ impl Inner {
     }
 
     async fn follow(self: Arc<Self>, task: Task) {
-        let Some((schedule, minutes)) = task
-            .schedule
-            .clone()
-            .and_then(|s| s.watches().map(|n| (s, n)))
-        else {
+        let watched = task.schedule.clone();
+        let Some((schedule, often)) = watched.and_then(|s| s.watches().map(|n| (s, n))) else {
             return;
         };
         let (id, spec) = (task.id, &task.spec);
         let sides = sides(spec);
-        let every = match sides.iter().all(Location::is_local) {
-            true => SAFETY,
-            false => self.minute * u32::from(minutes),
-        };
+        let mut billed = None;
         let mut request = None;
         let mut known: Option<Vec<Files>> = None;
         let mut saved = schedule.known.clone();
@@ -218,6 +212,15 @@ impl Inner {
                     saved = Some(now);
                 }
                 known = Some(seen.files);
+                let every = match sides.iter().all(Location::is_local) {
+                    true => SAFETY,
+                    false => {
+                        if billed.is_none() && often == Look::Soon {
+                            billed = self.is_billed(&sides).await;
+                        }
+                        pause(often, self.minute, took, billed.unwrap_or(false))
+                    }
+                };
                 bell.wait(every).await;
                 // Folders where something always happens must not keep the computer busy.
                 sleep((took * 5).max(Duration::from_millis(500))).await;
@@ -247,6 +250,17 @@ impl Inner {
                 _ => before,
             });
         }
+    }
+
+    /// Whether one of these places is a bucket, where each look costs money.
+    async fn is_billed(&self, sides: &[Location]) -> Option<bool> {
+        for side in sides.iter().filter(|s| !s.is_local()) {
+            let info = self.client.info(&side.fs).await.ok()?;
+            if info.features.get("BucketBased") == Some(&true) {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Looks until files are no longer being written.
@@ -340,6 +354,16 @@ impl Inner {
         }
         found.retain(|(_, e)| !e.is_dir);
         Ok(found)
+    }
+}
+
+/// How long to wait before cloud storage is listed again. `took` is how long that takes.
+fn pause(often: Look, minute: Duration, took: Duration, billed: bool) -> Duration {
+    let most = minute * 5;
+    match often {
+        Look::Minutes(n) => minute * u32::from(n),
+        Look::Soon if billed => most,
+        Look::Soon => (took * 20).clamp(minute / 4, most),
     }
 }
 
@@ -534,6 +558,19 @@ mod tests {
             assert!(!matters(kind, &one, &one));
             assert_eq!(matters(kind, &two, &one), kind.is_sync(), "deleted");
         }
+    }
+
+    #[test]
+    fn large_and_billed_folders_are_listed_less_often() {
+        let minute = Duration::from_secs(60);
+        let soon = |ms, billed| {
+            let took = Duration::from_millis(ms);
+            pause(Look::Soon, minute, took, billed).as_secs()
+        };
+        assert_eq!((soon(300, false), soon(2_000, false)), (15, 40));
+        assert_eq!((soon(60_000, false), soon(300, true)), (300, 300));
+        // What a person chose holds.
+        assert_eq!(pause(Look::Minutes(1), minute, minute, true), minute);
     }
 
     #[test]

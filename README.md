@@ -57,6 +57,15 @@ Save a transfer as a task and choose when it runs: by hand, once, repeating, or 
   <img src="site/img/task-dark.webp" alt="The form for a task, with the choices By hand, Once, Repeat and On changes">
 </picture>
 
+### Syncs that ask first
+
+New files go through at once. Before a sync deletes or replaces something, you get a notification and see each file with where it comes from and where it goes. Nothing changes until you press "Sync".
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="site/img/sync-light.webp">
+  <img src="site/img/sync-dark.webp" alt="A sync that waits for an OK: the files it would add, update and delete, each with its icon and where it goes">
+</picture>
+
 ### From a link to your cloud
 
 Paste web links or magnet links, or open a torrent file, and choose a folder on a remote. [aria2](https://aria2.github.io) downloads in several connections, goes on after a break, and rclone sends the result on. With "Send straight to the remote", a web file never touches your disk.
@@ -84,7 +93,8 @@ How full each cloud is, what is running and what comes next, in three sizes and 
 | | |
 |---|---|
 | **Transfers** | Queue, speed limit, pause, retry, resume, and a history of what was done |
-| **Sync** | One way or both ways, after listing what changes; a limit on deletes for runs on a schedule |
+| **Sync** | One way or both ways, after a list of what would be new, updated or deleted. Syncs that start by themselves ask before they delete or replace a file |
+| **Notifications** | Tell you before a sync starts, when something is finished or went wrong. On Windows, a click opens the right place |
 | **Mounts** | Remotes as drives, which come back if rclone restarts; quitting waits for uploads |
 | **Shares** | A folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server |
 | **Media** | Films and music also play in VLC or another player, without downloading them first |

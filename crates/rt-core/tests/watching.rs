@@ -7,7 +7,7 @@ use rt_core::{
     jobs::*,
     location::Location,
     options::Options,
-    preview::{self, Preview},
+    preview::{self, Preview, What},
     schedule::Schedule,
     store::Store,
     tasks::{Task, TaskId},
@@ -57,6 +57,7 @@ impl Setup {
         let now = ZonedDateTime::now();
         let new = Schedule::new("changes/1", &spec, places, approved.as_ref(), &now);
         let mut schedule = new.unwrap();
+        schedule.ask = false;
         change(&mut schedule);
         let task = Task {
             id: 0,
@@ -66,6 +67,16 @@ impl Setup {
             schedule: Some(schedule),
         };
         self.store.save_task(&task).unwrap()
+    }
+    /// As a person starts it.
+    async fn first_run(&self, spec: &JobSpec) {
+        let (rclone, client) = (&self.env.rclone, self.d.client());
+        let shown = preview::dry_run(rclone, &client, spec).await.unwrap();
+        let approved = spec.sync_action(shown).approve("").unwrap();
+        let consent = Consent::Sync(approved);
+        self.jobs.submit(spec.clone(), consent).unwrap();
+        self.until("the first run", |s| s.ended() == 1).await;
+        self.jobs.clear_finished().unwrap();
     }
     fn watch(&self) -> (Stop, watch::Receiver<Troubles>) {
         let (store, jobs) = (self.store.clone(), self.jobs.clone());
@@ -94,6 +105,19 @@ impl Setup {
             assert_eq!(j.state, JobState::Succeeded, "{:?}", j.error);
             assert!(j.spec.scheduled);
         }
+    }
+    /// Waits until a job has a question.
+    async fn asked(&self) -> JobId {
+        let asks = |j: &Job| j.state == JobState::Asking;
+        let any = |s: &Self| s.jobs.jobs().iter().any(asks);
+        self.until("a question", any).await;
+        self.jobs.jobs().into_iter().find(asks).unwrap().id
+    }
+    /// Agrees to what the job showed.
+    fn answer(&self, id: JobId, spec: &JobSpec) {
+        let shown = self.jobs.question(id).unwrap().preview.clone();
+        let approved = spec.sync_action(shown).approve("").unwrap();
+        self.jobs.answer(id, approved).unwrap();
     }
     fn ended(&self) -> usize {
         let jobs = self.jobs.jobs();
@@ -176,17 +200,35 @@ async fn both_sides_of_a_two_way_sync_are_followed() {
     s.env.file("src/a.txt", b"a");
     s.env.file("dst/b.txt", b"b");
     let spec = s.spec(JobKind::TwoWay);
-    // As a person starts it.
-    let (rclone, client) = (&s.env.rclone, s.d.client());
-    let shown = preview::dry_run(rclone, &client, &spec).await.unwrap();
-    let approved = spec.sync_action(shown).approve("").unwrap();
-    s.jobs
-        .submit(spec.clone(), Consent::Sync(approved))
-        .unwrap();
-    s.until("the first run", |s| s.ended() == 1).await;
-    s.jobs.clear_finished().unwrap();
+    s.first_run(&spec).await;
 
     s.save(spec, |_| {}).await;
+    let _w = s.watch();
+    s.runs(1).await;
+    s.env.file("dst/theirs.txt", b"theirs");
+    s.runs(2).await;
+    assert_eq!(s.read("src/theirs.txt"), b"theirs");
+    s.env.file("src/mine.txt", b"mine");
+    s.runs(3).await;
+    assert_eq!(s.read("dst/mine.txt"), b"mine");
+}
+
+/// A file that somebody adds in the cloud comes here, and the other way round.
+#[tokio::test]
+async fn a_two_way_sync_brings_what_is_new_in_the_cloud() {
+    let s = setup().await;
+    let dir = s.env.dir.path().to_string_lossy().replace('\\', "/");
+    let config = serde_json::from_value(serde_json::json!({ "remote": dir })).unwrap();
+    let client = s.d.client();
+    client
+        .create_remote("cloud", "alias", &config)
+        .await
+        .unwrap();
+    s.env.file("src/a.txt", b"a");
+    let mut spec = s.spec(JobKind::TwoWay);
+    spec.to = Location::remote("cloud").join("dst");
+    s.first_run(&spec).await;
+    s.save(spec, |s| s.when = "changes/auto".into()).await;
     let _w = s.watch();
     s.runs(1).await;
     s.env.file("dst/theirs.txt", b"theirs");
@@ -322,4 +364,159 @@ async fn a_file_that_is_still_written_is_waited_for() {
     drop(film);
     s.runs(1).await;
     assert_eq!(s.read("dst/film.mkv"), b"first half, second half");
+}
+
+/// New files go through. What would be lost waits, and then only for as long as it is true.
+#[tokio::test]
+async fn a_sync_asks_before_something_is_lost() {
+    let s = setup().await;
+    for name in [
+        "src/a.txt",
+        "src/b.txt",
+        "src/c.txt",
+        "src/d.txt",
+        "src/e.txt",
+    ] {
+        s.env.file(name, b"x");
+    }
+    let spec = s.spec(JobKind::TwoWay);
+    s.first_run(&spec).await;
+    s.save(spec.clone(), |s| s.ask = true).await;
+    let _w = s.watch();
+    s.runs(1).await;
+    s.env.file("dst/theirs.txt", b"theirs");
+    s.runs(2).await;
+    assert!(s.env.exists("src/theirs.txt"));
+    let plan = s.jobs.jobs()[0].plan.unwrap();
+    assert_eq!(
+        (plan.new, plan.updated, plan.deleted, plan.back),
+        (1, 0, 0, 1)
+    );
+
+    s.delete("src/a.txt");
+    let id = s.asked().await;
+    let q = s.jobs.question(id).unwrap();
+    assert_eq!(q.preview.deletes, ["a.txt"]);
+    assert!(q.warning.is_none(), "{:?}", q.warning);
+    tokio::time::sleep(STILL).await;
+    assert!(s.env.exists("dst/a.txt"));
+
+    // "Not now" holds until something else changes.
+    s.jobs.stop(id);
+    tokio::time::sleep(STILL).await;
+    assert_eq!(s.jobs.job(id).unwrap().state, JobState::Cancelled);
+    assert_eq!(s.jobs.jobs().len(), 3);
+    assert!(s.env.exists("dst/a.txt"));
+
+    s.env.file("dst/b.txt", b"changed there");
+    let id = s.asked().await;
+    let q = s.jobs.question(id).unwrap();
+    let all: Vec<_> = (q.preview.changes().into_iter())
+        .map(|c| (c.path, c.what, c.back, c.size))
+        .collect();
+    let want = [
+        ("a.txt".to_owned(), What::Deleted, false, Some(1)),
+        ("b.txt".to_owned(), What::Updated, true, Some(13)),
+    ];
+    assert_eq!(all, want);
+
+    // More would be lost by now than was shown, so it asks once more.
+    s.delete("src/c.txt");
+    s.answer(id, &spec);
+    s.until("another look", |s| {
+        let q = s.jobs.question(id);
+        q.is_some_and(|q| q.preview.deletes.len() == 2)
+    })
+    .await;
+    assert!(s.env.exists("dst/a.txt") && s.env.exists("dst/c.txt"));
+    assert!(s.jobs.question(id).unwrap().warning.is_some());
+    s.answer(id, &spec);
+    s.until("the sync", |s| s.jobs.job(id).unwrap().state.is_finished())
+        .await;
+    let job = s.jobs.job(id).unwrap();
+    assert_eq!((job.state, job.error), (JobState::Succeeded, None));
+    assert!(!s.env.exists("dst/a.txt") && !s.env.exists("dst/c.txt"));
+    assert_eq!(s.read("src/b.txt"), b"changed there");
+    // What changed while it waited starts it again, with nothing left to do.
+    tokio::time::sleep(STILL).await;
+    let jobs = s.jobs.jobs();
+    assert!(jobs.len() <= 5, "{jobs:#?}");
+    assert!(jobs[0].id == id || jobs[0].plan.unwrap().total() == 0);
+}
+
+/// Two may wait at once, others run meanwhile, and a changed task takes its question back.
+#[tokio::test]
+async fn what_waits_for_an_answer_holds_nothing_up() {
+    let s = setup().await;
+    s.env.file("src/a.txt", b"a");
+    s.env.file("src/b.txt", b"b");
+    for dir in ["one", "two"] {
+        s.env.file(&format!("{dir}/old.txt"), b"old");
+        s.env.file(&format!("{dir}/a.txt"), b"a");
+    }
+    let root = Location::local(s.env.dir.path());
+    let mut ids = vec![];
+    for dir in ["one", "two"] {
+        let mut spec = s.spec(JobKind::Sync);
+        spec.to = root.join(dir);
+        ids.push(s.save(spec, |s| s.ask = true).await);
+    }
+    let _w = s.watch();
+    let asking = |s: &Setup| {
+        let jobs = s.jobs.jobs().into_iter();
+        let ids = jobs.filter(|j| j.state == JobState::Asking).map(|j| j.id);
+        ids.collect::<Vec<_>>()
+    };
+    s.until("both questions", |s| asking(s).len() == 2).await;
+
+    let copy = s.spec(JobKind::Copy);
+    let id = (s.jobs.submit(copy, Consent::NOTHING_REPLACED)).unwrap();
+    s.until("the copy", |s| {
+        s.jobs.job(id).unwrap().state == JobState::Succeeded
+    })
+    .await;
+    assert!(s.env.exists("dst/b.txt"));
+
+    // The reason is gone, so it goes on by itself.
+    s.delete("one/old.txt");
+    let one = |j: &Job| j.spec.task == Some(ids[0]);
+    let job = s.jobs.jobs().into_iter().find(one).unwrap();
+    s.jobs.look_again(job.id).unwrap();
+    s.until("the first sync", |s| {
+        s.jobs.job(job.id).unwrap().state == JobState::Succeeded
+    })
+    .await;
+    assert!(s.env.exists("one/b.txt"));
+
+    let id = asking(&s)[0];
+    let spec = s.jobs.job(id).unwrap().spec;
+    s.store.delete_task(ids[1]).unwrap();
+    let shown = s.jobs.question(id).unwrap().preview.clone();
+    let approved = spec.sync_action(shown).approve("").unwrap();
+    assert!(s.jobs.answer(id, approved).is_err());
+    assert_eq!(s.jobs.job(id).unwrap().state, JobState::Cancelled);
+    assert!(s.env.exists("two/old.txt"));
+}
+
+#[tokio::test]
+async fn an_unanswered_question_comes_back_after_a_restart() {
+    let s = setup().await;
+    s.env.file("src/a.txt", b"a");
+    s.env.file("dst/a.txt", b"a");
+    s.env.file("dst/old.txt", b"old");
+    s.save(s.spec(JobKind::Sync), |s| s.ask = true).await;
+    let w = s.watch();
+    let id = s.asked().await;
+    drop(w);
+    let (env, store) = (&s.env, s.store.clone());
+    let jobs = JobManager::new(s.d.client(), env.rclone.clone(), s.d.state(), store).unwrap();
+    let old = jobs.job(id).unwrap();
+    // The clock asks again too, for tasks that follow no folder.
+    assert_eq!((old.state, old.again), (JobState::Cancelled, true));
+    assert!(jobs.cut_off().is_empty());
+    let s = Setup { jobs, ..s };
+    let _w = s.watch();
+    let again = s.asked().await;
+    assert_ne!(again, id);
+    assert!(s.env.exists("dst/old.txt"));
 }

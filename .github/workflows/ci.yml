@@ -75,6 +75,7 @@ jobs:
         run: |
           cargo test --workspace --exclude rt-app --no-fail-fast
           cargo test -p rt-app --no-fail-fast --lib --test downloads --test flows --test desktop --test extras --test automation --test tools --test widget --test peek
+          cargo test -p rt-app --no-fail-fast --test asking -- --skip pictures
   android:
     if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: ubuntu-latest

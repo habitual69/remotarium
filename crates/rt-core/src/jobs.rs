@@ -5,11 +5,11 @@ use crate::{
     files::Failure,
     location::Location,
     options::{Catalog, OptionError, Options, Request},
-    preview::{self, Conflict},
+    preview::{self, Conflict, Preview, Tally},
     safety::{Action, Approved, Item},
     schedule::{self, Standing},
     store::{Store, StoreError},
-    tasks::{LastRun, TaskId},
+    tasks::{LastRun, Task, TaskId},
     two_way::{self, Prefer},
 };
 use rt_rc::{
@@ -205,6 +205,20 @@ pub enum Consent {
     Sync(Approved),
     /// Whatever this job does, up to a limit.
     Standing(Standing),
+    /// The answer to a [`Question`] of such a job.
+    Answer(Approved, Standing),
+}
+
+/// A sync started by itself, would delete or replace files, and waits for an answer.
+#[derive(Debug)]
+pub struct Question {
+    pub preview: Preview,
+    pub count: Tally,
+    /// Why it looks wrong, if it does.
+    pub warning: Option<String>,
+    /// When it looked. Seconds since 1970.
+    pub at: u64,
+    standing: Standing,
 }
 
 impl Consent {
@@ -216,6 +230,8 @@ pub enum JobState {
     Queued,
     Starting,
     Running,
+    /// Waits for the answer to a [`Question`]. Others may start meanwhile.
+    Asking,
     Succeeded,
     Failed,
     Cancelled,
@@ -223,8 +239,12 @@ pub enum JobState {
 }
 
 impl JobState {
+    /// Whether it runs, or will without anybody's help.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Starting | Self::Running)
+    }
     pub fn is_finished(self) -> bool {
-        !matches!(self, Self::Queued | Self::Starting | Self::Running)
+        !self.is_active() && self != Self::Asking
     }
 }
 
@@ -248,6 +268,9 @@ pub struct Job {
     /// Ended early for a reason that may pass, and is soon tried again.
     #[serde(default)]
     pub again: bool,
+    /// What a sync that began by itself found to do, just before.
+    #[serde(skip)]
+    pub plan: Option<Tally>,
 }
 
 impl Job {
@@ -263,6 +286,7 @@ impl Job {
             finished_at: None,
             tries: 0,
             again: false,
+            plan: None,
         }
     }
 }
@@ -281,6 +305,8 @@ pub enum SubmitError {
     NotApproved,
     #[error("this transfer can't be retried")]
     NotRetryable,
+    #[error("this sync no longer waits for an answer")]
+    Withdrawn,
     #[error(transparent)]
     Options(#[from] OptionError),
     #[error(transparent)]
@@ -295,6 +321,7 @@ struct State {
     stops: HashMap<JobId, watch::Sender<bool>>,
     /// For jobs that have not started. Never saved: after a restart, people are asked again.
     consents: HashMap<JobId, Consent>,
+    questions: HashMap<JobId, Arc<Question>>,
     paused: bool,
 }
 
@@ -329,14 +356,21 @@ impl JobManager {
         let mut jobs = store.recent_jobs(HISTORY)?;
         let mut cut_off = vec![];
         for job in jobs.iter_mut().filter(|j| !j.state.is_finished()) {
+            let asked = job.state == JobState::Asking;
             job.state = JobState::Interrupted;
             job.error = Some("Remotarium closed before this finished.".into());
             job.finished_at = Some(now());
             job.again = is_worth_another_try(&store, job);
+            if asked {
+                job.state = JobState::Cancelled;
+                job.error = Some("Remotarium closed before you answered.".into());
+                // It asks again, however often that happens.
+                (job.again, job.tries) = (true, 0);
+            }
             store.save_job(job)?;
             note_run(&store, job);
             store.count(job)?;
-            if job.spec.scheduled {
+            if job.spec.scheduled && !asked {
                 cut_off.push(job.id);
             }
         }
@@ -351,6 +385,7 @@ impl JobManager {
                 jobs,
                 stops: HashMap::new(),
                 consents: HashMap::new(),
+                questions: HashMap::new(),
                 paused: false,
             }),
             changed: watch::Sender::new(0),
@@ -370,6 +405,57 @@ impl JobManager {
     pub fn job(&self, id: JobId) -> Option<Job> {
         self.state().jobs.iter().find(|j| j.id == id).cloned()
     }
+    /// What a job in the state [`JobState::Asking`] wants to know.
+    pub fn question(&self, id: JobId) -> Option<Arc<Question>> {
+        self.state().questions.get(&id).cloned()
+    }
+
+    /// Starts a sync that waits for this answer. It looks once more, and asks again if more
+    /// would be lost by then. [`stop`](Self::stop) is the other answer.
+    pub fn answer(&self, id: JobId, approved: Approved) -> Result<(), SubmitError> {
+        self.withdraw(&self.0.store.tasks()?);
+        let asked = self.job(id).filter(|j| j.state == JobState::Asking);
+        let asked = asked.ok_or(SubmitError::Withdrawn)?;
+        if !asked.spec.is_approved(&approved) {
+            return Err(SubmitError::NotApproved);
+        }
+        self.go_on(id, |standing| Consent::Answer(approved, standing))
+    }
+
+    /// Finds out anew what a sync that waits for an answer would do. It starts by itself if
+    /// nothing would be lost any more.
+    pub fn look_again(&self, id: JobId) -> Result<(), SubmitError> {
+        self.go_on(id, Consent::Standing)
+    }
+
+    fn go_on(&self, id: JobId, with: impl FnOnce(Standing) -> Consent) -> Result<(), SubmitError> {
+        let mut s = self.state();
+        let question = s.questions.remove(&id).ok_or(SubmitError::Withdrawn)?;
+        // In one step, or a stop in between would be forgotten.
+        let Some(job) = s.jobs.iter_mut().find(|j| j.id == id) else {
+            return Err(SubmitError::Withdrawn);
+        };
+        job.state = JobState::Queued;
+        self.saved(job);
+        s.consents.insert(id, with(question.standing.clone()));
+        drop(s);
+        self.pump();
+        Ok(())
+    }
+
+    /// Takes back the questions of tasks that were changed, turned off or removed since.
+    pub fn withdraw(&self, tasks: &[Task]) {
+        let asked = |j: &Job| {
+            let task = tasks.iter().find(|t| Some(t.id) == j.spec.task);
+            let schedule = task.and_then(|t| t.schedule.as_ref());
+            !schedule.is_some_and(|s| s.on && s.covers(&j.spec))
+        };
+        let jobs = self.jobs().into_iter();
+        for j in jobs.filter(|j| j.state == JobState::Asking && asked(j)) {
+            self.stop(j.id);
+        }
+    }
+
     /// Scheduled runs that did not finish before the app closed. Nobody was told yet.
     pub fn cut_off(&self) -> &[JobId] {
         &self.0.cut_off
@@ -500,12 +586,15 @@ impl JobManager {
             stop.send_replace(true);
             return;
         }
-        let queued = |j: &&mut Job| j.id == id && j.state == JobState::Queued;
-        if let Some(job) = s.jobs.iter_mut().find(queued) {
+        let waits = [JobState::Queued, JobState::Asking];
+        let waiting = |j: &&mut Job| j.id == id && waits.contains(&j.state);
+        if let Some(job) = s.jobs.iter_mut().find(waiting) {
             job.state = JobState::Cancelled;
+            job.error = Some("This did not start, so nothing was changed.".into());
             job.finished_at = Some(now());
             let job = job.clone();
             s.consents.remove(&id);
+            s.questions.remove(&id);
             drop(s);
             self.saved(&job);
             self.touch();
@@ -583,9 +672,18 @@ impl JobManager {
             s.stops.insert(id, tx);
             let this = self.clone();
             self.0.runtime.spawn(async move {
-                let end = this.run(id, &spec, consent, rx).await;
-                this.state().stops.remove(&id);
+                let mut end = this.run(id, &spec, consent, rx).await;
+                let mut s = this.state();
+                s.stops.remove(&id);
+                let asks = end.asks.take();
+                let is_asking = asks.is_some();
+                s.questions.extend(asks.map(|q| (id, Arc::new(*q))));
+                drop(s);
                 this.update(id, |j| {
+                    if is_asking {
+                        j.state = JobState::Asking;
+                        return;
+                    }
                     j.state = end.state;
                     j.error = end.error;
                     j.failures = end.failures;
@@ -625,25 +723,14 @@ impl JobManager {
         }
 
         let (spec, guard) = tokio::select! {
-            r = self.check_again(spec, consent) => match r {
+            r = self.check_again(id, spec, consent) => match r {
                 Ok(g) => g,
                 Err(end) => return end,
             },
             _ = stop.wait_for(|s| *s) => return End::cancelled(),
         };
         if spec.kind == JobKind::TwoWay {
-            self.update(id, |j| j.state = JobState::Running);
-            let first = match spec.dry_run {
-                true => two_way::is_first(&self.0.rclone, &spec),
-                false => guard.first,
-            };
-            let progress = |s| self.update(id, |j| j.stats = s);
-            let ended = two_way::run(&self.0.rclone, &spec, first, guard.drastic, stop, progress);
-            return match ended.await {
-                Ok(true) => End::new(JobState::Succeeded, ""),
-                Ok(false) => End::cancelled(),
-                Err(e) => End::new(JobState::Failed, &e),
-            };
+            return self.run_two_way(id, &spec, guard, stop).await;
         }
         let group = format!("rt-{id}");
         let started = match client.start_batch(&group, inputs(&spec, &guard)).await {
@@ -688,9 +775,56 @@ impl JobManager {
         }
     }
 
+    async fn run_two_way(
+        &self,
+        id: JobId,
+        spec: &JobSpec,
+        mut guard: Guard,
+        mut stop: watch::Receiver<bool>,
+    ) -> End {
+        let rclone = &self.0.rclone;
+        // Files that are deleted all the time could keep it from ever starting.
+        for _ in 0..3 {
+            self.update(id, |j| j.state = JobState::Running);
+            let first = match spec.dry_run {
+                true => two_way::is_first(rclone, spec),
+                false => guard.first,
+            };
+            let how = (first, guard.drastic, guard.no_deletes);
+            let progress = |s| self.update(id, |j| j.stats = s);
+            let ended = two_way::run(rclone, spec, how, stop.clone(), progress).await;
+            let error = match ended {
+                Ok(true) => return End::new(JobState::Succeeded, ""),
+                Ok(false) => return End::cancelled(),
+                Err(e) => e,
+            };
+            if !(guard.no_deletes && two_way::is_drastic(&error)) {
+                return End::new(JobState::Failed, &error);
+            }
+            // A file was deleted after the last look. Nothing was changed yet.
+            let Some(standing) = guard.standing.take() else {
+                return End::new(JobState::Failed, CHANGED);
+            };
+            let again = tokio::select! {
+                r = self.check_again(id, spec, Consent::Standing(standing)) => r,
+                _ = stop.wait_for(|s| *s) => return End::cancelled(),
+            };
+            match again {
+                Ok((_, g)) => guard = g,
+                Err(end) => return end,
+            }
+        }
+        End::new(JobState::Failed, CHANGED)
+    }
+
     /// Makes sure that the job still destroys nothing beyond what was agreed to.
     /// Returns it without the chosen files that its filters exclude.
-    async fn check_again(&self, spec: &JobSpec, consent: Consent) -> Result<(JobSpec, Guard), End> {
+    async fn check_again(
+        &self,
+        id: JobId,
+        spec: &JobSpec,
+        consent: Consent,
+    ) -> Result<(JobSpec, Guard), End> {
         let request = match self.request(&spec.options).await {
             Err(OptionError::Rclone(RcError::Connection(_))) => return Err(End::interrupted()),
             r => r.map_err(|e| End::new(JobState::Failed, &e.to_string()))?,
@@ -714,9 +848,12 @@ impl JobManager {
             return Ok((spec, guard));
         }
         match consent {
+            Consent::Unchecked | Consent::Replace(_) if spec.kind.is_sync() => {
+                return Err(failed("this sync was not confirmed".into()));
+            }
             // Copies again rather than trust that two files are the same.
             Consent::Unchecked => guard.copy_all = spec.kind == JobKind::Move,
-            Consent::Standing(s) if s.places != spec.places => {
+            Consent::Standing(s) | Consent::Answer(_, s) if s.places != spec.places => {
                 return Err(failed(
                     "A remote of this task was changed after its schedule was made, or another \
                      rclone configuration is in use. Open the schedule and save it again."
@@ -735,11 +872,38 @@ impl JobManager {
                     None => guard.request.1.clone(),
                 };
                 let why = too_much(client, &spec, &filter, &now, standing.max_delete);
-                if let Some(why) = why.await.map_err(lost)? {
+                let mut why = why.await.map_err(lost)?;
+                let copies = !(now.copies.is_empty() && now.back.is_empty());
+                let hides = copies && spec.options.get("name-transform").is_some();
+                if standing.ask && hides && why.is_none() {
+                    let text = "This task gives files other names, so some of these may replace \
+                                files that are not named here.";
+                    why = Some(text.into());
+                }
+                // A first run is agreed to by hand, with all that it says about it.
+                if standing.ask && !now.first && (hides || now.is_risky()) {
+                    let why = why.map(|w| w.replace(BY_HAND, ""));
+                    return Err(End::asks(now, why, standing));
+                }
+                if let Some(why) = why {
                     return Err(failed(format!("{why} Nothing was changed.")));
                 }
-                guard.max_delete = Some(now.deletes.len());
-                guard.drastic = now.drastic;
+                self.update(id, |j| j.plan = Some(now.tally()));
+                guard.hold(&spec, &now, standing.ask);
+                guard.standing = Some(standing);
+            }
+            Consent::Answer(approved, standing) => {
+                let Action::Sync { preview, .. } = approved.action() else {
+                    return Err(failed("this sync was not confirmed".into()));
+                };
+                let now = preview::dry_run(rclone, client, &spec).await;
+                let now = now.map_err(check)?;
+                if !preview.covers(&now) {
+                    let why = "The folders changed since you looked, so please look again.";
+                    return Err(End::asks(now, Some(why.into()), standing));
+                }
+                guard.hold(&spec, &now, true);
+                guard.standing = Some(standing);
             }
             Consent::Replace(_) if spec.existing != Existing::Overwrite => {}
             Consent::Replace(shown) => {
@@ -767,14 +931,9 @@ impl JobManager {
                 let now = preview::dry_run(rclone, client, &spec).await;
                 let now = now.map_err(check)?;
                 if !preview.covers(&now) {
-                    return Err(failed(
-                        "The folders changed after you checked this sync, so nothing was \
-                         started. Sync again to see what would change now."
-                            .into(),
-                    ));
+                    return Err(failed(CHANGED.into()));
                 }
-                (guard.first, guard.drastic) = (now.first, now.drastic);
-                guard.max_delete = Some(now.deletes.len());
+                guard.hold(&spec, &now, true);
             }
         }
         Ok((spec, guard))
@@ -832,6 +991,7 @@ impl JobManager {
             }
         }
         End {
+            asks: None,
             state: JobState::Failed,
             error: Some(error),
             failures,
@@ -841,11 +1001,16 @@ impl JobManager {
 }
 
 struct End {
+    /// It has not ended, but wants to know something first.
+    asks: Option<Box<Question>>,
     state: JobState,
     error: Option<String>,
     failures: Vec<Failure>,
     left: Vec<String>,
 }
+
+const CHANGED: &str = "The folders changed after you checked this sync, so nothing was started. \
+                       Sync again to see what would change now.";
 
 /// Limits given to rclone, for changes that happen while a job runs.
 #[derive(Default)]
@@ -859,11 +1024,37 @@ struct Guard {
     /// For two-way syncs, as the last look found them.
     first: bool,
     drastic: bool,
+    /// The last look found none, so a two-way sync must not delete one.
+    no_deletes: bool,
+    /// For another look, if that happens.
+    standing: Option<Standing>,
+}
+
+impl Guard {
+    /// Holds rclone to what it said it would do. Files may change while it looks and runs.
+    /// `strictly` also keeps files from being replaced if there was nothing to replace.
+    /// rclone has nothing like that for a two-way sync.
+    fn hold(&mut self, spec: &JobSpec, now: &Preview, strictly: bool) {
+        self.max_delete = Some(now.deletes.len());
+        (self.first, self.drastic) = (now.first, now.drastic);
+        if !strictly {
+            return;
+        }
+        match spec.kind {
+            // It would also keep the wrong times.
+            JobKind::Sync => self.keep_existing = now.replaces.is_empty() && !now.retimes,
+            _ => {
+                let gone = now.deletes.len() + now.back_deletes.len();
+                self.no_deletes = !now.first && !now.drastic && gone == 0;
+            }
+        }
+    }
 }
 
 impl End {
     fn new(state: JobState, error: &str) -> Self {
         Self {
+            asks: None,
             state,
             error: (!error.is_empty()).then(|| error.to_owned()),
             failures: vec![],
@@ -872,6 +1063,17 @@ impl End {
     }
     fn cancelled() -> Self {
         Self::new(JobState::Cancelled, "")
+    }
+    fn asks(preview: Preview, warning: Option<String>, standing: Standing) -> Self {
+        let mut end = Self::new(JobState::Asking, "");
+        end.asks = Some(Box::new(Question {
+            count: preview.tally(),
+            preview,
+            warning,
+            at: now(),
+            standing,
+        }));
+        end
     }
     fn interrupted() -> Self {
         Self::new(
@@ -899,6 +1101,8 @@ async fn keep_limit(inner: std::sync::Weak<Inner>) {
     }
 }
 
+const BY_HAND: &str = " Run the task yourself if that is right.";
+
 /// Why a sync should not run while nobody watches, if there is a reason.
 async fn too_much(
     client: &Client,
@@ -920,9 +1124,8 @@ async fn too_much(
     if deletes == 0 {
         // Usual in a small folder. In a large one something is wrong, such as a virus.
         let changed = now.copies.len() + now.back.len();
-        let why = "Every file on one side changed, which is unusual. Run the task yourself if \
-                   that is right.";
-        return Ok((now.drastic && changed > limit).then(|| why.into()));
+        let why = "Every file on one side changed, which is unusual.";
+        return Ok((now.drastic && changed > limit).then(|| format!("{why}{BY_HAND}")));
     }
     if spec.kind == JobKind::Sync && preview::count(client, &spec.from, filter).await?.0 == 0 {
         let from = spec.from.display();
@@ -933,9 +1136,8 @@ async fn too_much(
         // A source that is only half there looks like this.
         most |= !gone.is_empty() && gone.len() * 2 > preview::count(client, at, filter).await?.1;
     }
-    let why = "It would delete more than half of the files in a folder. Run the task yourself \
-               if that is right.";
-    Ok(most.then(|| why.into()))
+    let why = "It would delete more than half of the files in a folder.";
+    Ok(most.then(|| format!("{why}{BY_HAND}")))
 }
 
 /// Whether a scheduled run ended for a reason that may be gone in a few minutes.
@@ -997,7 +1199,9 @@ fn check(spec: &JobSpec, consent: &Consent) -> Result<(), SubmitError> {
 /// The oldest waiting job that touches nothing an earlier unfinished job is working on.
 fn next(jobs: &[Job]) -> Option<JobId> {
     let mut busy = Touched::default();
-    for job in jobs.iter().rev().filter(|j| !j.state.is_finished()) {
+    // One that waits for an answer looks again before it does anything.
+    let open = |j: &&Job| !j.state.is_finished() && j.state != JobState::Asking;
+    for job in jobs.iter().rev().filter(open) {
         let mine = Touched::by(&job.spec);
         if job.state == JobState::Queued && !busy.clashes(&mine) {
             return Some(job.id);
@@ -1131,4 +1335,49 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(kind: JobKind, now: &Preview) -> Guard {
+        let here = Location::remote("a");
+        let mut guard = Guard::default();
+        let spec = JobSpec::new(kind, here.clone(), vec![], here);
+        guard.hold(&spec, now, true);
+        guard
+    }
+
+    #[test]
+    fn what_changes_after_the_look_is_not_lost() {
+        let new = Preview {
+            copies: vec!["new".into()],
+            ..Preview::default()
+        };
+        let guard = held(JobKind::Sync, &new);
+        assert_eq!((guard.max_delete, guard.keep_existing), (Some(0), true));
+        assert!(held(JobKind::TwoWay, &new).no_deletes);
+
+        let more = Preview {
+            deletes: vec!["old".into()],
+            replaces: vec![Conflict {
+                path: "new".into(),
+                new_size: 1,
+                old_size: 1,
+                new_time: String::new(),
+                old_time: String::new(),
+            }],
+            ..new
+        };
+        let guard = held(JobKind::Sync, &more);
+        assert_eq!((guard.max_delete, guard.keep_existing), (Some(1), false));
+        assert!(!held(JobKind::TwoWay, &more).no_deletes);
+        // A first run deletes nothing anyway, and has its own rules.
+        let first = Preview {
+            first: true,
+            ..Preview::default()
+        };
+        assert!(!held(JobKind::TwoWay, &first).no_deletes);
+    }
 }

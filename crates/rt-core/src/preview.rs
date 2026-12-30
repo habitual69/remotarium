@@ -4,11 +4,12 @@ use crate::{
     command_line,
     jobs::{JobKind, JobSpec},
     location::Location,
-    options::{Catalog, OptionError, Request},
+    options::{Catalog, OptionError, Options, Request},
     places,
     runner::Run,
     two_way,
 };
+use icu_normalizer::ComposingNormalizer;
 use jiff::Timestamp;
 use rt_rc::{Client, RcError, types::Entry};
 use serde::Deserialize;
@@ -58,23 +59,29 @@ pub(crate) struct Rules {
 const NO_TIMES: i128 = 365 * 86_400 * 1_000_000_000;
 
 impl Rules {
+    /// For files that are written into `to`.
     pub(crate) async fn of(
         client: &Client,
         from: &Location,
         to: &Location,
+        options: &Options,
     ) -> Result<Self, RcError> {
         let (a, b) = tokio::try_join!(client.info(&from.fs), client.info(&to.fs))?;
         Ok(Self {
-            ignore_case: b.features.get("CaseInsensitive") == Some(&true),
+            ignore_case: b.features.get("CaseInsensitive") == Some(&true)
+                || options.get("ignore-case-sync").is_some(),
             precision: a.precision.max(b.precision).max(1).into(),
             careful: false,
         })
     }
-    pub(crate) fn key(&self, name: &str) -> String {
+    /// The same for names that rclone takes for one file. An accent may be a sign of its own,
+    /// as on a Mac, or part of the letter.
+    fn key(&self, name: &str) -> String {
+        let name = ComposingNormalizer::new_nfc().normalize(name);
         if self.ignore_case {
             name.to_lowercase()
         } else {
-            name.to_owned()
+            name.into_owned()
         }
     }
     /// The same test as rclone's own.
@@ -86,9 +93,37 @@ impl Rules {
                 _ => false,
             }
     }
-    pub(crate) fn index(&self, all: Vec<(String, Entry)>) -> HashMap<String, Entry> {
+    fn index(&self, all: Vec<(String, Entry)>) -> HashMap<String, Entry> {
         all.into_iter().map(|(p, e)| (self.key(&p), e)).collect()
     }
+}
+
+/// Which of these files take the place of another one, given what is in both places now.
+pub(crate) fn replaced(
+    paths: &[String],
+    new: &[(String, Entry)],
+    old: Vec<(String, Entry)>,
+    rules: &Rules,
+    sizes: &HashMap<String, i64>,
+) -> Vec<Conflict> {
+    let new: HashMap<_, _> = new.iter().map(|(p, e)| (p.as_str(), e)).collect();
+    let old = rules.index(old);
+    let replaced = paths.iter().filter_map(|path| {
+        let old = old.get(&rules.key(path)).filter(|e| !e.is_dir)?;
+        let new = match new.get(path.as_str()) {
+            Some(new) => conflict(path.clone(), new, old),
+            // It may have another name there. Something is replaced all the same.
+            None => Conflict {
+                path: path.clone(),
+                new_size: sizes.get(path).copied().unwrap_or_default(),
+                old_size: old.size,
+                new_time: String::new(),
+                old_time: old.mod_time.clone(),
+            },
+        };
+        Some(new)
+    });
+    replaced.collect()
 }
 
 fn nanos(time: &str) -> Option<i128> {
@@ -104,7 +139,7 @@ pub async fn existing(client: &Client, spec: &JobSpec) -> Result<Existing, RcErr
     if there.is_empty() {
         return Ok(found);
     }
-    let mut rules = Rules::of(client, &spec.from, &spec.to).await?;
+    let mut rules = Rules::of(client, &spec.from, &spec.to, &spec.options).await?;
     rules.careful = spec.kind == JobKind::Move;
     found.unsure = rules.precision >= NO_TIMES;
     let there = rules.index(there);
@@ -216,17 +251,143 @@ pub struct Preview {
     pub first: bool,
     /// More than rclone does without being told twice.
     pub drastic: bool,
+    /// Of the files named here, as far as rclone told.
+    pub sizes: HashMap<String, i64>,
+    /// When the files in `deletes` were changed. Not for two-way syncs, which keep a file that
+    /// changed after it was deleted on the other side.
+    pub deleted_times: HashMap<String, String>,
+    /// Some files only get the right time.
+    pub retimes: bool,
+}
+
+/// What happens to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum What {
+    New,
+    Updated,
+    Deleted,
+    /// It changed on both sides, and both versions are kept.
+    Both,
+}
+
+/// One file of a [`Preview`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub path: String,
+    pub what: What,
+    /// Happens in `from`, and not in `to` as usual.
+    pub back: bool,
+    pub size: Option<i64>,
+    /// Both versions of a file that is replaced.
+    pub old: Option<Conflict>,
+}
+
+/// How many files a job is about to change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub new: usize,
+    pub updated: usize,
+    pub deleted: usize,
+    /// How many of all these happen in `from`.
+    pub back: usize,
+}
+
+impl Tally {
+    pub fn total(&self) -> usize {
+        self.new + self.updated + self.deleted
+    }
+}
+
+/// Without the folders that go together with what is in them.
+fn deleted(paths: &[String]) -> impl Iterator<Item = &String> {
+    let mut around = HashSet::new();
+    for p in paths {
+        // Whoever has the outer ones already has them for this folder too.
+        let outer = p.match_indices('/').rev().map(|(i, _)| &p[..i]);
+        outer.take_while(|f| around.insert(*f)).for_each(drop);
+    }
+    paths.iter().filter(move |p| !around.contains(p.as_str()))
 }
 
 impl Preview {
+    /// Every change, first what can't be undone.
+    pub fn changes(&self) -> Vec<Change> {
+        let old: HashMap<_, _> = self.replaces.iter().map(|c| (&c.path, c)).collect();
+        let both: HashSet<_> = self.both.iter().collect();
+        let mut all = vec![];
+        for (paths, back) in [(&self.deletes, false), (&self.back_deletes, true)] {
+            all.extend(deleted(paths).map(|path| Change {
+                path: path.clone(),
+                what: What::Deleted,
+                back,
+                size: self.sizes.get(path).copied(),
+                old: None,
+            }));
+        }
+        for (paths, back) in [(&self.copies, false), (&self.back, true)] {
+            all.extend(paths.iter().map(|path| {
+                let old = old.get(path).map(|c| (*c).clone());
+                let what = match &old {
+                    _ if both.contains(path) => What::Both,
+                    Some(_) => What::Updated,
+                    None => What::New,
+                };
+                let size = self.sizes.get(path).copied();
+                Change {
+                    path: path.clone(),
+                    what,
+                    back,
+                    size: size.or(old.as_ref().map(|c| c.new_size)),
+                    old,
+                }
+            }));
+        }
+        let order = |w| match w {
+            What::Deleted => 0,
+            What::Updated => 1,
+            What::Both => 2,
+            What::New => 3,
+        };
+        all.sort_by(|a, b| (order(a.what), &a.path).cmp(&(order(b.what), &b.path)));
+        all
+    }
+
+    pub fn tally(&self) -> Tally {
+        let copies = self.copies.len() + self.back.len();
+        let back_deletes = deleted(&self.back_deletes).count();
+        let deleted = deleted(&self.deletes).count() + back_deletes;
+        let kept: HashSet<_> = self.both.iter().collect();
+        let both = self.copies.iter().chain(&self.back);
+        let both = both.filter(|p| kept.contains(p)).count();
+        let updated = (self.replaces.len() + both).min(copies);
+        Tally {
+            new: copies - updated,
+            updated,
+            deleted,
+            back: self.back.len() + back_deletes,
+        }
+    }
+
+    /// Whether a file would be lost.
+    pub fn is_risky(&self) -> bool {
+        let lost = [&self.deletes, &self.back_deletes];
+        self.drastic || !self.replaces.is_empty() || lost.iter().any(|l| !l.is_empty())
+    }
+
     /// Whether everything `now` destroys was already in this preview.
     pub fn covers(&self, now: &Self) -> bool {
         let within = |shown: &[String], now: &[String]| {
             let shown: HashSet<_> = shown.iter().collect();
             now.iter().all(|d| shown.contains(d))
         };
+        // The same name may stand for another file by now.
+        let same = |d: &String| {
+            self.sizes.get(d) == now.sizes.get(d)
+                && self.deleted_times.get(d) == now.deleted_times.get(d)
+        };
         within(&self.deletes, &now.deletes)
             && within(&self.back_deletes, &now.back_deletes)
+            && now.deletes.iter().chain(&now.back_deletes).all(same)
             && agreed(&self.replaces, &now.replaces)
             && self.first == now.first
     }
@@ -368,19 +529,19 @@ pub async fn dry_run(
         preview.replaces = replaces;
         return Ok(preview);
     }
-    if !preview.copies.is_empty() {
-        let there = list(client, &spec.to, true, &Map::new()).await?;
-        if !there.is_empty() {
-            let rules = Rules::of(client, &spec.from, &spec.to).await?;
-            let there = rules.index(there);
-            let here = list(client, &spec.from, true, &Map::new()).await?;
-            let here: HashMap<_, _> = here.into_iter().collect();
-            let replaced = preview.copies.iter().filter_map(|path| {
-                let old = there.get(&rules.key(path)).filter(|e| !e.is_dir)?;
-                Some(conflict(path.clone(), here.get(path)?, old))
-            });
-            preview.replaces = replaced.collect();
-        }
+    if preview.copies.is_empty() && preview.deletes.is_empty() {
+        return Ok(preview);
+    }
+    let there = list(client, &spec.to, true, &Map::new()).await?;
+    let gone: HashSet<_> = preview.deletes.iter().collect();
+    let times = there.iter().filter(|(p, e)| !e.is_dir && gone.contains(p));
+    preview.deleted_times = times
+        .map(|(p, e)| (p.clone(), e.mod_time.clone()))
+        .collect();
+    if !(preview.copies.is_empty() || there.is_empty()) {
+        let rules = Rules::of(client, &spec.from, &spec.to, &spec.options).await?;
+        let here = list(client, &spec.from, true, &Map::new()).await?;
+        preview.replaces = replaced(&preview.copies, &here, there, &rules, &preview.sizes);
     }
     Ok(preview)
 }
@@ -428,11 +589,17 @@ async fn one(
             let text = format!("rclone answered something unexpected: {}", line.text);
             return Err(PreviewError::Failed(text));
         };
+        if l.size >= 0 && !l.skipped.is_empty() {
+            preview
+                .sizes
+                .insert(format!("{inside}{}", l.object), l.size);
+        }
         match l.skipped.as_str() {
             "move into backup dir" if kind == JobKind::Sync => preview.deletes.push(l.object),
             m if m.starts_with("move") && kind == JobKind::Sync => preview.moved.push(l.object),
             // Keeping what is replaced. The file itself follows.
             m if m.starts_with("move ") => {}
+            step if step.starts_with("update ") => preview.retimes = true,
             "copy" | "move" => {
                 preview.copies.push(format!("{inside}{}", l.object));
                 preview.copy_bytes += l.size.max(0);
@@ -465,4 +632,63 @@ pub(crate) async fn count(
     let all = list(client, at, true, filter).await?;
     let files = all.iter().filter(|(_, e)| !e.is_dir).count();
     Ok((files, all.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, size: i64) -> (String, Entry) {
+        let entry = Entry {
+            name: name.into(),
+            size,
+            mod_time: String::new(),
+            is_dir: false,
+        };
+        (name.to_owned(), entry)
+    }
+
+    /// Google Drive may have two files whose names differ only in case, and Windows can't.
+    #[test]
+    fn upper_and_lower_case_are_one_file_where_it_is_written() {
+        let rules = |ignore_case| Rules {
+            ignore_case,
+            precision: 1,
+            careful: false,
+        };
+        let drive = [file("Budget.xlsx", 5), file("budget.xlsx", 3)];
+        let disk = vec![file("budget.xlsx", 3)];
+        let paths = ["Budget.xlsx".to_owned(), "new.txt".to_owned()];
+        let none = HashMap::new();
+        let found = replaced(&paths, &drive, disk.clone(), &rules(true), &none);
+        assert_eq!(
+            (found.len(), found[0].new_size, found[0].old_size),
+            (1, 5, 3)
+        );
+        assert!(replaced(&paths, &drive, disk, &rules(false), &none).is_empty());
+    }
+
+    /// Such as with an option that gives files other names.
+    #[test]
+    fn a_file_that_can_not_be_found_still_replaces_another() {
+        let rules = Rules {
+            ignore_case: false,
+            precision: 1,
+            careful: false,
+        };
+        let sizes = [("a".to_owned(), 7)].into();
+        let found = replaced(&["a".into()], &[], vec![file("a", 3)], &rules, &sizes);
+        assert_eq!((found[0].new_size, found[0].old_size), (7, 3));
+    }
+
+    #[test]
+    fn a_file_in_both_versions_counts_only_if_it_is_copied() {
+        let p = Preview {
+            copies: vec!["new".into()],
+            both: vec!["the same on both sides".into()],
+            ..Preview::default()
+        };
+        let n = p.tally();
+        assert_eq!((n.new, n.updated), (1, 0));
+    }
 }
