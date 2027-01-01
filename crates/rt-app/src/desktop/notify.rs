@@ -1,5 +1,5 @@
 //! Messages from the system: what happened, with a picture for its kind, and what to do about it.
-use crate::{backend::Tasks, state::Screen, state::State};
+use crate::{backend::Tasks, state::Screen};
 use rt_core::jobs::JobId;
 use std::{
     path::{Path, PathBuf},
@@ -96,7 +96,7 @@ impl Pictures {
 /// Messages of a Mac can't be clicked.
 #[cfg(not(target_os = "macos"))]
 fn answer(tasks: &Tasks, answer: Answer) {
-    tasks.send(move |s: &mut State| s.answered(answer));
+    tasks.send(move |s: &mut crate::state::State| s.answered(answer));
 }
 
 #[cfg(windows)]
