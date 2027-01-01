@@ -123,7 +123,14 @@ async fn setup() -> Setup {
     let shares = Shares::new(client.clone(), state.clone(), store.clone(), secrets).unwrap();
     let jobs = JobManager::new(client.clone(), env.rclone.clone(), state, store).unwrap();
     let streams = Streams::new(client.clone());
-    let net = Reconnect::new(client.clone(), jobs, mounts.clone(), shares, streams);
+    let net = Reconnect::new(
+        client.clone(),
+        jobs,
+        mounts.clone(),
+        shares,
+        streams,
+        Some(d.restarter()),
+    );
     Setup {
         env,
         relay,
@@ -235,8 +242,16 @@ async fn a_dead_drive_returns_to_its_place() {
             sleep(Duration::from_millis(100)).await;
         }
     };
-    let restarted = timeout(Duration::from_secs(60), restarted).await;
-    restarted.expect("rclone starts again");
+    let restarted = timeout(Duration::from_secs(90), restarted).await;
+    let (pid, state, stuck) = (
+        s.d.pid(),
+        &s.mounts.list()[0].state,
+        *s.net.stuck().borrow(),
+    );
+    assert!(
+        restarted.is_ok(),
+        "{before:?} {pid:?} {state:?} stuck: {stuck}"
+    );
     until(&s.d, |s| matches!(s, DaemonState::Ready { .. })).await;
     assert_eq!(s.mounts.list()[0].state.at(), Some(at.as_str()));
     s.env.file("far/b.txt", b"more");

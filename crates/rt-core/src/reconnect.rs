@@ -4,6 +4,7 @@
 //! dead. It keeps using them, and every new request extends their time limit, so storage can
 //! stay silent for as long as rclone runs. `fscache/clear` makes it open new ones.
 use crate::{
+    daemon::Restarter,
     files::FileOps,
     jobs::JobManager,
     location::Location,
@@ -72,6 +73,8 @@ pub struct Return {
 
 struct Inner {
     client: Client,
+    /// `None` if rclone is not ours.
+    daemon: Option<Restarter>,
     files: FileOps,
     jobs: JobManager,
     mounts: Mounts,
@@ -96,10 +99,12 @@ impl Reconnect {
         mounts: Mounts,
         shares: Shares,
         streams: Streams,
+        daemon: Option<Restarter>,
     ) -> Self {
         let this = Self(Arc::new(Inner {
             files: FileOps(client.clone()),
             client,
+            daemon,
             jobs,
             mounts,
             shares,
@@ -199,9 +204,11 @@ impl Reconnect {
 
     /// Restarts rclone. Its mounts and shares return to the same place, and what was being
     /// transferred is tried again.
-    pub async fn restart(&self) {
+    pub fn restart(&self) {
         self.set_stuck(false);
-        let _ = self.0.client.quit().await;
+        if let Some(d) = &self.0.daemon {
+            d.restart();
+        }
     }
 
     fn set_stuck(&self, stuck: bool) {
@@ -287,6 +294,6 @@ impl Reconnect {
         if works || waits || !self.0.streams.is_empty().await {
             return self.set_stuck(true);
         }
-        self.restart().await;
+        self.restart();
     }
 }

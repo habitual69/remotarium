@@ -238,7 +238,9 @@ impl Core {
         tasks.repaint_on(downloads.changes());
         let streams = Streams::new(client.clone());
         let (m, s) = (mounts.clone(), shares.clone());
-        let network = Reconnect::new(client.clone(), jobs.clone(), m, s, streams.clone());
+        let (c, j, again) = (client.clone(), jobs.clone(), daemon.as_ref());
+        let again = again.map(|d| d.restarter());
+        let network = Reconnect::new(c, j, m, s, streams.clone(), again);
         let (returns, stuck) = (network.returns(), network.stuck());
         tasks.repaint_on(returns.clone());
         tasks.repaint_on(stuck.clone());

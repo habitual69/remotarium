@@ -60,6 +60,13 @@ pub fn texts(told: &Arc<Mutex<Vec<News>>>) -> Vec<String> {
     all.iter().filter_map(line).collect()
 }
 
+/// The same time of day in every picture, wherever the computer is.
+pub fn moment() -> i64 {
+    let at = jiff::civil::date(2026, 12, 23).at(9, 56, 40, 0);
+    let here = at.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap();
+    here.timestamp().as_second()
+}
+
 /// Draws frames until `ok`, as background work comes in.
 pub fn until(h: &mut Ui, what: &str, ok: impl Fn(&Ui) -> bool) {
     let start = Instant::now();
