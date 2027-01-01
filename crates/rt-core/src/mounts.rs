@@ -108,6 +108,28 @@ pub struct Mount {
     pub state: MountState,
 }
 
+/// Takes away what is left of a mount whose rclone was killed. Nothing can be opened or made at
+/// that place before.
+#[cfg(target_os = "linux")]
+async fn clear(at: &Path) {
+    const NOT_CONNECTED: i32 = 107;
+    let Err(e) = tokio::fs::metadata(at).await else {
+        return;
+    };
+    if e.raw_os_error() != Some(NOT_CONNECTED) {
+        return;
+    }
+    for tool in ["fusermount3", "fusermount"] {
+        let done = tokio::process::Command::new(tool)
+            .arg("-uz")
+            .arg(at)
+            .status();
+        if done.await.is_ok_and(|s| s.success()) {
+            return;
+        }
+    }
+}
+
 struct Inner {
     client: Client,
     store: Arc<Store>,
@@ -288,6 +310,8 @@ impl Mounts {
         };
         let at = turn.at.clone();
         if !cfg!(windows) {
+            #[cfg(target_os = "linux")]
+            clear(Path::new(&at)).await;
             let made = tokio::fs::create_dir_all(&at).await;
             made.map_err(|e| format!("Could not create {at}: {e}"))?;
         }
