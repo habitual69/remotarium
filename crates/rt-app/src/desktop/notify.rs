@@ -93,6 +93,8 @@ impl Pictures {
     }
 }
 
+/// Messages of a Mac can't be clicked.
+#[cfg(not(target_os = "macos"))]
 fn answer(tasks: &Tasks, answer: Answer) {
     tasks.send(move |s: &mut State| s.answered(answer));
 }
