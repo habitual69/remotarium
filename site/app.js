@@ -75,16 +75,15 @@ addEventListener('scroll', () => {
   if (innerHeight + scrollY >= root.scrollHeight - 4) mark(links.at(-1))
 }, { passive: true })
 
-// What each file of a release is, by the end of its name. The first that fits a system is
-// offered on the big button.
+// What each file of a release is, by the end of its name.
 const KINDS = [
   { end: '-windows-x64-setup.exe', os: 'windows', name: 'Windows', what: 'Installer' },
-  { end: '-windows-x64-portable.zip', os: 'windows', name: 'Windows, portable', what: 'Keeps everything in its own folder' },
+  { end: '-windows-x64-portable.zip', os: 'windows', name: 'Windows, portable', what: 'Everything in one folder' },
   { end: '-macos-arm64.dmg', os: 'mac', name: 'macOS, Apple chip', what: 'M1 or newer' },
   { end: '-macos-x64.dmg', os: 'mac', name: 'macOS, Intel', what: 'Disk image' },
-  { end: '-linux-x64.AppImage', os: 'linux', name: 'Linux', what: 'AppImage, runs without installing' },
-  { end: '-linux-x64.tar.gz', os: 'linux', name: 'Linux server', what: 'Without a window' },
-  { end: '-windows-x64.zip', os: 'windows', name: 'Windows server', what: 'Without a window' },
+  { end: '-linux-x64.AppImage', os: 'linux', name: 'Linux', what: 'AppImage' },
+  { end: '-linux-x64.tar.gz', os: 'server', name: 'Linux server', what: 'Without a window' },
+  { end: '-windows-x64.zip', os: '', name: 'Windows server', what: 'Without a window' },
 ]
 
 function system() {
@@ -98,6 +97,51 @@ function make(tag, text, name) {
   if (text) e.textContent = text
   if (name) e.className = name
   return e
+}
+
+// The command for each system, and the button beside it.
+const PAGE = 'https://habitual69.github.io/remotarium/'
+const SHELL = `curl -fsSL ${PAGE}install.sh | sh`
+const COMMANDS = {
+  windows: [`irm ${PAGE}install.ps1 | iex`, 'Paste it into PowerShell.'],
+  mac: [SHELL, 'Paste it into Terminal.'],
+  linux: [SHELL, 'Paste it into a terminal.'],
+  server: [`${SHELL} -s -- --server`, 'Without a window. Paste it into a terminal.'],
+}
+let chosen = system() || 'windows'
+let found = null
+
+function choose(name) {
+  chosen = name
+  for (const b of all('[data-system]')) b.setAttribute('aria-pressed', b.dataset.system === name)
+  const [command, where] = COMMANDS[name]
+  $('command').textContent = command
+  $('command').scrollLeft = 0
+  // Browsers don't tell which chip a Mac has, so there the person chooses from the list.
+  const file = name !== 'mac' && found?.files.find(f => f.os === name)
+  $('main').href = file ? file.url : '#files-title'
+  $('about').textContent = file ? `${where} Version ${found.version}, ${file.size}` : where
+}
+for (const b of all('[data-system]')) b.onclick = () => choose(b.dataset.system)
+choose(chosen)
+
+let copied
+$('copy').onclick = async () => {
+  const mark = (icon, label) => {
+    $('copy').classList.toggle('done', icon === 'done')
+    $('copy').querySelector('use').setAttribute('href', `#i-${icon}`)
+    $('copy').setAttribute('aria-label', label)
+  }
+  try {
+    await navigator.clipboard.writeText($('command').textContent)
+    mark('done', 'Copied')
+  } catch {
+    // Without permission, it is at least ready for Ctrl+C.
+    getSelection().selectAllChildren($('command'))
+    return
+  }
+  clearTimeout(copied)
+  copied = setTimeout(() => mark('copy', 'Copy the command'), 2000)
 }
 
 const size = bytes => `${(bytes / 1e6).toFixed(1)} MB`
@@ -123,16 +167,11 @@ function show(release) {
     return li
   }))
 
-  // Browsers don't tell which chip a Mac has, so there the person chooses from the list.
-  const mine = files.filter(f => f.os === system())
-  if (mine.length && mine[0].os !== 'mac') {
-    $('main').href = mine[0].url
-    $('main').lastElementChild.textContent = `Download for ${mine[0].name}`
-    $('about').textContent = `Version ${version}, ${mine[0].size}`
-  } else {
-    $('main').href = '#files-title'
-    $('main').lastElementChild.textContent = 'Choose your download'
-  }
+  found = { version, files }
+  $('news').textContent = `What’s new in version ${version}`
+  const servers = files.some(f => f.os === 'server')
+  document.querySelector('[data-system=server]').hidden = !servers
+  choose(chosen)
 
   const sums = release.assets.find(a => a.name === 'SHA256SUMS')
   if (sums) {

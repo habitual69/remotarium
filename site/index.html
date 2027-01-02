@@ -20,6 +20,8 @@
 
 <svg hidden>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.500V7A2.500 2.500 0 0 0 13 4.500H7A2.500 2.500 0 0 0 4.500 7v6A2.500 2.500 0 0 0 7 15.500h1.500"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.200A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.700z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.400M5.6 18.4 7 17M17 7l1.4-1.4"/></symbol>
   <symbol id="i-hand" viewBox="0 0 24 24"><path d="M9 12V6.5a1.5 1.5 0 0 1 3 0V11l5 1.200a2.5 2.5 0 0 1 1.9 2.900l-.9 4.900h-7L7.5 15.5a1.5 1.5 0 0 1 2.4-1.8"/></symbol>
@@ -47,47 +49,57 @@
 </header>
 
 <main>
-<section id="download" class="top">
-  <div class="card hero">
-    <h1>All your cloud storage in one window</h1>
-    <p class="lead">Remotarium puts a proper desktop app on top of <a href="https://rclone.org">rclone</a>. Browse Google Drive, Dropbox, S3 and dozens more beside your own disks, then copy, sync, schedule and mount them without typing a command.</p>
-    <p class="get">
-      <a id="main" class="button" href="#files-title"><svg><use href="#i-down"/></svg><span>Choose your download</span></a>
-      <span id="about" class="muted">Free, for Windows, macOS and Linux</span>
-    </p>
-    <div class="shot hero-shot">
-      <img class="for-dark" src="img/dashboard-dark.webp" width="2560" height="1600" alt="The dashboard: live speeds, a calendar of runs, storage in use and the latest transfers">
-      <img class="for-light" src="img/dashboard-light.webp" width="2560" height="1600" alt="The dashboard: live speeds, a calendar of runs, storage in use and the latest transfers">
-    </div>
+<section id="download" class="card hero">
+  <p class="strip small">
+    <a href="https://github.com/habitual69/remotarium/blob/main/CHANGELOG.md" id="news">What’s new in the latest version</a>
+    <span class="muted">Free and open source, for Windows, macOS and Linux</span>
+  </p>
+  <div class="field" aria-hidden="true">
+    <i style="grid-area: 1/11/auto/13"></i>
+    <i style="grid-area: 2/9/auto/10" class="up"></i><i style="grid-area: 2/10/auto/13"></i>
+    <i style="grid-area: 3/10/auto/11" class="both"></i><i style="grid-area: 3/11/auto/13" class="up"></i>
+    <i style="grid-area: 4/11/auto/13"></i>
+    <i style="grid-area: 5/9/auto/10"></i><i style="grid-area: 5/10/auto/13" class="ends"></i>
+    <i style="grid-area: 6/10/auto/11" class="up"></i><i style="grid-area: 6/11/auto/13" class="both"></i>
+    <i style="grid-area: 7/9/auto/10"></i><i style="grid-area: 7/10/auto/13" class="up both"></i>
+    <i style="grid-area: 8/7/auto/8"></i><i style="grid-area: 8/8/auto/11" class="both"></i><i style="grid-area: 8/11/auto/13" class="up"></i>
   </div>
+  <div class="say">
+    <h1>All your cloud storage <em>in one window</em>. <span>Remotarium.</span></h1>
+    <div class="get">
+      <a id="main" class="button" href="#files-title"><svg><use href="#i-down"/></svg><span>Download</span></a>
+      <code id="command" tabindex="0" aria-label="Command that installs it">irm https://habitual69.github.io/remotarium/install.ps1 | iex</code>
+      <button type="button" id="copy" aria-label="Copy the command"><svg><use href="#i-copy"/></svg></button>
+    </div>
+    <div class="by small">
+      <div class="systems" role="group" aria-label="Your system">
+        <button type="button" data-system="windows" aria-pressed="true">Windows</button>
+        <button type="button" data-system="mac" aria-pressed="false">macOS</button>
+        <button type="button" data-system="linux" aria-pressed="false">Linux</button>
+        <button type="button" data-system="server" aria-pressed="false" hidden>Linux server</button>
+      </div>
+      <span id="about" class="muted" role="status">Paste it into PowerShell.</span>
+    </div>
+    <p class="lead">A proper desktop app on top of <a href="https://rclone.org">rclone</a>. Browse Google Drive, Dropbox, S3 and dozens more beside your own disks, then copy, sync, schedule and mount them.</p>
+    <p class="muted small">The command gets the latest version, checks it and installs it for your account only. Run it again to update.</p>
+  </div>
+</section>
 
-  <aside class="card files" aria-labelledby="files-title">
-    <h2 id="files-title">Latest release</h2>
-    <p id="state" class="muted" role="status">Looking for the latest version…</p>
+<section class="card files" aria-labelledby="files-title">
+    <div class="head"><h2 id="files-title">All files of this version</h2>
+    <p id="state" class="muted" role="status">Looking for the latest version…</p></div>
     <ul id="files"></ul>
     <p class="muted small" id="sums" hidden>Compare what you downloaded with <a href="#">SHA256SUMS</a>.</p>
     <noscript><p>This list needs JavaScript.</p></noscript>
-    <div class="box">
-      <h3>It's not signed yet</h3>
-      <p class="muted small">Windows and macOS warn before opening it. On Windows, choose “More info”, then “Run anyway”.</p>
-    </div>
-  </aside>
-</section>
-
-<section class="card" aria-labelledby="film-title">
-  <h2 id="film-title">See it in one minute</h2>
-  <p class="film-note">From a file in the cloud to a widget on the desktop. There's music, but nobody speaks.</p>
-  <video class="shot film" controls playsinline preload="none" width="1920" height="1080" poster="film/film.webp" aria-label="A film of one minute that shows Remotarium at work">
-    <source src="film/film.mp4" type="video/mp4">
-    <a href="film/film.mp4">Watch the film</a>
-  </video>
-</section>
+    <p class="muted small">The files are not signed yet, so Windows and macOS warn before opening one. On Windows, choose “More info”, then “Run anyway”.</p>
+  </section>
 
 <section id="screens" class="card">
   <div class="head">
     <h2>Have a look around</h2>
     <div class="pick tabs" role="tablist" aria-label="Screens">
-      <button type="button" role="tab" id="t-files" aria-controls="p-files" aria-selected="true">Files</button>
+      <button type="button" role="tab" id="t-dashboard" aria-controls="p-dashboard" aria-selected="true">Dashboard</button>
+      <button type="button" role="tab" id="t-files" aria-controls="p-files" aria-selected="false" tabindex="-1">Files</button>
       <button type="button" role="tab" id="t-preview" aria-controls="p-preview" aria-selected="false" tabindex="-1">Preview</button>
       <button type="button" role="tab" id="t-task" aria-controls="p-task" aria-selected="false" tabindex="-1">Tasks</button>
       <button type="button" role="tab" id="t-sync" aria-controls="p-sync" aria-selected="false" tabindex="-1">Syncs</button>
@@ -96,7 +108,11 @@
       <button type="button" role="tab" id="t-tools" aria-controls="p-tools" aria-selected="false" tabindex="-1">Tools</button>
     </div>
   </div>
-  <figure id="p-files" role="tabpanel" aria-labelledby="t-files">
+  <figure id="p-dashboard" role="tabpanel" aria-labelledby="t-dashboard">
+    <figcaption>What runs, what comes next, what went wrong, and how full each of your clouds is.</figcaption>
+    <div class="shot"><img class="for-dark" loading="lazy" src="img/dashboard-dark.webp" width="2560" height="1600" alt="The dashboard: live speeds, a calendar of runs, storage in use and the latest transfers"><img class="for-light" loading="lazy" src="img/dashboard-light.webp" width="2560" height="1600" alt="The dashboard: live speeds, a calendar of runs, storage in use and the latest transfers"></div>
+  </figure>
+  <figure id="p-files" role="tabpanel" aria-labelledby="t-files" hidden>
     <figcaption>Two places side by side. Drag files across, or press F5 to copy. You see what would be replaced before anything starts.</figcaption>
     <div class="shot"><img class="for-dark" loading="lazy" src="img/files-dark.webp" width="2560" height="1600" alt="A Google Drive folder next to a local folder, with a transfer running below"><img class="for-light" loading="lazy" src="img/files-light.webp" width="2560" height="1600" alt="A Google Drive folder next to a local folder, with a transfer running below"></div>
   </figure>
@@ -124,6 +140,15 @@
     <figcaption>Compare folders, find duplicates, see what takes up space. Every other rclone command has a form here too.</figcaption>
     <div class="shot"><img class="for-dark" loading="lazy" src="img/tools-dark.webp" width="2560" height="1600" alt="The list of tools and rclone commands"><img class="for-light" loading="lazy" src="img/tools-light.webp" width="2560" height="1600" alt="The list of tools and rclone commands"></div>
   </figure>
+</section>
+
+<section class="card" aria-labelledby="film-title">
+  <h2 id="film-title">See it in one minute</h2>
+  <p class="film-note">From a file in the cloud to a widget on the desktop. There's music, but nobody speaks.</p>
+  <video class="shot film" controls playsinline preload="none" width="1920" height="1080" poster="film/film.webp" aria-label="A film of one minute that shows Remotarium at work">
+    <source src="film/film.mp4" type="video/mp4">
+    <a href="film/film.mp4">Watch the film</a>
+  </video>
 </section>
 
 <section id="features" class="grid">
@@ -164,8 +189,8 @@
     <p class="muted">Space opens a photo, film or PDF straight from the cloud, and Enter plays a film in VLC. Offer a folder as a web page, WebDAV, SFTP, FTP, DLNA, S3 or restic server.</p>
   </div>
   <div class="card">
-    <h2>On a server too</h2>
-    <p class="muted"><code>remotarium-cli</code> runs as a service on a computer without a screen, day and night. Pair it with a code, and you use it from the Remotarium on your own computer, with the same window as always.</p>
+    <h2>Another computer in the same window</h2>
+    <p class="muted"><code>remotarium-cli</code> runs as a service on a computer without a screen, day and night. Pair it with a code, and you use it from the Remotarium on your own computer, in the same window as always. Your own drives can take part too, once you allow it, so copies and syncs work between both.</p>
   </div>
   <div class="card">
     <h2>Your setup stays yours</h2>
@@ -176,7 +201,7 @@
 <section id="widget" class="card widget">
   <div>
     <h2>Keep an eye on it from the desktop</h2>
-    <p class="muted">A small card shows how full each cloud is, what's running, what comes next, and whether you're online. Put it anywhere, in three sizes. Glass lets your wallpaper through, Frosted blurs it.</p>
+    <p class="muted">A small card shows how full each cloud is, what's running, what comes next, and whether you're online. Put it anywhere, in three sizes. Glass bends the wallpaper behind it, Frosted blurs it.</p>
     <div class="pick tabs" role="group" aria-label="Look of the widget">
       <button type="button" data-widget="glass" aria-pressed="false">Glass</button>
       <button type="button" data-widget="frosted" aria-pressed="true">Frosted</button>
@@ -195,13 +220,13 @@
     <div><dt>Downloads</dt><dd>Need aria2. On Windows the app can fetch it for you. On macOS and Linux, get it with <code>brew install aria2</code> or <code>sudo apt install aria2</code>.</dd></div>
     <div><dt>Preview</dt><dd>Films, music and HEIC photos need mpv. On Windows the app can fetch it for you. On macOS and Linux, get it with <code>brew install mpv</code> or <code>sudo apt install libmpv2</code>.</dd></div>
     <div><dt>Schedules</dt><dd>They run while Remotarium is open. Its icon near the clock is enough. What was missed is made up for the next time you open it. On a server they run all the time.</dd></div>
-    <div><dt>How ready it is</dt><dd>It's an early version, tested on Windows 11. Keep a second copy of files you can't replace.</dd></div>
+    <div><dt>How ready it is</dt><dd>It's an early version, used on Windows 11 and Ubuntu. On macOS only automatic tests have run. Keep a second copy of files you can't replace.</dd></div>
   </dl>
 </section>
 </main>
 
 <footer class="muted small">
-  <p>Remotarium is not affiliated with the rclone project. Licensed under MIT or Apache-2.0. Pictures show sample data.</p>
+  <p>Remotarium is not affiliated with the rclone project. Licensed under MIT or Apache-2.0, with the <a href="https://github.com/habitual69/remotarium">source on GitHub</a>. Pictures show sample data.</p>
 </footer>
 </div>
 <script src="app.js"></script>

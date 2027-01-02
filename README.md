@@ -134,7 +134,21 @@ All pictures show sample data.
 
 ## Install
 
-Take the file for your system from the [download page](https://habitual69.github.io/remotarium/).
+One line gets the latest version, checks it and installs it for your account only. Run it again to update.
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://habitual69.github.io/remotarium/install.ps1 | iex
+```
+
+On Linux or macOS, in a terminal:
+
+```sh
+curl -fsSL https://habitual69.github.io/remotarium/install.sh | sh
+```
+
+Or take the file for your system from the [download page](https://habitual69.github.io/remotarium/).
 
 | System | File | Mounting drives needs |
 |---|---|---|
@@ -152,13 +166,13 @@ Take the file for your system from the [download page](https://habitual69.github
 
 ## On a server
 
-Take `remotarium-cli-…-linux-x64.tar.gz` or `…-windows-x64.zip`. It needs no desktop, and on Linux glibc 2.35 or newer (Ubuntu 22.04, Debian 12). On a Mac it is in the app, at `Remotarium.app/Contents/MacOS/remotarium-cli`. The Windows installer puts it beside the app.
+`remotarium-cli` needs no desktop, and on Linux glibc 2.35 or newer (Ubuntu 22.04, Debian 12). On a Mac it is in the app, at `Remotarium.app/Contents/MacOS/remotarium-cli`. The Windows installer puts it beside the app, and `remotarium-cli-…-windows-x64.zip` has it alone.
 
-1. On the server, install the service. On Windows, use a terminal that runs as administrator, and leave `sudo` out.
+1. On the server, install the service. On Windows, use a terminal that runs as administrator, go to the folder of the program, and run only `.\remotarium-cli service install`.
 
    ```sh
-   tar xf remotarium-cli-*.tar.gz
-   sudo ./remotarium-cli/remotarium-cli service install
+   curl -fsSL https://habitual69.github.io/remotarium/install.sh | sh -s -- --server
+   sudo ~/.local/bin/remotarium-cli service install
    ```
 
    It starts now and with the computer, and shows a code.

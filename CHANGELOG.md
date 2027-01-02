@@ -10,6 +10,7 @@ Remotarium on a computer without a screen, used from the one you sit at. The wid
 - Your own drives can be used on the other computer: open Files there, choose "Use the drives of …", and allow it. Copies, syncs and schedules then work between both, while Remotarium runs on your computer. You can end it at any time.
 - Computers that you paired are in the sidebar, the last one first. A green dot shows which are connected.
 - `status`, `tasks`, `transfers`, `mounts`, `devices` and `log` show in the terminal what the server does. A sync that would delete or replace files asks there first.
+- One line installs Remotarium, and updates it later. On Windows, in PowerShell: `irm https://habitual69.github.io/remotarium/install.ps1 | iex`. On Linux and macOS: `curl -fsSL https://habitual69.github.io/remotarium/install.sh | sh`.
 - The Glass widget bends the wallpaper at its edges, like a real piece of glass.
 
 ### Linux desktops
