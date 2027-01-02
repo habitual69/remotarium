@@ -255,6 +255,10 @@ fn translate(ui: &Ui, mut raw: RawInput) -> RawInput {
 fn cover(ui: &mut Ui, s: &Arc<Session>, dim: bool, title: &str, text: &str, button: Option<&str>) {
     let t = Tokens::of(ui);
     let whole = ui.ctx().content_rect();
+    // The picture has buttons there, too.
+    if let Some(corner) = frame::corner(ui.ctx()).filter(|_| dim) {
+        ui.painter().rect_filled(corner, 0, t.bg);
+    }
     let shade = if dim { 170 } else { 255 };
     let [r, g, b, _] = t.bg.to_array();
     let shade = Color32::from_rgba_unmultiplied(r, g, b, shade);

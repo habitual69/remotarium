@@ -92,6 +92,13 @@ pub fn title_bar(ui: &mut Ui, behind: bool, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// Where the window's own buttons are, if it has any.
+pub fn corner(ctx: &egui::Context) -> Option<Rect> {
+    let size = egui::vec2(3.0 * BUTTON + 10.0, HEIGHT);
+    let whole = ctx.content_rect();
+    is_own(ctx).then(|| Rect::from_min_size(whole.right_top() - egui::vec2(size.x, 0.0), size))
+}
+
 fn buttons(ui: &mut Ui, behind: bool) {
     let t = Tokens::of(ui);
     let (band, max) = (ui.max_rect(), is_maximized(ui));
