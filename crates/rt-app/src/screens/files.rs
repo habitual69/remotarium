@@ -48,6 +48,8 @@ enum Act {
     Link,
     Details,
     AddRemote,
+    /// The drives of the computer with the window.
+    Drives,
     Upload,
     Filter,
     Play,
@@ -110,6 +112,9 @@ pub fn add_remote(s: &mut State) {
 
 /// What people call this kind of storage.
 pub fn kind_name(s: &State, at: &Location) -> String {
+    if s.is_guest(at.root_name()) {
+        return "Your other computer".into();
+    }
     let all = &s.places.remotes;
     let kind = all.iter().find(|r| r.name == at.root_name());
     let kind = kind.map_or("", |r| r.kind.as_str());
@@ -199,6 +204,7 @@ fn act(s: &mut State, side: Side, act: Act) {
             }
         }
         Act::AddRemote => add_remote(s),
+        Act::Drives => s.ask_for_drives(side),
         Act::Upload => s.upload(side),
         Act::Filter => {
             let tab = s.pane_mut(side).tab_mut();
@@ -698,12 +704,19 @@ fn tabs(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
     });
 }
 
+fn remote_icon(s: &State, remote: &str) -> &'static str {
+    match s.is_guest(remote) {
+        true => icon::LAPTOP,
+        false => icon::CLOUD,
+    }
+}
+
 fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<Act>) {
     let shared = at.is_some_and(Location::is_shared_with_me);
     let (glyph, name) = match at {
         None => (icon::SQUARES_FOUR, "Places"),
         Some(l) if l.is_local() => (icon::DESKTOP, l.root_name()),
-        Some(l) => (icon::CLOUD, l.root_name()),
+        Some(l) => (remote_icon(s, l.root_name()), l.root_name()),
     };
     let note = if shared { ", shared with me" } else { "" };
     let text = format!("{glyph}  {name}{note}  {}", icon::CARET_DOWN);
@@ -714,9 +727,17 @@ fn place_menu(ui: &mut Ui, s: &State, at: Option<&Location>, todo: &mut Option<A
     let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             for r in &s.places.remotes {
-                if ui.button(format!("{}  {}", icon::CLOUD, r.name)).clicked() {
+                let text = format!("{}  {}", remote_icon(s, &r.name), r.name);
+                if ui.button(text).clicked() {
                     *todo = Some(Act::Open(Some(Location::remote(&r.name))));
                 }
+            }
+            if let Some(name) = s.drives_to_ask_for()
+                && ui
+                    .button(format!("{}  Drives of {name}…", icon::LAPTOP))
+                    .clicked()
+            {
+                *todo = Some(Act::Drives);
             }
             ui.separator();
             if let Some(top) = at.filter(|a| !a.is_root())
@@ -946,7 +967,7 @@ fn content(ui: &mut Ui, s: &mut State, side: Side, todo: &mut Option<Act>) {
 fn places(ui: &mut Ui, s: &State, todo: &mut Option<Act>) {
     let t = Tokens::of(ui);
     let (remotes, local) = (&s.places.remotes, &s.places.local);
-    let mut add = false;
+    let (mut add, mut ask) = (false, false);
     ScrollArea::vertical()
         .id_salt("places")
         .auto_shrink([false, false])
@@ -973,7 +994,12 @@ fn places(ui: &mut Ui, s: &State, todo: &mut Option<Act>) {
                     };
                     head(ui, "Remotes");
                     for r in remotes {
-                        place(ui, icon::CLOUD, &r.name, Location::remote(&r.name));
+                        place(
+                            ui,
+                            remote_icon(s, &r.name),
+                            &r.name,
+                            Location::remote(&r.name),
+                        );
                     }
                     if let Some(e) = &s.places.error {
                         ui.label(RichText::new(sentence(e)).color(t.danger));
@@ -986,10 +1012,18 @@ fn places(ui: &mut Ui, s: &State, todo: &mut Option<Act>) {
                     for l in local {
                         place(ui, icon::DESKTOP, &l.display(), l.clone());
                     }
+                    if let Some(name) = s.drives_to_ask_for() {
+                        head(ui, "The computer you sit at");
+                        let text = format!("{}   Use the drives of {name}…", icon::LAPTOP);
+                        ask = ui.button(text).clicked();
+                    }
                 });
         });
     if add {
         *todo = Some(Act::AddRemote);
+    }
+    if ask {
+        *todo = Some(Act::Drives);
     }
 }
 

@@ -1,5 +1,6 @@
 //! Other Remotariums that this app is paired with, and the windows that show them.
 use super::{
+    drives::Lent,
     parcel,
     port::{SIGN_IN_PORT, Way, lead},
     talk::{Facts, Here, LARGEST, PICTURE, SAY, Say, There, own_port},
@@ -99,12 +100,11 @@ impl Film {
     }
 }
 
-/// One window with the interface of another computer.
+/// A connection to another computer, which shows its interface here.
 pub struct Session {
     pub id: u64,
     pub key: String,
     pub name: String,
-    pub window: ViewportId,
     pub(super) shared: Mutex<Shared>,
     /// The person wants it to try at once.
     pub(super) again: Notify,
@@ -122,7 +122,7 @@ impl Session {
         lock(&self.shared)
     }
     fn redraw(&self) {
-        self.tasks.redraw([self.window]);
+        self.tasks.redraw([ViewportId::ROOT]);
     }
     fn set(&self, status: Status) {
         self.lock().status = status;
@@ -198,7 +198,7 @@ impl Session {
         last.is_some_and(|t| t.elapsed() < ASKED)
     }
 
-    /// Hangs up. The window goes with the next picture of the app.
+    /// Hangs up.
     fn end(&self) {
         if let Some(w) = lock(&self.work).take() {
             w.abort();
@@ -218,6 +218,9 @@ pub struct Links {
     caller: Option<Arc<Caller>>,
     nearby: Option<Nearby>,
     pub open: Vec<Arc<Session>>,
+    /// The one that is in the window now, instead of this computer. Others stay connected.
+    pub shown: Option<u64>,
+    pub(super) lent: Lent,
     /// What clicks on messages of others mean there.
     answers: Vec<(u64, Answer)>,
     facts: Facts,
@@ -228,6 +231,11 @@ pub struct Links {
 }
 
 impl Links {
+    /// The other computer that is in the window now.
+    pub fn in_window(&self) -> Option<Arc<Session>> {
+        let id = self.shown?;
+        self.open.iter().find(|s| s.id == id).cloned()
+    }
     pub fn known(&self) -> Vec<Peer> {
         self.book.as_ref().map(|b| b.list()).unwrap_or_default()
     }
@@ -239,7 +247,7 @@ impl Links {
 
 impl State {
     /// Reads who is known, once.
-    fn prepare_links(&mut self) -> Result<(Arc<Book>, Arc<Caller>), String> {
+    pub(super) fn prepare_links(&mut self) -> Result<(Arc<Book>, Arc<Caller>), String> {
         if let (Some(b), Some(c)) = (&self.links.book, &self.links.caller) {
             return Ok((b.clone(), c.clone()));
         }
@@ -271,6 +279,7 @@ impl State {
     }
 
     pub fn forget_server(&mut self, key: &str) {
+        self.stop_lending(key);
         self.end_sessions(|s| s.key == key);
         if let Some(b) = &self.links.book
             && let Err(e) = b.keep(|p| p.key != key)
@@ -342,12 +351,8 @@ impl State {
     }
 
     fn open_session(&mut self, peer: Peer, link: Option<Link>) {
-        use eframe::egui::ViewportCommand::{Focus, Minimized};
         if let Some(s) = self.links.open.iter().find(|s| s.key == peer.key) {
-            let ctx = self.tasks.context();
-            for c in [Minimized(false), Focus] {
-                ctx.send_viewport_cmd_to(s.window, c);
-            }
+            self.links.shown = Some(s.id);
             // It would be kept, and later take the window away from another device.
             if !matches!(s.lock().status, Status::On | Status::Connecting) {
                 s.again.notify_one();
@@ -363,7 +368,6 @@ impl State {
         let id = self.next_id();
         let session = Arc::new(Session {
             id,
-            window: ViewportId::from_hash_of(("other computer", &peer.key)),
             key: peer.key.clone(),
             name: peer.name.clone(),
             shared: Mutex::new(Shared {
@@ -388,6 +392,7 @@ impl State {
             work: Mutex::default(),
         });
         self.links.open.push(session.clone());
+        self.links.shown = Some(id);
         self.links.facts = self.facts();
         self.share_mpv();
         let keep = keep(session.clone(), peer, link, book, caller);
@@ -398,13 +403,11 @@ impl State {
         *lock(&session.work) = Some(work);
     }
 
-    pub(super) fn close_session(&mut self, id: u64) {
-        self.end_sessions(|s| s.id == id);
-        if self.hidden {
-            // Only the main window can take others away, and a hidden one does nothing by itself.
-            self.tasks
-                .window([eframe::egui::ViewportCommand::RequestPaintWhileHidden]);
-        }
+    /// Shows this computer again. The other one stays connected, so that files on their way there
+    /// arrive, and its messages are seen.
+    pub fn come_back(&mut self) {
+        self.links.shown = None;
+        self.tasks.redraw([ViewportId::ROOT]);
     }
 
     fn end_sessions(&mut self, which: impl Fn(&Session) -> bool) {
@@ -425,6 +428,7 @@ impl State {
 
     /// Tells the others once mpv is there. Called on every frame.
     pub(crate) fn tick_links(&mut self) {
+        self.tick_drives();
         if self.links.open.is_empty() {
             return;
         }
@@ -485,20 +489,18 @@ impl State {
 
     /// The person clicked on a message of another computer.
     pub(crate) fn answered_there(&mut self, at: usize) {
-        use eframe::egui::ViewportCommand::{Focus, Minimized};
         let Some((id, answer)) = self.links.answers.get(at).copied() else {
             return;
         };
         let Some(s) = self.links.open.iter().find(|s| s.id == id) else {
             return;
         };
-        if !matches!(answer, Answer::NotNow(_)) {
-            for c in [Minimized(false), Focus] {
-                self.tasks.context().send_viewport_cmd_to(s.window, c);
-            }
-        }
         s.touch();
         s.say(Ask::Answered(answer));
+        if !matches!(answer, Answer::NotNow(_)) {
+            self.links.shown = Some(id);
+            self.show_window();
+        }
     }
 }
 
@@ -544,7 +546,26 @@ enum End {
     Elsewhere(String),
 }
 
-/// Stays connected until the window closes.
+/// Calls a computer where it was the last time, and where it is found now.
+pub(super) async fn reach(
+    address: &Option<String>,
+    near: &[Near],
+    caller: &Caller,
+    key: &str,
+) -> Result<Link, LinkError> {
+    let mut at = match address {
+        Some(a) => rt_core::link::addresses(a).await.unwrap_or_default(),
+        None => vec![],
+    };
+    for a in near.iter().filter(|n| n.is(key)).flat_map(|n| &n.addresses) {
+        if !at.contains(a) {
+            at.push(*a);
+        }
+    }
+    caller.call(&at, key).await
+}
+
+/// Stays connected until somebody ends it.
 async fn keep(
     s: Arc<Session>,
     peer: Peer,
@@ -564,21 +585,8 @@ async fn keep(
         let got = match link.take() {
             Some(l) => Ok(l),
             None => {
-                let mut at = match &address {
-                    Some(a) => rt_core::link::addresses(a).await.unwrap_or_default(),
-                    None => vec![],
-                };
                 let near = found.borrow_and_update().clone();
-                for n in near.iter().filter(|n| n.is(&peer.key)) {
-                    at.extend(
-                        n.addresses
-                            .iter()
-                            .filter(|a| !at.contains(a))
-                            .copied()
-                            .collect::<Vec<_>>(),
-                    );
-                }
-                caller.call(&at, &peer.key).await
+                reach(&address, &near, &caller, &peer.key).await
             }
         };
         match got {
@@ -695,7 +703,12 @@ async fn attend(s: &Arc<Session>, link: &Link) -> End {
                     Ok(Say::GetMpv) if s.may_open() => {
                         s.tasks.send(State::get_mpv_for_others);
                     }
-                    Ok(Say::GetMpv) => {}
+                    Ok(Say::Back) => s.tasks.send(State::come_back),
+                    Ok(Say::Drives) if s.may_open() => {
+                        let (key, name) = (s.key.clone(), s.name.clone());
+                        s.tasks.send(move |s: &mut State| s.ask_to_lend(key, name));
+                    }
+                    Ok(Say::GetMpv | Say::Drives) => {}
                     Err(_) => {}
                 },
                 _ => {}
@@ -769,6 +782,8 @@ async fn answer(
             Ok(())
         }
         Here::Film(open) => film(s, link, open, send, recv).await,
+        // They have a connection of their own.
+        Here::Drives => Ok(()),
     }
 }
 

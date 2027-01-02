@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
 
 /// Both sides must have the same. Goes up with every change here, and with every new egui.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// No honest message is larger.
 const MOST: u64 = 512 << 20;

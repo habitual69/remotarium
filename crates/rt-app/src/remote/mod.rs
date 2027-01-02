@@ -2,6 +2,7 @@
 pub mod client;
 pub mod commands;
 pub mod control;
+pub mod drives;
 pub mod film;
 pub mod parcel;
 mod port;

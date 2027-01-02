@@ -16,7 +16,10 @@ use crate::{
     widget,
     widgets::glass::card,
 };
-use eframe::egui::{self, CentralPanel, Context, Frame, Id, Key, Margin, Modifiers, Vec2, vec2};
+use eframe::egui::{
+    self, Align, CentralPanel, Context, Frame, Id, Key, Layout, Margin, Modifiers, UiBuilder, Vec2,
+    vec2,
+};
 use rt_core::{paths::Paths, secrets, store::Store};
 use std::{
     error::Error,
@@ -196,11 +199,16 @@ impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.state;
         widget::window::show(ui.ctx(), s);
-        window::show(ui.ctx(), s);
         if !std::mem::replace(&mut self.drawn, true) && s.hidden {
             // The first picture shows the window, even one that was only drawn for the widget.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if let Some(other) = s.links.in_window() {
+            window::page(ui, &other, s.dialog.is_some());
+            let ctx = ui.ctx().clone();
+            dialogs::show(&ctx, s);
+            return messages::latest(&ctx, s);
         }
         let main = s.core().is_some() && s.places.loaded;
         let search = Modifiers::COMMAND;
@@ -220,8 +228,14 @@ impl App {
         CentralPanel::default().frame(background).show(ui, |ui| {
             let behind = s.is_covered();
             if setup::is_needed(s) {
-                let on = s.computer();
-                frame::title_bar(ui, behind, |ui| frame::name(ui, on.as_deref()));
+                frame::title_bar(ui, behind, |ui| {
+                    let mut rest = ui.max_rect();
+                    rest.min.x = frame::name(ui, None) + 6.0;
+                    let row = Layout::left_to_right(Align::Center);
+                    ui.scope_builder(UiBuilder::new().max_rect(rest).layout(row), |ui| {
+                        header::computer(ui, s)
+                    });
+                });
                 return setup::show(ui, s);
             }
             shell::sidebar(ui, s);

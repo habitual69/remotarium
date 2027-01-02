@@ -1141,6 +1141,17 @@ impl State {
         let (Some(load), Some(core)) = (load, self.core().cloned()) else {
             return;
         };
+        if let Some(away) = self.guest_is_away(&load.at) {
+            // rclone would try for half a minute.
+            self.tasks.run(async move {
+                move |s: &mut Self| {
+                    if let Some(tab) = s.tab(load.tab) {
+                        tab.loaded(load.request, Err(away));
+                    }
+                }
+            });
+            return;
+        }
         if load.new_fs {
             let (files, load) = (core.files.clone(), load.clone());
             self.tasks.run(async move {

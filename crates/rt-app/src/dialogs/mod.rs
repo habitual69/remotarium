@@ -91,6 +91,11 @@ pub enum Dialog {
     Handover(Box<Handover>),
     /// Opening the Remotarium of another computer.
     Connect(Box<connect::Connect>),
+    /// Another computer may use the drives of this one.
+    Lend {
+        key: String,
+        name: String,
+    },
     Share(Box<shares::Form>),
     RemoveShare {
         id: ShareId,
@@ -237,6 +242,8 @@ enum Done {
     Pair,
     OpenServer,
     ForgetServer,
+    Lend,
+    StopLending,
     SaveMount,
     SaveShare,
     Download,
@@ -369,6 +376,12 @@ fn apply(s: &mut State, done: Done) {
         Done::Pair => s.pair(),
         Done::OpenServer => s.use_server(true),
         Done::ForgetServer => s.use_server(false),
+        Done::StopLending => s.take_back_drives(),
+        Done::Lend => {
+            if let Some(Dialog::Lend { key, .. }) = s.dialog.take() {
+                s.lend(key);
+            }
+        }
         Done::Run { dry } => {
             let Some(Dialog::Command(q)) = s.dialog.take() else {
                 return;
@@ -666,6 +679,13 @@ fn body(
             ui.label("Remotarium and rclone will forget this remote and its sign-in. Your files on it are not touched.");
             let done = buttons(ui, |ui| danger_button(ui, "Remove").clicked());
             choose(done, Done::Remove)
+        }
+        Dialog::Lend { name, .. } => {
+            title(ui, &format!("Let {name} use the drives of this computer?"));
+            ui.label(format!("They appear there as a remote. Copies, syncs and schedules on {name} can then read, change and delete files here, and so can everybody who is paired with it."));
+            ui.label("It works while Remotarium runs on this computer. To end it, open “Connect to another Remotarium…” here.");
+            let done = buttons(ui, |ui| primary_button(ui, "Allow").clicked());
+            choose(done, Done::Lend)
         }
         Dialog::Stay => {
             title(ui, "Remotarium keeps running");

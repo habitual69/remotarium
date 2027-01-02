@@ -165,6 +165,64 @@ impl Remotes {
         Ok(added)
     }
 
+    /// Adds the drives of another computer, which has its own port here. `known` is what they
+    /// were called before, and `same` whether the password is still the one from then. Returns
+    /// what they are called.
+    pub async fn take_guest(
+        &self,
+        known: Option<&str>,
+        wish: &str,
+        mut settings: Values,
+        password: &str,
+        same: bool,
+    ) -> Result<String, RemoteError> {
+        let all = self.client.dump_config().await?;
+        // Somebody may have given the name to something else since.
+        let ours = |v: &Values| {
+            ["type", "host", "user"]
+                .iter()
+                .all(|k| v.get(*k) == settings.get(*k))
+        };
+        let old = known.and_then(|n| Some((n, all.get(n).filter(|v| ours(v))?)));
+        if let Some((name, old)) = old
+            && same
+            && settings.iter().all(|(k, v)| old.get(k) == Some(v))
+        {
+            return Ok(name.to_owned());
+        }
+        let name = match old {
+            Some((name, _)) => name.to_owned(),
+            None => {
+                let plain = |c: char| {
+                    if c.is_alphanumeric() || "_-.".contains(c) {
+                        c
+                    } else {
+                        '-'
+                    }
+                };
+                let base: String = wish.chars().map(plain).collect();
+                let base = match base.trim_start_matches('-') {
+                    // One letter would look like a drive.
+                    b if b.len() < 2 => "Other computer",
+                    b => b,
+                };
+                let names = (2..).map(|i| format!("{base} {i}"));
+                let mut names = std::iter::once(base.to_owned()).chain(names);
+                names
+                    .find(|n| !all.contains_key(n))
+                    .expect("without an end")
+            }
+        };
+        self.backup().await?;
+        let kind = settings.remove("type").unwrap_or_default();
+        settings.insert("pass".into(), password.into());
+        self.client.create_remote(&name, &kind, &settings).await?;
+        if old.is_some() {
+            forget_connections(&self.client).await;
+        }
+        Ok(name)
+    }
+
     /// `changes` holds only the values that differ.
     pub async fn edit(
         &self,

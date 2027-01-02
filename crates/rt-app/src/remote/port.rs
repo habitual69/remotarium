@@ -18,6 +18,12 @@ use tokio::{
 /// Ends when dropped.
 pub struct Way(AbortHandle);
 
+impl Way {
+    pub(super) fn new(task: AbortHandle) -> Self {
+        Self(task)
+    }
+}
+
 impl Drop for Way {
     fn drop(&mut self) {
         self.0.abort();
@@ -110,7 +116,7 @@ impl Told {
     }
 }
 
-async fn join(mut stream: TcpStream, mut send: SendStream, mut recv: RecvStream) {
+pub(super) async fn join(mut stream: TcpStream, mut send: SendStream, mut recv: RecvStream) {
     let (mut from, mut to) = stream.split();
     let there = async {
         let _ = tokio::io::copy(&mut from, &mut send).await;

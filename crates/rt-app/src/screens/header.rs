@@ -10,8 +10,8 @@ use crate::{
     widgets::glass::{glass, round_button},
 };
 use eframe::egui::{
-    self, Align, Align2, Button, Id, Layout, Popup, PopupCloseBehavior, RichText, Sense, Ui, pos2,
-    vec2,
+    self, Align, Align2, Button, Color32, Id, Layout, Popup, PopupCloseBehavior, RichText, Sense,
+    Stroke, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 use rt_core::{daemon::DaemonState, jobs::JobKind};
@@ -31,10 +31,7 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(14.0);
             ui.label(RichText::new(title(s.screen)).font(display(24.0)));
-            if let Some(on) = s.computer() {
-                let text = RichText::new(format!("on {on}")).color(Tokens::of(ui).muted);
-                ui.add(egui::Label::new(text).truncate());
-            }
+            computer(ui, s);
         });
     });
 }
@@ -52,6 +49,36 @@ fn title(screen: Screen) -> &'static str {
         Screen::Tools => "Tools",
         Screen::Settings => "Settings",
     }
+}
+
+/// Which computer this is, if it is shown on another one, and the way back from it.
+pub fn computer(ui: &mut Ui, s: &mut State) {
+    let Some(on) = s.computer() else { return };
+    let color = Tokens::of(ui).muted;
+    let text = RichText::new(format!("on {on}  {}", icon::CARET_DOWN)).color(color);
+    let button = Button::new(text)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .truncate();
+    let r = ui.add(button);
+    Popup::menu(&r).show(|ui| {
+        let you = s.visitor().map(|v| v.link.peer.name.clone());
+        let you = you.unwrap_or_else(|| "your computer".into());
+        if ui.button(format!("Back to {you}")).clicked() {
+            s.ask_quit();
+            ui.close();
+        }
+        if s.core().is_some()
+            && s.places.loaded
+            && s.drives_to_ask_for().is_some()
+            && ui
+                .button(format!("Use the drives of {you} here…"))
+                .clicked()
+        {
+            s.ask_for_drives(s.active);
+            ui.close();
+        }
+    });
 }
 
 /// Which rclone settings, and so which remotes, are in use, and how rclone is.
@@ -116,6 +143,15 @@ fn workspace(ui: &mut Ui, s: &mut State) {
         // One without a window leads nowhere else.
         if !s.is_headless() {
             ui.separator();
+            for p in s.servers_to_send_to() {
+                if ui
+                    .button(format!("{}  {}", icon::DESKTOP, p.name))
+                    .clicked()
+                {
+                    s.connect_to(&p.key);
+                    ui.close();
+                }
+            }
             if ui.button("Connect to another Remotarium…").clicked() {
                 s.ask_connect();
                 ui.close();

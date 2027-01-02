@@ -147,8 +147,8 @@ fn buttons(ui: &mut Ui, behind: bool) {
 }
 
 /// The app's name, before there is anything else to show. `on` is the computer, if that is not
-/// the one with this window.
-pub fn name(ui: &mut Ui, on: Option<&str>) {
+/// the one with this window. Returns where the text ends.
+pub fn name(ui: &mut Ui, on: Option<&str>) -> f32 {
     let t = Tokens::of(ui);
     let rect = ui.max_rect();
     let at = Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(26.0, 26.0));
@@ -161,6 +161,7 @@ pub fn name(ui: &mut Ui, on: Option<&str>) {
         let at = pos2(name.right() + 10.0, at.y + 1.0);
         p.text(at, left, format!("on {on}"), regular(13.0), t.muted);
     }
+    name.right()
 }
 
 /// Which edge or corner of `window` is at `p`.

@@ -1,6 +1,8 @@
 //! Remotarium without a window: goes on with everything, and lets one device at a time look.
 use super::{
-    control, parcel,
+    control,
+    drives::{self, Doors, Guests},
+    parcel,
     port::Told,
     stage::Stage,
     talk::{Facts, Here, PICTURE, Say, There},
@@ -75,6 +77,7 @@ pub struct Far {
     pub visitor: Option<Visitor>,
     /// Ports that visitors may use.
     pub told: Told,
+    pub guests: Guests,
 }
 
 pub struct Options {
@@ -174,6 +177,7 @@ impl Server {
             host,
             visitor: None,
             told: told.clone(),
+            guests: Guests::open(&stage.app.state.store),
         });
         tokio::spawn(welcome(guests, tx, told, data));
         if let Some(i) = instance {
@@ -408,13 +412,15 @@ pub fn no_window() -> RawInput {
 }
 
 async fn welcome(mut guests: mpsc::Receiver<Guest>, tx: Sender<Event>, told: Told, data: PathBuf) {
+    let doors = Doors::default();
     while let Some(guest) = guests.recv().await {
-        tokio::spawn(attend(guest, tx.clone(), told.clone(), data.clone()));
+        let doors = doors.clone();
+        tokio::spawn(attend(guest, tx.clone(), told.clone(), data.clone(), doors));
     }
 }
 
 /// Everything that one device asks for, until it goes.
-async fn attend(link: Link, tx: Sender<Event>, told: Told, data: PathBuf) {
+async fn attend(link: Link, tx: Sender<Event>, told: Told, data: PathBuf, doors: Doors) {
     loop {
         let (what, send, recv) = match link.accept::<There>().await {
             Ok(all) => all,
@@ -436,8 +442,24 @@ async fn attend(link: Link, tx: Sender<Event>, told: Told, data: PathBuf) {
             There::Remotes => {
                 tokio::spawn(remotes(send, recv, tx.clone()));
             }
+            There::Drives { password } => {
+                let (link, tx, doors) = (link.clone(), tx.clone(), doors.clone());
+                tokio::spawn(drives::host(link, password, send, recv, tx, doors));
+            }
         }
     }
+}
+
+/// Asks the app something, from a conversation. `None` once it ends.
+pub(super) async fn ask<T: Send + 'static>(
+    tx: &Sender<Event>,
+    what: impl FnOnce(&mut State) -> T + Send + 'static,
+) -> Option<T> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let _ = tx.send(Event::Do(Box::new(move |app: &mut App| {
+        let _ = tell.send(what(&mut app.state));
+    })));
+    told.await.ok()
 }
 
 async fn screen(

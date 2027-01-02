@@ -14,6 +14,8 @@ use rt_core::link::{Found, Peer};
 pub struct Connect {
     /// Paired already.
     pub known: Vec<Peer>,
+    /// The keys of those that may use the drives of this computer.
+    pub lent: Vec<String>,
     /// In this network now.
     pub found: Vec<Found>,
     pub address: String,
@@ -59,7 +61,9 @@ pub(super) fn show(ui: &mut Ui, d: &mut Connect, first: bool) -> Done {
             ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for p in d.known.clone() {
+                    let lent = d.lent.contains(&p.key);
                     let where_ = match (d.is_near(&p.key), &p.address) {
+                        _ if lent => "Uses the drives here".to_owned(),
                         (true, _) => "In this network".to_owned(),
                         (_, Some(a)) => format!("Last at {}", a.trim_end_matches(":47621")),
                         _ => "Paired".to_owned(),
@@ -72,6 +76,10 @@ pub(super) fn show(ui: &mut Ui, d: &mut Connect, first: bool) -> Done {
                         if ui.button("Remove").clicked() {
                             d.picked = Some(p.key.clone());
                             done = Done::ForgetServer;
+                        }
+                        if lent && ui.button("Stop sharing drives").clicked() {
+                            d.picked = Some(p.key.clone());
+                            done = Done::StopLending;
                         }
                     });
                 }
@@ -160,8 +168,9 @@ impl crate::state::State {
             return;
         }
         let (known, found) = (self.links.known(), self.links.found());
+        let lent = self.lends_to();
         if let Some(super::Dialog::Connect(d)) = &mut self.dialog {
-            (d.known, d.found) = (known, found);
+            (d.known, d.found, d.lent) = (known, found, lent);
         }
     }
 
@@ -187,6 +196,14 @@ impl crate::state::State {
                 },
             }
         });
+    }
+
+    pub(super) fn take_back_drives(&mut self) {
+        if let Some(super::Dialog::Connect(d)) = &mut self.dialog
+            && let Some(key) = d.picked.take()
+        {
+            self.stop_lending(&key);
+        }
     }
 
     pub(super) fn use_server(&mut self, open: bool) {

@@ -1,4 +1,4 @@
-//! The window that shows the interface of another computer.
+//! Shows the interface of another computer in the window of this one.
 use super::{
     client::{Session, Status},
     wire::Ask,
@@ -12,8 +12,7 @@ use crate::{
 };
 use eframe::egui::{
     Align2, CentralPanel, Color32, ColorImage, Context, Event, Frame, Id, OpenUrl, OutputCommand,
-    RawInput, Rect, RichText, Ui, UiBuilder, ViewportBuilder, ViewportCommand, ViewportId,
-    ViewportInfo, vec2,
+    RawInput, Rect, RichText, Ui, UiBuilder, ViewportCommand, ViewportId, ViewportInfo, vec2,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -29,30 +28,8 @@ struct Steady {
     hovering: usize,
 }
 
-/// Keeps a window open for everything that should be. Whatever is not asked for here goes away.
-pub fn show(ctx: &Context, s: &State) {
-    if s.leaving {
-        return;
-    }
-    for session in &s.links.open {
-        let look = ViewportBuilder::default()
-            .with_title(format!("{} – Remotarium", session.name))
-            .with_decorations(!frame::OWN)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 560.0]);
-        #[cfg(windows)]
-        let look = look.with_drag_and_drop(true);
-        let session = session.clone();
-        let window = session.window;
-        ctx.show_viewport_deferred(window, look, move |ui, _| page(ui, &session));
-    }
-}
-
-/// What is in that window.
-pub fn page(ui: &mut Ui, s: &Arc<Session>) {
-    if ui.input(|i| i.viewport().close_requested()) {
-        return close(s);
-    }
+/// Fills the window. `behind` a dialog of this computer, the other one hears nothing.
+pub fn page(ui: &mut Ui, s: &Arc<Session>, behind: bool) {
     let arrived = receive(ui, s);
     let shared = s.lock();
     let ctx = ui.ctx().clone();
@@ -108,17 +85,12 @@ pub fn page(ui: &mut Ui, s: &Arc<Session>) {
     if let Some((title, text, button)) = over {
         cover(ui, s, !empty, &title, &text, button);
     }
-    if on {
+    if on && !behind {
         tell(ui, s, !empty);
     }
     if let Some((done, total)) = sending {
         progress(ui, t, done, total);
     }
-}
-
-fn close(s: &Arc<Session>) {
-    let id = s.id;
-    s.tasks.send(move |s: &mut State| s.close_session(id));
 }
 
 /// Takes over the pictures that came since the last time. Returns whether there were any.
@@ -142,7 +114,6 @@ fn receive(ui: &Ui, s: &Arc<Session>) -> bool {
         }
         for c in &around.window {
             match c {
-                ViewportCommand::Close => close(s),
                 c if is_fine(c) => ui.ctx().send_viewport_cmd(c.clone()),
                 _ => {}
             }
@@ -153,12 +124,13 @@ fn receive(ui: &Ui, s: &Arc<Session>) -> bool {
     any
 }
 
-/// What another computer may do with this window. The rest is for one of its own.
+/// What another computer may do with this window.
 fn is_fine(c: &ViewportCommand) -> bool {
     use ViewportCommand as C;
     matches!(
         c,
-        C::StartDrag
+        C::Close
+            | C::StartDrag
             | C::BeginResize(_)
             | C::Maximized(_)
             | C::Minimized(_)
@@ -294,6 +266,10 @@ fn cover(ui: &mut Ui, s: &Arc<Session>, dim: bool, title: &str, text: &str, butt
                             }
                         }
                         None => drop(loader::small(ui, loader::Kind::Dots)),
+                    }
+                    ui.add_space(8.0);
+                    if ui.button("Back to this computer").clicked() {
+                        s.tasks.send(State::come_back);
                     }
                 });
             });

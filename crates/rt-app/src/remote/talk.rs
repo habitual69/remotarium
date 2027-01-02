@@ -15,6 +15,9 @@ pub enum There {
     Drop,
     /// Remotes of the person follow, to be added there.
     Remotes,
+    /// The person lets it use the drives of this computer. Nothing else goes through this
+    /// connection, and it lasts as long as that.
+    Drives { password: String },
 }
 
 /// Started by the program without a window.
@@ -28,6 +31,8 @@ pub enum Here {
     Play { name: String, address: String },
     /// Plays a film or song in the preview.
     Film(Open),
+    /// Goes on to rclone, which serves the drives.
+    Drives,
 }
 
 /// Beside the pictures, in the same conversation.
@@ -38,6 +43,10 @@ pub enum Say {
     News(News),
     /// The preview of films needs it, or the person wants to look for it again.
     GetMpv,
+    /// The person wants to see their own computer again.
+    Back,
+    /// The person wants to use the drives of their computer there.
+    Drives,
 }
 
 /// What the program without a window should know about the computer with the window.

@@ -3,6 +3,7 @@ use crate::{
     backend::Core,
     desktop::notify::News,
     dialogs::Dialog,
+    remote::talk::Say,
     screens::remotes::Editor,
     state::{Phase, State},
 };
@@ -56,8 +57,11 @@ impl State {
             return;
         }
         if self.is_headless() {
-            // It goes on. Only the window of the person closes.
-            return self.tasks.window([Close]);
+            // It goes on. The person sees their own computer again.
+            if let Some(v) = self.visitor() {
+                v.say(&Say::Back);
+            }
+            return;
         }
         let core = self.core().cloned();
         let transfers = self.changing > 0 || self.active_jobs() > 0;

@@ -163,7 +163,9 @@ Take `remotarium-cli-…-linux-x64.tar.gz` or `…-windows-x64.zip`. It needs no
 
    It starts now and with the computer, and shows a code.
 2. On your computer, open the menu with your remotes, choose "Connect to another Remotarium…", pick the server from the list and type the code.
-3. Set it up in the window that opens. That is needed only once: every device that you pair later sees the same remotes, tasks and schedules. To use remotes that you have already, choose Remotes, "Send to another device…" in the window of your own computer.
+3. The window now shows the server. Set it up there. That is needed only once: every device that you pair later sees the same remotes, tasks and schedules. To use remotes that you have already, go back with the menu beside the title, then choose Remotes, "Send to another device…".
+
+To copy or sync between the server and the computer you sit at, open Files on the server and choose "Use the drives of …" in the list of places. After you allow it, your drives are a remote there, for copies, syncs and schedules, as long as Remotarium runs on your computer. To end it, choose "Connect to another Remotarium…", "Stop sharing drives".
 
 For another device, or after losing one:
 

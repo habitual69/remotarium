@@ -120,8 +120,6 @@ impl Desk {
     fn with(config: &str) -> Self {
         let env = Real::new(config);
         let mut app = env.app();
-        // The other window is drawn by itself below.
-        app.ctx.set_embed_viewports(false);
         let told = common::told(&mut app);
         app.state_mut().state.data = env.path("data");
         std::fs::create_dir_all(env.path("data")).unwrap();
@@ -162,6 +160,8 @@ impl Desk {
     }
 
     fn show(&mut self) {
+        // What the other computer shows is drawn by itself, so both can be used at once.
+        self.app.state_mut().state.links.shown = None;
         let session = self.app.state().state.links.open[0].clone();
         *self.window.state_mut() = Some(session);
         self.until("its picture", |d| d.is_on());
@@ -221,7 +221,7 @@ fn window() -> Harness<'static, Option<Arc<Session>>> {
                     remotarium_app::theme::install(ui.ctx());
                 }
                 if let Some(s) = session {
-                    window::page(ui, s);
+                    window::page(ui, s, false);
                 }
             },
             None,
@@ -593,14 +593,18 @@ fn films_play_where_the_person_sits() {
 }
 
 #[test]
-fn quitting_there_only_closes_the_window() {
+fn quitting_there_only_leads_back() {
     let env = Real::new("");
     let server = Running::start(&env);
     let mut desk = Desk::new();
     desk.pair(&server);
+    let links = &mut desk.app.state_mut().state.links;
+    links.shown = Some(links.open[0].id);
     server.ask(|s| s.ask_quit());
-    desk.until("its end", |d| d.app.state().state.links.open.is_empty());
-    server.wait("nobody", |s| s.visitor().is_none() && !s.leaving);
+    desk.until("this computer", |d| {
+        d.app.state().state.links.shown.is_none()
+    });
+    assert!(server.ask(|s| s.visitor().is_some() && !s.leaving));
 }
 
 /// Pictures to look at.
