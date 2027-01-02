@@ -186,6 +186,7 @@ main { display: grid; gap: 12px; }
 .button:hover { opacity: .88; }
 .by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 8px; }
 .systems { display: flex; margin-left: -2px; }
+#kinds:not([hidden]) { padding-left: 14px; border-left: 1px solid var(--line); }
 .systems button { min-height: 36px; padding: 0 12px; border: 0; border-radius: 18px; background: none; color: var(--muted); font: inherit; font-weight: 500; cursor: pointer; }
 .systems button:hover { color: var(--text); }
 .systems [aria-pressed="true"] { background: var(--raised); color: var(--text); }
@@ -259,6 +260,7 @@ footer { padding: 20px 8px 12px; }
   .hero { padding: 0; }
   .strip { padding: 10px 20px; }
   .say { padding: 28px 20px; }
+  #kinds:not([hidden]) { padding-left: 0; border: 0; }
   .get { flex-wrap: wrap; align-self: stretch; border-radius: 24px; }
   .get .button { flex: 1 0 100%; justify-content: center; }
   .get code { flex: 1; }

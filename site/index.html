@@ -76,7 +76,10 @@
         <button type="button" data-system="windows" aria-pressed="true">Windows</button>
         <button type="button" data-system="mac" aria-pressed="false">macOS</button>
         <button type="button" data-system="linux" aria-pressed="false">Linux</button>
-        <button type="button" data-system="server" aria-pressed="false" hidden>Linux server</button>
+      </div>
+      <div class="systems" role="group" aria-label="With or without a window" id="kinds" hidden>
+        <button type="button" data-kind="app" aria-pressed="true">App</button>
+        <button type="button" data-kind="cli" aria-pressed="false">Command line</button>
       </div>
       <span id="about" class="muted" role="status">Paste it into PowerShell.</span>
     </div>
@@ -191,6 +194,7 @@
   <div class="card">
     <h2>Another computer in the same window</h2>
     <p class="muted"><code>remotarium-cli</code> runs as a service on a computer without a screen, day and night. Pair it with a code, and you use it from the Remotarium on your own computer, in the same window as always. Your own drives can take part too, once you allow it, so copies and syncs work between both.</p>
+    <p id="to-cli" hidden><a href="#download">Get the command line version</a></p>
   </div>
   <div class="card">
     <h2>Your setup stays yours</h2>

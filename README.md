@@ -168,7 +168,7 @@ Or take the file for your system from the [download page](https://habitual69.git
 
 `remotarium-cli` needs no desktop, and on Linux glibc 2.35 or newer (Ubuntu 22.04, Debian 12). On a Mac it is in the app, at `Remotarium.app/Contents/MacOS/remotarium-cli`. The Windows installer puts it beside the app, and `remotarium-cli-…-windows-x64.zip` has it alone.
 
-1. On the server, install the service. On Windows, use a terminal that runs as administrator, go to the folder of the program, and run only `.\remotarium-cli service install`.
+1. On the server, install the service. On Windows, run `irm https://habitual69.github.io/remotarium/cli.ps1 | iex` in PowerShell. It shows the command for the service, which needs a PowerShell that runs as administrator.
 
    ```sh
    curl -fsSL https://habitual69.github.io/remotarium/install.sh | sh -s -- --server

@@ -101,8 +101,8 @@ const KINDS = [
   { end: '-macos-arm64.dmg', os: 'mac', name: 'macOS, Apple chip', what: 'M1 or newer' },
   { end: '-macos-x64.dmg', os: 'mac', name: 'macOS, Intel', what: 'Disk image' },
   { end: '-linux-x64.AppImage', os: 'linux', name: 'Linux', what: 'AppImage' },
-  { end: '-linux-x64.tar.gz', os: 'server', name: 'Linux server', what: 'Without a window' },
-  { end: '-windows-x64.zip', os: '', name: 'Windows server', what: 'Without a window' },
+  { end: '-linux-x64.tar.gz', os: 'linux', cli: true, name: 'Command line, Linux', what: 'For servers and terminals' },
+  { end: '-windows-x64.zip', os: 'windows', cli: true, name: 'Command line, Windows', what: 'For servers and terminals' },
 ]
 
 function system() {
@@ -122,26 +122,37 @@ function make(tag, text, name) {
 const PAGE = 'https://habitual69.github.io/remotarium/'
 const SHELL = `curl -fsSL ${PAGE}install.sh | sh`
 const COMMANDS = {
-  windows: [`irm ${PAGE}install.ps1 | iex`, 'Paste it into PowerShell.'],
-  mac: [SHELL, 'Paste it into Terminal.'],
-  linux: [SHELL, 'Paste it into a terminal.'],
-  server: [`${SHELL} -s -- --server`, 'Without a window. Paste it into a terminal.'],
+  app: {
+    windows: [`irm ${PAGE}install.ps1 | iex`, 'Paste it into PowerShell.'],
+    mac: [SHELL, 'Paste it into Terminal.'],
+    linux: [SHELL, 'Paste it into a terminal.'],
+  },
+  cli: {
+    windows: [`irm ${PAGE}cli.ps1 | iex`, 'Paste it into PowerShell.'],
+    mac: [SHELL, 'On a Mac it comes with the app, at Remotarium.app/Contents/MacOS/remotarium-cli.'],
+    linux: [`${SHELL} -s -- --server`, 'Paste it into a terminal.'],
+  },
 }
 let chosen = system() || 'windows'
+let kind = 'app'
 let found = null
 
-function choose(name) {
+function choose(name, as = kind) {
   chosen = name
+  kind = as
   for (const b of all('[data-system]')) b.setAttribute('aria-pressed', b.dataset.system === name)
-  const [command, where] = COMMANDS[name]
+  for (const b of all('[data-kind]')) b.setAttribute('aria-pressed', b.dataset.kind === kind)
+  const [command, where] = COMMANDS[kind][name]
   $('command').textContent = command
   $('command').scrollLeft = 0
   // Browsers don't tell which chip a Mac has, so there the person chooses from the list.
-  const file = name !== 'mac' && found?.files.find(f => f.os === name)
+  const file = name !== 'mac' && found?.files.find(f => f.os === name && !f.cli === (kind === 'app'))
   $('main').href = file ? file.url : '#files-title'
   $('about').textContent = file ? `${where} Version ${found.version}, ${file.size}` : where
 }
 for (const b of all('[data-system]')) b.onclick = () => choose(b.dataset.system)
+for (const b of all('[data-kind]')) b.onclick = () => choose(chosen, b.dataset.kind)
+$('to-cli').onclick = () => choose(chosen, 'cli')
 choose(chosen)
 
 let copied
@@ -188,8 +199,7 @@ function show(release) {
 
   found = { version, files }
   $('news').textContent = `What’s new in version ${version}`
-  const servers = files.some(f => f.os === 'server')
-  document.querySelector('[data-system=server]').hidden = !servers
+  $('kinds').hidden = $('to-cli').hidden = !files.some(f => f.cli)
   choose(chosen)
 
   const sums = release.assets.find(a => a.name === 'SHA256SUMS')
