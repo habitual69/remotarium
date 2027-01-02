@@ -300,6 +300,11 @@ fn quitting_asks_every_time() {
     h.get_by_label("Download").click();
     h.run_steps(3);
     assert_eq!(h.state().state.active_downloads(), 1);
+    // Until then the question would not say "from the start".
+    until(&mut h, "its start", |h| {
+        let all = h.state().state.core().unwrap().downloads.list();
+        all[0].stage.is_running()
+    });
     let text = "Not complete: 1 download. \
                 It goes on the next time you open Remotarium, from the start.";
     for _ in 0..3 {

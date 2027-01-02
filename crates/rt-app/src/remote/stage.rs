@@ -5,10 +5,13 @@ use super::{
 };
 use crate::App;
 use eframe::{
-    egui::{ColorImage, Context, OutputCommand, RawInput, TextureId, TextureOptions, ViewportId},
+    egui::{
+        Color32, ColorImage, Context, OutputCommand, RawInput, TextureId, TextureOptions,
+        ViewportId,
+    },
     epaint::{ImageData, ImageDelta, textures::TexturesDelta},
 };
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 pub struct Stage {
     pub ctx: Context,
@@ -60,6 +63,7 @@ impl Stage {
             self.app.draw(ui);
         });
         let mut delta = std::mem::take(&mut out.textures_delta);
+        clean_letters(&mut delta);
         self.keep(&delta);
         if whole {
             self.known = Known::default();
@@ -118,6 +122,29 @@ impl Stage {
             delta.push(*id, ImageDelta::full(image.clone(), *options));
         }
         delta
+    }
+}
+
+/// Where a letter has no ink, a server that had run for a while sent a colour without any opacity,
+/// seen as red blocks beside the letters. No true pixel has that, so it can be told apart.
+/// Why the drawing of letters leaves it there is not known.
+fn clean_letters(delta: &mut TexturesDelta) {
+    // The first image holds all letters.
+    for change in delta
+        .set
+        .get_mut(&TextureId::default())
+        .into_iter()
+        .flatten()
+    {
+        let ImageData::Color(image) = &mut change.image;
+        let wrong = |p: &Color32| p.r().max(p.g()).max(p.b()) > p.a();
+        if image.pixels().iter().any(wrong) {
+            let image = Arc::make_mut(image).pixels_mut();
+            image
+                .iter_mut()
+                .filter(|p| wrong(p))
+                .for_each(|p| *p = Color32::TRANSPARENT);
+        }
     }
 }
 
