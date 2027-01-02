@@ -4929,6 +4929,7 @@ name = "rt-app"
 version = "0.3.0"
 dependencies = [
  "auto-launch",
+ "dirs 7.0.0",
  "eframe",
  "egui-phosphor",
  "egui-wgpu",
@@ -4948,6 +4949,7 @@ dependencies = [
  "windows",
  "windows-numerics",
  "windows-registry",
+ "winit",
  "winresource",
 ]
 

@@ -2,6 +2,8 @@
 pub mod backdrop;
 pub mod busy;
 pub mod calm;
+pub mod display;
+pub mod entry;
 pub mod instance;
 pub mod login;
 pub mod notify;

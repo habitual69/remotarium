@@ -31,6 +31,10 @@ tokio.workspace = true
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = "0.29"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dirs = "7"
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+
 [target.'cfg(not(windows))'.dependencies]
 notify-rust = "4"
 

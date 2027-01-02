@@ -4,6 +4,7 @@ use eframe::egui::{IconData, ViewportBuilder};
 use remotarium_app::{
     App, canvas,
     desktop::{
+        entry,
         instance::{Claim, claim},
         tray::picture,
     },
@@ -11,6 +12,11 @@ use remotarium_app::{
     screens::frame,
 };
 use rt_core::paths;
+#[cfg(target_os = "linux")]
+use {
+    remotarium_app::{desktop::display, widget::options::Options},
+    rt_core::store::Store,
+};
 
 /// Limits the memory of the helper that reads files for the preview, and nothing else.
 #[global_allocator]
@@ -38,6 +44,8 @@ fn main() -> eframe::Result {
         // Better to run without this than not at all.
         Err(_) => None,
     };
+    #[cfg(target_os = "linux")]
+    entry::add();
     let hidden = std::env::args().skip(1).any(|a| a == "--hidden");
     let icon = IconData {
         rgba: picture(64),
@@ -48,6 +56,9 @@ fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Remotarium")
+            .with_app_id(entry::ID)
+            // The desktop widget can only be see-through if this window may be.
+            .with_transparent(true)
             .with_icon(icon)
             .with_decorations(!frame::OWN)
             .with_active(!hidden)
@@ -55,11 +66,16 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
-    // Without this, Windows has no see-through windows and no blur for the desktop widget.
+    // Windows also needs this for it, and for the blur.
     #[cfg(windows)]
     {
-        options.viewport.transparent = Some(true);
         options.wgpu_options.present_above_child_windows = true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let store = Store::open(&paths.data.join("remotarium.db"));
+        let widget = store.is_ok_and(|s| Options::saved(&s).on);
+        display::choose(&mut options, widget);
     }
     eframe::run_native(
         "remotarium",

@@ -22,6 +22,7 @@ pub fn ids() -> [ViewportId; 2] {
 fn builder(title: &str, size: Vec2, top: bool) -> ViewportBuilder {
     ViewportBuilder::default()
         .with_title(title)
+        .with_app_id(crate::desktop::entry::ID)
         .with_decorations(false)
         .with_transparent(true)
         .with_taskbar(false)

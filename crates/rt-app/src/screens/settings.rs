@@ -152,6 +152,11 @@ fn card(ui: &mut Ui, glyph: &str, title: &str, about: &str, add: impl FnOnce(&mu
 fn desktop_widget(ui: &mut Ui, s: &mut State) {
     let mut o = s.widget.options.clone();
     switch(ui, &mut o.on, "Show the widget");
+    if o.on && crate::desktop::display::is_limited() {
+        ui.add_space(4.0);
+        let text = "Start Remotarium again, so that the widget can be moved and resized.";
+        ui.label(RichText::new(text).color(Tokens::of(ui).warn));
+    }
     if o.on {
         const SIZES: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
         const GAUGES: [Gauge; 2] = [Gauge::Rings, Gauge::Bars];

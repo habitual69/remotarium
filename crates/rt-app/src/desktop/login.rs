@@ -18,7 +18,7 @@ impl Login for AutoLaunch {
 
 /// `None` where the system has no such thing.
 pub fn system() -> Option<Box<dyn Login>> {
-    let program = std::env::current_exe().ok()?;
+    let program = super::entry::program()?;
     let auto = AutoLaunchBuilder::new()
         .set_app_name("Remotarium")
         .set_app_path(program.to_str()?)
