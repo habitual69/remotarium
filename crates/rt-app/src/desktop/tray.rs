@@ -149,7 +149,10 @@ mod system {
             let of = |size: u32| {
                 let mut data = picture(size);
                 // They want the alpha first.
-                data.chunks_exact_mut(4).for_each(|p| p.rotate_right(1));
+                data.as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p.rotate_right(1));
                 let size = size as i32;
                 Icon {
                     width: size,
