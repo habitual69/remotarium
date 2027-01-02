@@ -3,7 +3,7 @@ use super::files::add_remote;
 use crate::widgets::glass::within;
 use crate::{
     dashboard::{
-        Period, Range, Show, change, colors, news, next_run, period, recent_failures, success,
+        Period, Range, Show, Why, change, colors, news, next_run, period, recent_failures, success,
     },
     dialogs::{Dialog, transfer::Edit},
     format,
@@ -26,6 +26,7 @@ use jiff::{ToSpan, civil::Date};
 use rt_core::{
     activity::Way,
     jobs::{Job, JobState},
+    location::Location,
     mounts::MountState,
     tally::Day,
 };
@@ -611,6 +612,8 @@ struct Slice {
     value: i64,
     color: Color32,
     tip: String,
+    /// It was counted, and can be counted again.
+    again: Option<Location>,
 }
 
 fn slices(s: &State, t: Tokens) -> Vec<Slice> {
@@ -634,15 +637,23 @@ fn slices(s: &State, t: Tokens) -> Vec<Slice> {
             continue;
         };
         let used = format::size(space.used);
+        let counted = s.dashboard.counted.get(&space.at.fs);
         let tip = match space.total {
             Some(total) => format!("{used} of {} used", format::size(total)),
-            None => format!("{used} used"),
+            None => match counted {
+                Some((_, at)) => {
+                    let at = format::date_time(*at);
+                    format!("{used} used, counted on {at}. Click to count again.")
+                }
+                None => format!("{used} used"),
+            },
         };
         out.push(Slice {
             name,
             value,
             color: t.parts[color],
             tip,
+            again: counted.map(|_| space.at.clone()),
         });
     }
     if rest > 0 {
@@ -651,9 +662,61 @@ fn slices(s: &State, t: Tokens) -> Vec<Slice> {
             value: rest,
             color: t.shine,
             tip: names.join(", "),
+            again: None,
         });
     }
     out
+}
+
+/// A place without a part of the ring.
+struct Other {
+    name: String,
+    /// What stands in place of a size.
+    text: &'static str,
+    tip: String,
+    act: Option<Act>,
+}
+
+enum Act {
+    Count(Location),
+    SignIn(Location),
+}
+
+fn others(s: &State) -> Vec<Other> {
+    let d = &s.dashboard;
+    let silent = d.silent.iter().map(|one| {
+        let at = one.at.clone();
+        let counting = d.counting.contains(&at);
+        let (text, tip, act) = match &one.why {
+            Why::Mute if counting => ("Counting…", "Looking at every file there.".into(), None),
+            Why::Mute => {
+                let tip = "This service does not say how full it is. Click to add up the files \
+                           there. That can take a while, and some S3 services charge for it.";
+                ("Count", tip.to_owned(), Some(Act::Count(at)))
+            }
+            Why::SignIn => {
+                let tip = "The sign-in is no longer valid. Click to sign in again.";
+                ("Sign in again", tip.to_owned(), Some(Act::SignIn(at)))
+            }
+            Why::Failed(why) => ("No answer", why.clone(), None),
+        };
+        let name = one.at.root_name().to_owned();
+        Other {
+            name,
+            text,
+            tip,
+            act,
+        }
+    });
+    // They have used space, but no end.
+    let endless = d.spaces.iter().filter(|a| d.free && a.total.is_none());
+    let endless = endless.map(|a| Other {
+        name: a.at.root_name().to_owned(),
+        text: "No limit known",
+        tip: format!("{} used", format::size(a.used)),
+        act: None,
+    });
+    endless.chain(silent).collect()
 }
 
 fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
@@ -679,7 +742,8 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
     let mut body = rect;
     body.min.y += 44.0;
     body.max.y = foot.top() - 10.0;
-    if all.is_empty() {
+    let mut others = others(s);
+    if all.is_empty() && others.is_empty() {
         let text = if s.dashboard.asking {
             "Asking your storage how full it is…"
         } else {
@@ -721,13 +785,30 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
 
     let mut names = body;
     names.min.x = ring.right() + 14.0;
-    let high = (names.height() / all.len() as f32).min(24.0);
-    let top = names.center().y - high * all.len() as f32 / 2.0;
+    // As many as can be read. The line below says how many are left.
+    let fit = (names.height() / 17.0) as usize;
+    let hidden = (all.len() + others.len()).saturating_sub(fit.max(all.len()));
+    others.truncate(others.len() - hidden);
+    let count = (all.len() + others.len()) as f32;
+    let high = (names.height() / count).min(24.0);
+    let top = names.center().y - high * count / 2.0;
+    let mut act = None;
     for (i, a) in all.iter().enumerate() {
         let at = pos2(names.left(), top + i as f32 * high);
         let row = Rect::from_min_size(at, vec2(names.width(), high));
-        let r = ui.interact(row, ui.scope_id().with(("place", i)), Sense::hover());
-        let value = format::size(a.value);
+        let sense = match a.again {
+            Some(_) => Sense::click(),
+            None => Sense::hover(),
+        };
+        let r = ui.interact(row, ui.scope_id().with(("place", i)), sense);
+        if r.clicked() {
+            act = a.again.clone().map(Act::Count);
+        }
+        let counting = (a.again.as_ref()).is_some_and(|at| s.dashboard.counting.contains(at));
+        let value = match counting {
+            true => "Counting…".to_owned(),
+            false => format::size(a.value),
+        };
         let label = format!("{}: {value}", a.name);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         let y = row.center().y;
@@ -742,6 +823,44 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
         line(ui, name, &a.name, regular(12.5), color);
         r.on_hover_text(&a.tip);
     }
+    for (i, o) in others.into_iter().enumerate() {
+        let at = pos2(names.left(), top + (all.len() + i) as f32 * high);
+        let row = Rect::from_min_size(at, vec2(names.width(), high));
+        let sense = match o.act {
+            Some(_) => Sense::click(),
+            None => Sense::hover(),
+        };
+        let r = ui.interact(row, ui.scope_id().with(("other place", i)), sense);
+        let (role, label) = match o.act {
+            Some(_) => (egui::Role::Button, format!("{}: {}", o.text, o.name)),
+            None => (egui::Role::Label, format!("{}: {}", o.name, o.text)),
+        };
+        r.widget_info(|| egui::WidgetInfo::labeled(role, true, &label));
+        let color = match o.act {
+            Some(Act::SignIn(_)) => t.warn,
+            Some(Act::Count(_)) if r.hovered() || r.has_focus() => t.text,
+            Some(Act::Count(_)) => t.accent,
+            None => t.muted,
+        };
+        let y = row.center().y;
+        let p = ui.painter();
+        p.circle_stroke(pos2(row.left() + 4.0, y), 3.5, Stroke::new(1.0, t.muted));
+        let right = Align2::RIGHT_CENTER;
+        let end = p.text(row.right_center(), right, o.text, regular(12.0), color);
+        let mut name = row;
+        name.min.x += 15.0;
+        name.max.x = end.left() - 6.0;
+        line(ui, name, &o.name, regular(12.5), t.muted);
+        let clicked = r.clicked();
+        let r = match o.act {
+            Some(_) => r.on_hover_cursor(egui::CursorIcon::PointingHand),
+            None => r,
+        };
+        r.on_hover_text(&o.tip);
+        if clicked {
+            act = o.act;
+        }
+    }
 
     ui.painter()
         .rect_filled(foot, 14, t.raised.gamma_multiply(0.7));
@@ -753,8 +872,8 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
         Some((name, part)) => format!("{name} is the fullest, with {} used.", percent(part)),
         None => String::new(),
     };
-    if s.dashboard.unknown > 0 {
-        let n = format::count(s.dashboard.unknown, "place");
+    if hidden > 0 {
+        let n = format::count(hidden, "more place");
         text.push_str(&format!(" {n} can't say."));
     }
     let nearly = fullest.is_some_and(|f| f.1 >= 0.9);
@@ -775,6 +894,11 @@ fn storage(ui: &mut Ui, s: &mut State, rect: Rect, _: &[Day]) {
     });
     if again.clicked() {
         s.look_at_space(true);
+    }
+    match act {
+        Some(Act::Count(at)) => s.count_space(at),
+        Some(Act::SignIn(at)) => s.sign_in_again(&at),
+        None => {}
     }
 }
 

@@ -457,6 +457,7 @@ impl State {
         // Another config has other remotes.
         self.places = Places::default();
         self.dashboard.spaces.clear();
+        self.dashboard.silent.clear();
         self.panes = [Pane::new(self.next_id()), Pane::new(self.next_id())];
         self.locate();
     }

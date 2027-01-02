@@ -26,9 +26,23 @@ pub enum DaemonState {
     Stopped,
 }
 
+/// For rclone to finish by itself when it is started again.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
+
 enum Request {
     Unlock(String),
+    Restart,
     Shutdown(oneshot::Sender<()>),
+}
+
+/// Starts rclone again, also if it hangs.
+#[derive(Clone)]
+pub struct Restarter(mpsc::UnboundedSender<Request>);
+
+impl Restarter {
+    pub fn restart(&self) {
+        let _ = self.0.send(Request::Restart);
+    }
 }
 
 pub struct Daemon {
@@ -77,6 +91,9 @@ impl Daemon {
     }
     pub fn unlock(&self, password: String) {
         let _ = self.requests.send(Request::Unlock(password));
+    }
+    pub fn restarter(&self) -> Restarter {
+        Restarter(self.requests.clone())
     }
     pub async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
@@ -141,6 +158,8 @@ impl Supervisor {
                     () = &mut wait => break,
                     r = self.requests.recv() => match r {
                         Some(Request::Unlock(p)) => self.rclone.config_password.set(Some(p)),
+                        // That is going on already.
+                        Some(Request::Restart) => {}
                         Some(Request::Shutdown(done)) => {
                             self.state.send_replace(DaemonState::Stopped);
                             let _ = done.send(());
@@ -229,12 +248,16 @@ impl Supervisor {
                             return end;
                         }
                     }
+                    Some(Request::Restart) => {
+                        stop(&self.client, &mut child, QUIT_TIMEOUT).await;
+                        return End::Died("rclone was started again".into());
+                    }
                     Some(Request::Shutdown(done)) => {
-                        stop(&self.client, &mut child).await;
+                        stop(&self.client, &mut child, Duration::from_secs(3)).await;
                         return End::Stop(Some(done));
                     }
                     None => {
-                        stop(&self.client, &mut child).await;
+                        stop(&self.client, &mut child, Duration::from_secs(3)).await;
                         return End::Stop(None);
                     }
                 }
@@ -259,9 +282,10 @@ impl Supervisor {
     }
 }
 
-async fn stop(client: &Client, child: &mut Child) {
+async fn stop(client: &Client, child: &mut Child, patience: Duration) {
     let _ = timeout(Duration::from_secs(1), client.quit()).await;
-    if timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+    // It can hang while it takes away a drive whose storage is silent.
+    if timeout(patience, child.wait()).await.is_err() {
         let _ = child.kill().await;
     }
 }

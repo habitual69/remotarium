@@ -200,6 +200,11 @@ fn devices(ui: &mut Ui, s: &mut State) {
 fn desktop_widget(ui: &mut Ui, s: &mut State) {
     let mut o = s.widget.options.clone();
     switch(ui, &mut o.on, "Show the widget");
+    if o.on && crate::desktop::display::is_limited() {
+        ui.add_space(4.0);
+        let text = "This desktop decides itself where the widget is and how large.";
+        ui.label(RichText::new(text).color(Tokens::of(ui).warn));
+    }
     if o.on {
         const SIZES: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
         const GAUGES: [Gauge; 2] = [Gauge::Rings, Gauge::Bars];

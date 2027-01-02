@@ -261,6 +261,9 @@ const NEEDED: &[(&str, &str)] = &[
     ("hwdec", "no"),
     // Its other scaler ends the whole program at some sizes of the window (mpv 0.42).
     ("sws-allow-zimg", "no"),
+    // It would turn the size of an upright film but not its picture, and read past its end or end
+    // the whole program. We turn it ourselves.
+    ("video-rotate", "no"),
 ];
 /// Not every build has them, or needs them.
 const WANTED: &[(&str, &str)] = &[
@@ -802,7 +805,7 @@ const OBSERVED: [(&CStr, c_int); 8] = [
     (c"paused-for-cache", FLAG),
     (c"dwidth", INT64),
     (c"dheight", INT64),
-    (c"video-params/rotate", INT64),
+    (c"current-tracks/video/demux-rotation", INT64),
 ];
 
 const END: Param = Param {

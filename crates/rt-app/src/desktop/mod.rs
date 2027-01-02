@@ -2,11 +2,14 @@
 pub mod backdrop;
 pub mod busy;
 pub mod calm;
+pub mod display;
+pub mod entry;
 pub mod instance;
 pub mod login;
 pub mod notify;
 pub mod pick;
 pub mod tray;
+pub mod wallpaper;
 
 /// What this computer offers. Empty in tests, so they never touch the real desktop.
 #[derive(Default)]

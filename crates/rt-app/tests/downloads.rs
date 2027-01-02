@@ -1,7 +1,7 @@
 //! The page for downloads, and its dialogs.
 mod common;
 use common::{Fake, Real, Ui, fake, ready, until};
-use eframe::egui::{self, Key, Theme};
+use eframe::egui::{self, Key, Theme, accesskit::Role};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
     dialogs::{
@@ -233,7 +233,8 @@ fn a_link_becomes_a_file_on_the_remote() {
     std::fs::create_dir_all(env.path("remote")).unwrap();
     let mut h = env.app();
     until(&mut h, "rclone", |h| h.state().state.places.loaded);
-    h.get_by_label("Downloads").click();
+    // The list of files may show a folder of this name too.
+    h.get_by_role_and_label(Role::Tab, "Downloads").click();
     h.run_steps(3);
     h.get_by_label("Add download").click();
     h.run_steps(3);

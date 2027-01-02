@@ -1,4 +1,4 @@
-//! The icon near the clock. Linux has none yet: it would need GTK.
+//! The icon near the clock.
 use crate::{backend::Tasks, state::State};
 
 /// The app's picture: two panes on a rounded tile. `size` pixels wide, as RGBA.
@@ -117,7 +117,129 @@ mod system {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod system {
+    use super::*;
+    use ksni::{
+        Handle, Icon, MenuItem, ToolTip, TrayMethods,
+        menu::{CheckmarkItem, StandardItem},
+    };
+    use std::time::Duration;
+
+    #[derive(Clone, Default, PartialEq)]
+    struct Shown {
+        paused: bool,
+        widget: bool,
+        text: String,
+    }
+
+    struct Item {
+        tasks: Tasks,
+        shown: Shown,
+    }
+
+    impl ksni::Tray for Item {
+        fn id(&self) -> String {
+            crate::desktop::entry::ID.into()
+        }
+        fn title(&self) -> String {
+            "Remotarium".into()
+        }
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            let of = |size: u32| {
+                let mut data = picture(size);
+                // They want the alpha first.
+                data.chunks_exact_mut(4).for_each(|p| p.rotate_right(1));
+                let size = size as i32;
+                Icon {
+                    width: size,
+                    height: size,
+                    data,
+                }
+            };
+            [22, 32, 48].map(of).into()
+        }
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip {
+                title: self.shown.text.clone(),
+                ..Default::default()
+            }
+        }
+        fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
+            self.tasks.send(State::show_window);
+        }
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            let plain = |label: &str, act: fn(&mut State)| -> MenuItem<Self> {
+                StandardItem {
+                    label: label.into(),
+                    activate: Box::new(move |i: &mut Self, _| i.tasks.send(act)),
+                    ..Default::default()
+                }
+                .into()
+            };
+            let tick = |label: &str, checked, act: fn(&mut State)| -> MenuItem<Self> {
+                CheckmarkItem {
+                    label: label.into(),
+                    checked,
+                    activate: Box::new(move |i: &mut Self, _| i.tasks.send(act)),
+                    ..Default::default()
+                }
+                .into()
+            };
+            let (widget, paused) = (self.shown.widget, self.shown.paused);
+            vec![
+                plain("Open Remotarium", State::show_window),
+                tick("Show desktop widget", widget, State::toggle_widget),
+                tick("Pause waiting transfers", paused, State::toggle_queue),
+                MenuItem::Separator,
+                plain("Quit", State::ask_quit),
+            ]
+        }
+    }
+
+    pub struct Tray {
+        item: Handle<Item>,
+        runtime: tokio::runtime::Handle,
+        shown: Shown,
+    }
+
+    impl Tray {
+        /// `None` if the desktop has no place for such icons.
+        pub fn new(tasks: &Tasks) -> Option<Self> {
+            const PATIENCE: Duration = Duration::from_secs(2);
+            let item = Item {
+                tasks: tasks.clone(),
+                shown: Shown::default(),
+            };
+            let runtime = tasks.handle().clone();
+            let item =
+                runtime.block_on(async { tokio::time::timeout(PATIENCE, item.spawn()).await });
+            Some(Self {
+                item: item.ok()?.ok()?,
+                runtime,
+                shown: Shown::default(),
+            })
+        }
+
+        /// Called on every frame, so it does nothing if nothing changed.
+        pub fn update(&mut self, s: &State) {
+            let now = Shown {
+                paused: s.core().is_some_and(|c| c.jobs.is_paused()),
+                widget: s.widget.options.on,
+                text: s.summary(),
+            };
+            if now == self.shown {
+                return;
+            }
+            self.shown = now.clone();
+            let item = self.item.clone();
+            let change = async move { item.update(|i| i.shown = now).await };
+            self.runtime.spawn(change);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod system {
     use super::*;
 

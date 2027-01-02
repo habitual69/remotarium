@@ -1,6 +1,7 @@
 //! A small card on the desktop: how full everything is, what runs, and the network.
 pub mod board;
 pub mod face;
+pub mod lens;
 pub mod look;
 pub mod menu;
 pub mod options;
@@ -14,6 +15,7 @@ use crate::{
 };
 use board::{Board, Doing, Facts};
 use eframe::egui::Pos2;
+use lens::Pane;
 use options::Options;
 use rt_core::{
     daemon::DaemonState,
@@ -60,6 +62,13 @@ struct Shared {
     menu: Option<[i32; 2]>,
     /// The menu had the keyboard, so losing it closes the menu.
     menu_used: bool,
+    /// The desktop that the glass shows.
+    pane: Option<Arc<Pane>>,
+    /// When somebody last looked at it, and whether that goes on.
+    pane_looked: Option<Instant>,
+    pane_busy: bool,
+    /// When it was last dragged.
+    dragged: Option<Instant>,
 }
 
 pub struct Widget {

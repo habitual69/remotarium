@@ -1,7 +1,7 @@
 //! The window: startup, the frame around every screen, and shutdown.
 use crate::{
     backend::{Core, Tasks, Update},
-    desktop::{Desktop, busy, instance::Instance, login, notify, tray::Tray},
+    desktop::{Desktop, busy, display, instance::Instance, login, notify, tray::Tray},
     dialogs::{self, Dialog},
     leaving,
     motion::{self, Moves, swap},
@@ -68,7 +68,8 @@ impl App {
         let tasks = app.state.tasks.clone();
         app.tray = Tray::new(&tasks);
         app.state.desktop = Desktop {
-            tray: app.tray.is_some(),
+            // With Wayland alone, a window can't be hidden.
+            tray: app.tray.is_some() && !display::is_limited(),
             notify: Some(notify::system(
                 !paths.portable,
                 &app.state.data,

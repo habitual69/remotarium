@@ -669,7 +669,7 @@ fn body(
         }
         Dialog::Stay => {
             title(ui, "Remotarium keeps running");
-            ui.label("Without its window, it goes on with transfers and schedules, and keeps drives and shares on. You find it near the clock. To end it, choose Quit there.");
+            ui.label("Without its window, it goes on with transfers and schedules, and keeps drives and shares on. You find its icon near the clock. To end it, choose Quit there.");
             let mut quit = false;
             let done = buttons(ui, |ui| {
                 let stay = primary_button(ui, "Close the window").clicked();

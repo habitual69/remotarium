@@ -366,10 +366,7 @@ pub fn trouble(ui: &mut Ui, s: &mut State) {
                          and drives and shares are away for a few seconds.",
                     );
                 if ui.button("Restart rclone").clicked() {
-                    s.tasks.run(async move {
-                        net.restart().await;
-                        |_: &mut State| {}
-                    });
+                    net.restart();
                 }
             });
         });

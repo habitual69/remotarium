@@ -1,6 +1,6 @@
 //! Syncs that start by themselves: what is told, and what is asked before files are lost.
 mod common;
-use common::{Real, Ui, texts, told, until};
+use common::{Real, Ui, moment, texts, told, until};
 use eframe::egui::{Key, Theme};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 use remotarium_app::{
@@ -292,7 +292,7 @@ fn shown(preview: Preview, kind: JobKind) -> Asking {
         spec: JobSpec::new(kind, disk, vec![], cloud),
         shown: preview.into(),
         warning: None,
-        at: 1_798_000_000,
+        at: moment(),
         since: Some(-1.0),
         typed: String::new(),
     }

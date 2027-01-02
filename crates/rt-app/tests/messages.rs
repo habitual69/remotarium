@@ -1,7 +1,7 @@
 //! What the app says, for a moment and behind the bell. In a file of its own, because the drawing
 //! program of Windows that tests use crashes if two of them draw at once.
 mod common;
-use common::{Fake, fake, ready, until};
+use common::{Fake, fake, moment, ready, until};
 use eframe::egui::{self, Theme};
 use egui_kittest::{SnapshotResults, kittest::Queryable};
 
@@ -29,7 +29,7 @@ fn messages_match_their_pictures() {
         s.notify(format!("Opening {film}…"));
         // The same moment in every picture.
         for (i, n) in s.recent.iter_mut().enumerate() {
-            n.at = 1_798_000_000 - 4000 * i as i64;
+            n.at = moment() - 4000 * i as i64;
         }
         h.run_steps(4);
         results.add(h.try_snapshot(format!("message_{mode}")));
