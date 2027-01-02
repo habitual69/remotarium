@@ -9,10 +9,29 @@ function look(name) {
   for (const b of all('[data-look]')) b.setAttribute('aria-pressed', b.dataset.look === name)
 }
 look(root.dataset.theme)
+// The new look spreads from the button, see "spread" in style.css. Without that, it is just there.
+function flow(from, change) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return change()
+  const at = from.getBoundingClientRect()
+  const [x, y] = [at.left + at.width / 2, at.top + at.height / 2]
+  const far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))
+  root.style.setProperty('--x', `${x}px`)
+  root.style.setProperty('--y', `${y}px`)
+  // The inner part of the circle has to get to the last corner.
+  root.style.setProperty('--reach', `${far * 1.53}px`)
+  document.startViewTransition(async () => {
+    change()
+    // Pictures of the other look may not be here yet. The page stands still only for a moment.
+    const seen = all('main img').filter(i => i.offsetParent && i.getBoundingClientRect().top < innerHeight && i.getBoundingClientRect().bottom > 0)
+    await Promise.race([Promise.allSettled(seen.map(i => i.decode())), new Promise(r => setTimeout(r, 350))])
+  })
+}
 for (const b of all('[data-look]')) {
   b.onclick = () => {
-    look(b.dataset.look)
-    try { localStorage.setItem('theme', b.dataset.look) } catch {}
+    const name = b.dataset.look
+    if (name === root.dataset.theme) return
+    try { localStorage.setItem('theme', name) } catch {}
+    flow(b, () => look(name))
   }
 }
 
