@@ -267,7 +267,7 @@ fn cover(ui: &mut Ui, s: &Arc<Session>, dim: bool, title: &str, text: &str, butt
         frame::title_bar(ui, false, |ui| {
             // The last picture has a name there.
             if !dim {
-                frame::name(ui);
+                frame::name(ui, Some(&s.name));
             }
         });
         let room = Rect::from_center_size(whole.center(), vec2(460.0, 220.0));

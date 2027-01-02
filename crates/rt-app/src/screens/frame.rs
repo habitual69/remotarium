@@ -146,16 +146,21 @@ fn buttons(ui: &mut Ui, behind: bool) {
     }
 }
 
-/// The app's name, before there is anything else to show.
-pub fn name(ui: &mut Ui) {
+/// The app's name, before there is anything else to show. `on` is the computer, if that is not
+/// the one with this window.
+pub fn name(ui: &mut Ui, on: Option<&str>) {
     let t = Tokens::of(ui);
     let rect = ui.max_rect();
     let at = Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(26.0, 26.0));
     logo(ui, at);
     let left = Align2::LEFT_CENTER;
     let at = pos2(at.right() + 12.0, rect.center().y);
-    ui.painter()
-        .text(at, left, "Remotarium", display(18.0), t.text);
+    let p = ui.painter();
+    let name = p.text(at, left, "Remotarium", display(18.0), t.text);
+    if let Some(on) = on {
+        let at = pos2(name.right() + 10.0, at.y + 1.0);
+        p.text(at, left, format!("on {on}"), regular(13.0), t.muted);
+    }
 }
 
 /// Which edge or corner of `window` is at `p`.

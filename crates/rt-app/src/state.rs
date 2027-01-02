@@ -380,7 +380,11 @@ impl State {
         self.phase = Phase::Locating;
         self.was_ready = false;
         self.engine += 1;
-        let (setting, managed) = (self.rclone_setting(), self.data.join("rclone"));
+        let (setting, mut managed) = (self.rclone_setting(), vec![self.data.join("rclone")]);
+        // The app with a window may have fetched one for the same person.
+        if self.headless && self.data != rt_core::paths::service() {
+            managed.extend(rt_core::paths::app().map(|d| d.join("rclone")));
+        }
         self.tasks.run(async move {
             // Two of them would write to the same files.
             if let Some(d) = downloads {
@@ -400,7 +404,10 @@ impl State {
                 b.version.trim_start_matches('v')
             ),
             Located::Broken(p) => format!("{} did not run as rclone.", p.display()),
-            Located::Missing => "Remotarium uses rclone to reach your storage, and could not find it on this computer.".into(),
+            Located::Missing => format!(
+                "Remotarium uses rclone to reach your storage, and could not find it on {}.",
+                self.computer().as_deref().unwrap_or("this computer")
+            ),
         });
     }
 
@@ -434,6 +441,11 @@ impl State {
             total: None,
             task,
         };
+    }
+
+    /// The name of this computer, if it is shown on another one.
+    pub fn computer(&self) -> Option<String> {
+        Some(self.far.as_ref()?.host.name().to_owned())
     }
 
     /// Everything is in our own folder: on a stick, or on a server where the service has no

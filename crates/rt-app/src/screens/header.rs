@@ -31,6 +31,10 @@ pub fn show(ui: &mut Ui, s: &mut State) {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(14.0);
             ui.label(RichText::new(title(s.screen)).font(display(24.0)));
+            if let Some(on) = s.computer() {
+                let text = RichText::new(format!("on {on}")).color(Tokens::of(ui).muted);
+                ui.add(egui::Label::new(text).truncate());
+            }
         });
     });
 }

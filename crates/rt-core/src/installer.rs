@@ -49,8 +49,8 @@ const EXE: &str = if cfg!(windows) {
     "rclone"
 };
 
-/// Looks at the chosen path, then PATH, then our own copy in `managed`.
-pub async fn locate(setting: Option<PathBuf>, managed: &Path) -> Located {
+/// Looks at the chosen path, then PATH, then our own copies in `managed`.
+pub async fn locate(setting: Option<PathBuf>, managed: &[PathBuf]) -> Located {
     if let Some(path) = setting {
         return match version(&path).await {
             Some(v) => judge(path, v),
@@ -66,7 +66,7 @@ pub async fn locate(setting: Option<PathBuf>, managed: &Path) -> Located {
             "/usr/local/bin/rclone".into(),
         ]);
     }
-    places.push(managed.join(EXE));
+    places.extend(managed.iter().map(|m| m.join(EXE)));
     for path in places {
         let Some(v) = version(&path).await else {
             continue;

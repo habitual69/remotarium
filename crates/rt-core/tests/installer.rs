@@ -146,10 +146,10 @@ async fn interrupted_download_keeps_previous_binary() {
 async fn setting_wins_over_path() {
     let d = tempfile::tempdir().unwrap();
     let bad = d.path().join("nothing-here");
-    let r = locate(Some(bad.clone()), d.path()).await;
+    let r = locate(Some(bad.clone()), &[d.path().into()]).await;
     assert_eq!(r, Located::Broken(bad));
     let real = std::env::var_os("RCLONE_BIN").unwrap_or("rclone".into());
-    let r = locate(Some(real.clone().into()), d.path()).await;
+    let r = locate(Some(real.clone().into()), &[d.path().into()]).await;
     assert!(matches!(r, Located::Found(b) if b.path == Path::new(&real)));
 }
 
@@ -194,7 +194,7 @@ async fn downloads_the_real_rclone() {
     assert!(last.into_inner() > 10_000_000);
     assert_eq!(files(d.path()), [EXE]);
     assert_eq!(
-        locate(Some(b.path.clone()), d.path()).await,
+        locate(Some(b.path.clone()), &[d.path().into()]).await,
         Located::Found(b)
     );
 }

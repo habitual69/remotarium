@@ -45,6 +45,11 @@ pub fn choose(program: &Path, user: Option<PathBuf>) -> Option<Paths> {
     })
 }
 
+/// Of the app with a window.
+pub fn app() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join("Remotarium"))
+}
+
 /// Of the program without a window, when a person starts it. Beside the app's own folder, so both
 /// can run.
 pub fn server() -> Option<PathBuf> {

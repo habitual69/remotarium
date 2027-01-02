@@ -220,7 +220,8 @@ impl App {
         CentralPanel::default().frame(background).show(ui, |ui| {
             let behind = s.is_covered();
             if setup::is_needed(s) {
-                frame::title_bar(ui, behind, frame::name);
+                let on = s.computer();
+                frame::title_bar(ui, behind, |ui| frame::name(ui, on.as_deref()));
                 return setup::show(ui, s);
             }
             shell::sidebar(ui, s);
