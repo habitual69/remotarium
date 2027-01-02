@@ -143,7 +143,7 @@ Take the file for your system from the [download page](https://habitual69.github
 - aria2 is needed only for downloads. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install aria2` or `sudo apt install aria2`.
 - mpv is needed only for films, music and HEIC photos in the preview. On Windows the app can fetch the official build; on macOS and Linux, install it with `brew install mpv` or `sudo apt install libmpv2`. HEIC photos need mpv 0.42 or newer.
 - `rclone.conf` is backed up before the first change in each session.
-- Schedules run while Remotarium is open, also when only its icon near the clock is left. On Linux there is no such icon yet, so closing the window quits.
+- Schedules run while Remotarium is open, also when only its icon near the clock is left. A Linux desktop without a place for such icons quits when you close the window.
 - For a portable copy, make a folder named `remotarium-data` next to the program. Everything is then kept there, including `rclone.conf`.
 
 ## Keyboard and mouse

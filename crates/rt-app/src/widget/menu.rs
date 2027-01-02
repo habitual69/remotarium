@@ -101,7 +101,9 @@ pub fn show(
     };
     // Text of a menu has to be easy to read above anything.
     let fill = match clear {
-        true => ink.back.gamma_multiply(0.72),
+        // Only Windows blurs what is behind it.
+        true if cfg!(windows) => ink.back.gamma_multiply(0.72),
+        true => ink.back.gamma_multiply(0.94),
         false => ink.back,
     };
     painter.rect_filled(rect, ROUND, fill);

@@ -8,6 +8,7 @@ pub mod instance;
 pub mod login;
 pub mod notify;
 pub mod tray;
+pub mod wallpaper;
 
 /// What this computer offers. Empty in tests, so they never touch the real desktop.
 #[derive(Default)]

@@ -12,11 +12,6 @@ use remotarium_app::{
     screens::frame,
 };
 use rt_core::paths;
-#[cfg(target_os = "linux")]
-use {
-    remotarium_app::{desktop::display, widget::options::Options},
-    rt_core::store::Store,
-};
 
 /// Limits the memory of the helper that reads files for the preview, and nothing else.
 #[global_allocator]
@@ -72,11 +67,7 @@ fn main() -> eframe::Result {
         options.wgpu_options.present_above_child_windows = true;
     }
     #[cfg(target_os = "linux")]
-    {
-        let store = Store::open(&paths.data.join("remotarium.db"));
-        let widget = store.is_ok_and(|s| Options::saved(&s).on);
-        display::choose(&mut options, widget);
-    }
+    remotarium_app::desktop::display::choose(&mut options);
     eframe::run_native(
         "remotarium",
         options,

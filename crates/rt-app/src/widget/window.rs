@@ -1,19 +1,29 @@
 //! The windows of the widget and of its menu.
-use super::{Action, Shared, face, lock, look::Ink, menu};
-use crate::{backend::Tasks, state::State};
+use super::{
+    Action, Shared, face,
+    lens::Pane,
+    lock,
+    look::{self, Ink},
+    menu,
+    options::Look,
+    pen,
+};
+use crate::{backend::Tasks, desktop::wallpaper, state::State};
 use eframe::egui::{
-    Context, PointerButton, Pos2, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    Context, PointerButton, Pos2, Rect, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
     WindowLevel, pos2,
 };
 use std::{
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const TITLE: &str = "Remotarium widget";
 const MENU_TITLE: &str = "Remotarium widget menu";
 /// How often to look whether light or dark text is easier to read there.
 const LOOK: Duration = Duration::from_secs(4);
+/// How often to look whether the desktop got another picture.
+const PICTURE: Duration = Duration::from_secs(10);
 
 pub fn ids() -> [ViewportId; 2] {
     [TITLE, MENU_TITLE].map(ViewportId::from_hash_of)
@@ -111,7 +121,6 @@ fn pixels(size: Vec2, scale: f32) -> [i32; 2] {
 /// Makes the window of this frame one without a background. Returns its top left corner.
 #[cfg(windows)]
 fn settle(ui: &Ui, title: &str, shared: &Mutex<Shared>, size: Vec2) -> Option<[i32; 2]> {
-    use super::{options::Look, pen};
     use crate::desktop::backdrop::{self, Level, Want};
     let window = backdrop::find(title)?;
     let scale = ui.pixels_per_point();
@@ -160,9 +169,9 @@ fn settle(ui: &Ui, title: &str, shared: &Mutex<Shared>, size: Vec2) -> Option<[i
     }
     if s.clear && s.options.look.is_clear() {
         if s.looked.is_none_or(|l| l.elapsed() >= LOOK) {
-            s.looked = Some(std::time::Instant::now());
+            s.looked = Some(Instant::now());
             if let Some(light) = window.light() {
-                s.behind = Some(super::look::is_bright(light, s.behind));
+                s.behind = Some(look::is_bright(light, s.behind));
             }
         }
         ui.ctx().request_repaint_after(LOOK);
@@ -192,6 +201,60 @@ fn drag(ui: &Ui) {
     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
 }
 
+/// The desktop behind the widget, and the part of it that is there. `None` if the system itself
+/// lets it through, or nobody knows what it is.
+fn behind(
+    ui: &Ui,
+    shared: &Arc<Mutex<Shared>>,
+    at: Option<[i32; 2]>,
+    size: Vec2,
+) -> Option<(Arc<Pane>, Rect)> {
+    let mut s = lock(shared);
+    let frosted = s.options.look == Look::Frosted;
+    // Windows has a blur of its own.
+    let wanted = s.clear && s.options.look.is_clear() && !(frosted && cfg!(windows));
+    let Some([x, y]) = at.filter(|_| wanted) else {
+        (s.pane, s.pane_looked) = (None, None);
+        return None;
+    };
+    let scale = ui.pixels_per_point();
+    let unit = if cfg!(windows) { 1.0 } else { scale };
+    let (x, y) = (x as f32 * unit, y as f32 * unit);
+    let size = size * scale;
+    let middle = [(x + size.x / 2.0) as i32, (y + size.y / 2.0) as i32];
+    let there = s.pane.clone().filter(|p| p.wallpaper.is_at(middle));
+    let wait = match there.as_ref().is_some_and(|p| p.frosted == frosted) {
+        true => PICTURE,
+        false => Duration::from_secs(1),
+    };
+    if !s.pane_busy && s.pane_looked.is_none_or(|l| l.elapsed() >= wait) {
+        (s.pane_busy, s.pane_looked) = (true, Some(Instant::now()));
+        let old = s.pane.clone();
+        let (shared, ctx) = (shared.clone(), ui.ctx().clone());
+        std::thread::spawn(move || {
+            let found = wallpaper::find(middle);
+            let same = |o: &Arc<Pane>| o.frosted == frosted && Some(&o.wallpaper) == found.as_ref();
+            let pane = match old {
+                Some(old) if same(&old) => Some(old),
+                _ => found.and_then(|w| Pane::new(&ctx, w, frosted).map(Arc::new)),
+            };
+            let mut s = lock(&shared);
+            let before = std::mem::replace(&mut s.pane, pane);
+            s.pane_busy = false;
+            drop(s);
+            ctx.request_repaint_of(ids()[0]);
+            // The frame being drawn right now may still need it.
+            std::thread::sleep(Duration::from_millis(300));
+            drop(before);
+        });
+    }
+    ui.ctx().request_repaint_after(PICTURE);
+    let pane = there?;
+    let part = pane.wallpaper.part([x, y], [size.x, size.y]);
+    s.behind = Some(look::is_bright(pane.light(part), s.behind));
+    Some((pane, part))
+}
+
 fn card(ui: &mut Ui, shared: &Arc<Mutex<Shared>>, tasks: &Tasks) {
     let (board, options, clear, app_is_dark) = {
         let mut s = lock(shared);
@@ -199,15 +262,38 @@ fn card(ui: &mut Ui, shared: &Arc<Mutex<Shared>>, tasks: &Tasks) {
         let clear = s.clear && s.options.look.is_clear();
         (s.board.clone(), s.options.clone(), clear, s.app_is_dark)
     };
-    let at = settle(ui, TITLE, shared, face::size(&board, &options));
+    let size = face::size(&board, &options);
+    let at = settle(ui, TITLE, shared, size);
     if let Some(at) = at {
-        let before = lock(shared).at.replace(at);
-        if before.is_some_and(|b| b != at) {
+        let mut s = lock(shared);
+        let before = s.at.replace(at);
+        let moved = before.is_some_and(|b| b != at);
+        if moved && s.dragged.is_some() {
+            s.dragged = Some(Instant::now());
+        }
+        drop(s);
+        if moved {
             tasks.send(move |s: &mut State| s.widget_moved(at));
         }
     }
-    let behind = lock(shared).behind;
+    let pane = behind(ui, shared, at, size);
+    let (behind, dragged) = {
+        let s = lock(shared);
+        (s.behind, s.dragged)
+    };
     let ink = Ink::of(options.look, app_is_dark, behind);
+    if let Some((pane, part)) = pane {
+        let rect = Rect::from_min_size(ui.max_rect().min, size);
+        pane.show(ui.painter(), rect, pen::ROUND, part, ink);
+        // What is behind it changes all the time, and nobody tells us.
+        match dragged.map(|d| d.elapsed()) {
+            Some(d) if d < Duration::from_secs(1) => ui.ctx().request_repaint(),
+            Some(d) if d < Duration::from_secs(20) => {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+            }
+            _ => {}
+        }
+    }
     let mut did = vec![];
     face::show(ui, &board, &options, ink, clear, &mut did);
     if ui.input(|i| i.viewport().close_requested()) {
@@ -215,7 +301,11 @@ fn card(ui: &mut Ui, shared: &Arc<Mutex<Shared>>, tasks: &Tasks) {
     }
     for action in did {
         match action {
-            Action::Drag => drag(ui),
+            Action::Drag => {
+                lock(shared).dragged = Some(Instant::now());
+                drag(ui);
+                ui.ctx().request_repaint();
+            }
             Action::Menu(p) => {
                 let scale = if cfg!(windows) {
                     ui.pixels_per_point()
@@ -264,7 +354,7 @@ impl State {
     /// Saved a little later, when it rests.
     fn widget_moved(&mut self, at: [i32; 2]) {
         self.widget.options.place = Some(at);
-        self.widget.moved = Some(std::time::Instant::now());
+        self.widget.moved = Some(Instant::now());
         self.widget.shared().looked = None;
     }
 

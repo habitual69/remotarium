@@ -44,6 +44,11 @@ impl Tasks {
         (Self { handle, tx, ctx }, rx)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
     pub fn run<F, U>(&self, work: F) -> AbortHandle
     where
         F: Future<Output = U> + Send + 'static,

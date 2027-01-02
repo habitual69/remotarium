@@ -1,24 +1,24 @@
 //! How Linux shows our windows. With Wayland no program can say where a window goes, that it stays
-//! below the others, or make it larger later. The widget needs all of that. X11 can do it, and
-//! desktops with Wayland understand that, too.
+//! below the others, hide it, or make it larger later. The widget and the icon in the top bar need
+//! all of that. X11 can do it, and desktops with Wayland understand that, too.
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static LIMITED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the widget can't be placed until the next start.
+/// Whether this desktop only has Wayland, so that the widget can't be placed.
 pub fn is_limited() -> bool {
     LIMITED.load(Ordering::Relaxed)
 }
 
 #[cfg(target_os = "linux")]
-pub fn choose(options: &mut eframe::NativeOptions, widget: bool) {
+pub fn choose(options: &mut eframe::NativeOptions) {
     use eframe::wgpu::PresentMode;
     use winit::platform::x11::EventLoopBuilderExtX11;
     let has = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !has("WAYLAND_DISPLAY") {
         return;
     }
-    if widget && std::env::var("DISPLAY").is_ok_and(|d| answers(&d)) {
+    if std::env::var("DISPLAY").is_ok_and(|d| answers(&d)) {
         options.event_loop_builder = Some(Box::new(|b| {
             b.with_x11();
         }));

@@ -154,7 +154,7 @@ fn desktop_widget(ui: &mut Ui, s: &mut State) {
     switch(ui, &mut o.on, "Show the widget");
     if o.on && crate::desktop::display::is_limited() {
         ui.add_space(4.0);
-        let text = "Start Remotarium again, so that the widget can be moved and resized.";
+        let text = "This desktop decides itself where the widget is and how large.";
         ui.label(RichText::new(text).color(Tokens::of(ui).warn));
     }
     if o.on {
