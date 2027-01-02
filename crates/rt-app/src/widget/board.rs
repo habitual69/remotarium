@@ -1,6 +1,6 @@
 //! What the widget says. Made from what the app knows, and then drawn somewhere else.
 use crate::{
-    dashboard::{Space, WRAPPERS, news, when},
+    dashboard::{Silent, Space, WRAPPERS, Why, news, when},
     format,
     state::job_title,
     traffic::Speeds,
@@ -91,6 +91,8 @@ pub struct Facts<'a> {
     pub message: Option<&'static str>,
     pub remotes: &'a [RemoteInfo],
     pub spaces: &'a [Space],
+    /// Places that do not say how full they are.
+    pub silent: &'a [Silent],
     /// The places are still being asked how full they are.
     pub asking: bool,
     pub jobs: &'a [Job],
@@ -178,8 +180,12 @@ fn row(at: Location, kind: &str, f: &Facts) -> Row {
             "Asking…".into(),
         )
     } else {
-        let text = "Doesn't say how full it is";
-        (Tone::Quiet, text.into(), "Size unknown".into())
+        let (text, brief) = match f.silent.iter().find(|s| mine(&s.at)).map(|s| &s.why) {
+            Some(Why::Mute) => ("Open Remotarium to count its files", "Not counted yet"),
+            Some(Why::SignIn) => ("Open Remotarium to sign in again", "Sign in again"),
+            _ => ("Doesn't say how full it is", "Size unknown"),
+        };
+        (Tone::Quiet, text.into(), brief.into())
     };
     let mut note = vec![];
     if let Some((used, total)) = used.zip(space.and_then(|s| s.total)) {
@@ -421,6 +427,7 @@ mod tests {
                 message: None,
                 remotes: &self.remotes,
                 spaces: &self.spaces,
+                silent: &[],
                 asking: self.asking,
                 jobs: &self.jobs,
                 tasks: &self.tasks,

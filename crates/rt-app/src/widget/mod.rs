@@ -148,6 +148,7 @@ impl State {
             message,
             remotes: &self.places.remotes,
             spaces: &self.dashboard.spaces,
+            silent: &self.dashboard.silent,
             asking: self.dashboard.asking,
             jobs: &jobs,
             tasks: &self.saved,
