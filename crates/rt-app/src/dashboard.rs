@@ -1,7 +1,7 @@
 //! What the dashboard shows. Every number comes from the app's own records or from rclone.
 use crate::{
     format,
-    state::{State, job_title},
+    state::{Screen, State, job_title, sentence},
     widgets::job_row,
 };
 use jiff::{
@@ -9,6 +9,7 @@ use jiff::{
     civil::{Date, Time},
 };
 use rt_core::{
+    advice::advice,
     daemon::DaemonState,
     jobs::{Job, JobState},
     location::Location,
@@ -76,8 +77,12 @@ pub struct Dashboard {
     /// Show free instead of used space.
     pub free: bool,
     pub spaces: Vec<Space>,
-    /// How many places can't say how full they are.
-    pub unknown: usize,
+    /// Places that gave no answer.
+    pub silent: Vec<Silent>,
+    /// How many bytes were counted in places that can't say it, and when. By the name of rclone.
+    pub counted: BTreeMap<String, (i64, i64)>,
+    /// They are being counted now.
+    pub counting: Vec<Location>,
     asked: Option<Instant>,
     pub asking: bool,
     /// Something changed while they were asked.
@@ -94,6 +99,35 @@ pub struct Space {
     pub at: Location,
     pub used: i64,
     pub total: Option<i64>,
+}
+
+/// Why a place does not say how full it is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Why {
+    /// Its service has no such answer. What is in there can be counted.
+    Mute,
+    /// The sign-in is no longer valid.
+    SignIn,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Silent {
+    pub at: Location,
+    pub why: Why,
+}
+
+impl Why {
+    fn of(raw: &str) -> Self {
+        if raw.contains("doesn't support about") {
+            return Self::Mute;
+        }
+        match advice(raw) {
+            Some(a) if a.contains("sign in again") => Self::SignIn,
+            Some(a) => Self::Failed(a.to_owned()),
+            None => Self::Failed(sentence(raw)),
+        }
+    }
 }
 
 impl Space {
@@ -344,6 +378,7 @@ pub(crate) const WRAPPERS: [&str; 9] = [
     "alias", "cache", "chunker", "combine", "compress", "crypt", "hasher", "union", "memory",
 ];
 const VIEW_KEY: &str = "dashboard_view";
+const COUNTED_KEY: &str = "counted_space";
 
 impl Dashboard {
     /// As it was left.
@@ -355,11 +390,44 @@ impl Dashboard {
         let shows = [Show::Both, Show::Received, Show::Sent, Show::Copies];
         let range = next().and_then(|i| ranges.get(i).copied());
         let show = next().and_then(|i| shows.get(i).copied());
+        let counted = store.setting(COUNTED_KEY).ok().flatten();
+        let counted = counted.and_then(|t| serde_json::from_str(&t).ok());
         Self {
             range: range.unwrap_or_default(),
             show: show.unwrap_or_default(),
+            counted: counted.unwrap_or_default(),
             ..Self::default()
         }
+    }
+}
+
+impl Dashboard {
+    /// Fills in what was counted, for places that can't say it.
+    fn use_counted(&mut self) {
+        let Self {
+            spaces,
+            silent,
+            counted,
+            ..
+        } = self;
+        for space in spaces.iter_mut().filter(|s| s.total.is_none()) {
+            if let Some((bytes, _)) = counted.get(&space.at.fs) {
+                space.used = *bytes;
+            }
+        }
+        silent.retain(|one| {
+            let known = counted.get(&one.at.fs).filter(|_| one.why == Why::Mute);
+            if let Some((used, _)) = known {
+                spaces.push(Space {
+                    at: one.at.clone(),
+                    used: *used,
+                    total: None,
+                });
+            }
+            known.is_none()
+        });
+        // So that those in the ring of free space are the first ones of the other ring.
+        spaces.sort_by_key(|space| space.total.is_none());
     }
 }
 
@@ -462,14 +530,25 @@ impl State {
                     tokio::spawn(async move {
                         let _turn = few.acquire().await;
                         let about = tokio::time::timeout(Duration::from_secs(20), files.about(&at));
-                        let about = about.await.ok()?.ok()?;
-                        Space::new(at, about)
+                        let why = match about.await {
+                            Ok(Ok(about)) => match Space::new(at.clone(), about) {
+                                Some(space) => return Ok(space),
+                                None => Why::Mute,
+                            },
+                            Ok(Err(e)) => Why::of(&e.to_string()),
+                            Err(_) => Why::Failed("It did not answer in time.".into()),
+                        };
+                        Err(Silent { at, why })
                     })
                 })
                 .collect();
-            let mut found = vec![];
+            let (mut found, mut silent) = (vec![], vec![]);
             for one in asked {
-                found.push(one.await.ok().flatten());
+                match one.await {
+                    Ok(Ok(space)) => found.push(space),
+                    Ok(Err(one)) => silent.push(one),
+                    Err(_) => {}
+                }
             }
             move |s: &mut Self| {
                 s.dashboard.asking = false;
@@ -478,14 +557,56 @@ impl State {
                 }
                 let again = std::mem::take(&mut s.dashboard.ask_again);
                 s.dashboard.asked = (!again).then(Instant::now);
-                s.dashboard.unknown = found.iter().filter(|f| f.is_none()).count();
-                s.dashboard.spaces = found.into_iter().flatten().collect();
-                // So that those in the ring of free space are the first ones of the other ring.
-                s.dashboard
-                    .spaces
-                    .sort_by_key(|space| space.total.is_none());
+                // What a place says itself is better than what was counted once.
+                let says = |fs: &String| found.iter().any(|f| f.at.fs == *fs);
+                s.dashboard.counted.retain(|fs, _| !says(fs));
+                (s.dashboard.spaces, s.dashboard.silent) = (found, silent);
+                s.dashboard.use_counted();
             }
         });
+    }
+
+    /// Looks at every file there. Only when somebody wants it: it can take long, and some
+    /// services charge for long lists.
+    pub fn count_space(&mut self, at: Location) {
+        let Some(files) = self.core().map(|c| c.files.clone()) else {
+            return;
+        };
+        if self.dashboard.counting.contains(&at) {
+            return;
+        }
+        self.dashboard.counting.push(at.clone());
+        let engine = self.engine;
+        self.tasks.run(async move {
+            let size = files.size(&at).await;
+            move |s: &mut Self| {
+                s.dashboard.counting.retain(|c| *c != at);
+                if s.engine != engine {
+                    return;
+                }
+                let bytes = match size {
+                    Ok(size) => size.bytes,
+                    Err(e) => {
+                        let why = e.to_string();
+                        let why = advice(&why).map_or_else(|| sentence(&why), str::to_owned);
+                        let name = at.root_name();
+                        return s.complain(format!("{name} could not be counted. {why}"));
+                    }
+                };
+                let now = s.now().timestamp().as_second();
+                s.dashboard.counted.insert(at.fs.clone(), (bytes, now));
+                s.dashboard.use_counted();
+                let text = serde_json::to_string(&s.dashboard.counted).expect("plain numbers");
+                if let Err(e) = s.store.set_setting(COUNTED_KEY, Some(&text)) {
+                    s.complain(e.to_string());
+                }
+            }
+        });
+    }
+
+    pub fn sign_in_again(&mut self, at: &Location) {
+        self.screen = Screen::Remotes;
+        self.edit_remote(at.root_name().to_owned());
     }
     /// After the remotes changed, or when the network is there again.
     pub fn forget_space(&mut self) {
