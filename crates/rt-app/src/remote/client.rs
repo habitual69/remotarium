@@ -40,6 +40,9 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
+/// The keys of other computers, in the order that they were opened in. The last one is first.
+const RECENT_KEY: &str = "recent_servers";
+
 /// How long after a click something may open. rclone needs a moment for a sign-in.
 const ASKED: Duration = Duration::from_secs(30);
 
@@ -184,6 +187,9 @@ impl Session {
     pub fn pictures(&self) -> u64 {
         self.lock().pictures
     }
+    pub fn is_connected(&self) -> bool {
+        self.lock().link.is_some()
+    }
     pub fn plays(&self) -> bool {
         self.lock().film.is_some()
     }
@@ -221,6 +227,7 @@ pub struct Links {
     /// The one that is in the window now, instead of this computer. Others stay connected.
     pub shown: Option<u64>,
     pub(super) lent: Lent,
+    recent: Option<Vec<String>>,
     /// What clicks on messages of others mean there.
     answers: Vec<(u64, Answer)>,
     facts: Facts,
@@ -330,6 +337,39 @@ impl State {
         }
     }
 
+    /// Other computers, and whether each is connected now. The one that was open last is first.
+    pub fn recent_servers(&mut self) -> Vec<(Peer, bool)> {
+        if self.links.recent.is_none() {
+            // Reads who is known, too. This is asked for with every picture.
+            self.servers_to_send_to();
+            let saved = self.store.setting(RECENT_KEY).ok().flatten();
+            let saved = saved.and_then(|s| serde_json::from_str(&s).ok());
+            self.links.recent = Some(saved.unwrap_or_default());
+        }
+        let order = self.links.recent.as_deref().unwrap_or_default();
+        let mut all = self.links.known();
+        all.sort_by_key(|p| {
+            let at = order.iter().position(|k| *k == p.key);
+            (at.unwrap_or(usize::MAX), std::cmp::Reverse(p.since))
+        });
+        let on = |p: &Peer| {
+            let mut open = self.links.open.iter();
+            open.any(|s| s.key == p.key && s.is_connected())
+        };
+        all.iter().map(|p| (p.clone(), on(p))).collect()
+    }
+
+    fn note_recent(&mut self, key: &str) {
+        let mut all: Vec<String> = self.recent_servers().into_iter().map(|p| p.0.key).collect();
+        all.retain(|k| k != key);
+        all.insert(0, key.to_owned());
+        let text = serde_json::to_string(&all).expect("only plain values");
+        self.links.recent = Some(all);
+        if let Err(e) = self.store.set_setting(RECENT_KEY, Some(&text)) {
+            self.complain(e.to_string());
+        }
+    }
+
     /// Those that this app is paired with, for a choice among them.
     pub(crate) fn servers_to_send_to(&mut self) -> Vec<Peer> {
         // Without any, this app needs no identity yet.
@@ -351,6 +391,7 @@ impl State {
     }
 
     fn open_session(&mut self, peer: Peer, link: Option<Link>) {
+        self.note_recent(&peer.key);
         if let Some(s) = self.links.open.iter().find(|s| s.key == peer.key) {
             self.links.shown = Some(s.id);
             // It would be kept, and later take the window away from another device.

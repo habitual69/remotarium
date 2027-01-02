@@ -36,6 +36,10 @@ const NARROW: f32 = 66.0;
 const WIDE: f32 = 204.0;
 /// One entry of the sidebar.
 const STEP: f32 = 44.0;
+/// An entry may be this small, so that other computers have room in a low window.
+const LEAST: f32 = 34.0;
+/// Other computers in the sidebar. The rest is in the menu with the remotes.
+const COMPUTERS: usize = 3;
 
 /// From 0 to 1 while the sidebar opens.
 fn opened(ctx: &egui::Context, s: &State) -> f32 {
@@ -54,6 +58,7 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
     let mounted = mounts.iter().filter(|m| m.state.is_on()).count();
     let news = s.newer_rclone.is_some() || s.newer_app.is_some();
     let open = opened(ui.ctx(), s);
+    let others = s.recent_servers();
     Panel::left("sidebar")
         .exact_size(sidebar_width(ui.ctx(), s))
         .resizable(false)
@@ -100,7 +105,14 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             let quit = row(rect.bottom() - 50.0, STEP);
             // Right below the button, which is next to the logo in a wide sidebar.
             let first = rect.top() + lerp(94.0..=58.0, open);
-            let step = ((quit.top() - first) / NAV.len() as f32).min(STEP);
+            let nav = NAV.len() as f32;
+            let room = ((quit.top() - 9.0 - first - nav * LEAST) / STEP).max(0.0) as usize;
+            let others = &others[..others.len().min(COMPUTERS).min(room)];
+            let end = match others.len() {
+                0 => quit.top(),
+                n => quit.top() - 9.0 - n as f32 * STEP,
+            };
+            let step = ((end - first) / nav).min(STEP);
             let mut badges = vec![];
             for (i, (screen, glyph, label)) in NAV.into_iter().enumerate() {
                 let count = match screen {
@@ -145,6 +157,31 @@ pub fn sidebar(ui: &mut Ui, s: &mut State) {
             }
             for (item, note) in badges {
                 badge(ui, item, note, open);
+            }
+            if !others.is_empty() {
+                let across = rect.left() + 16.0..=rect.right() - 16.0;
+                ui.painter().hline(across, end + 1.0, (1.0, t.line));
+            }
+            for (i, (peer, on)) in others.iter().enumerate() {
+                let item = row(end + 5.0 + i as f32 * STEP, STEP);
+                let r = ui.interact(item, Id::unique(("computer", &peer.key)), Sense::click());
+                let state = if *on { "connected" } else { "not connected" };
+                let label = format!("Open {}, {state}", peer.name);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                let mut name = peer.name.clone();
+                if name.chars().count() > 17 {
+                    name = name.chars().take(16).chain(['…']).collect();
+                }
+                entry(ui, &r, (icon::DESKTOP, &name), open);
+                if *on {
+                    let back = item.shrink(3.0);
+                    let middle = back.left_center() + vec2(back.width().min(38.0) / 2.0, 0.0);
+                    let at = middle + vec2(9.0, 8.0);
+                    ui.painter().circle(at, 4.5, t.good, (2.0, t.panel));
+                }
+                if r.on_hover_text(label).clicked() {
+                    s.connect_to(&peer.key);
+                }
             }
             let back = s.visitor().map(|v| format!("Back to {}", v.link.peer.name));
             let label = back.as_deref().unwrap_or("Quit Remotarium");

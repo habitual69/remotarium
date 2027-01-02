@@ -143,7 +143,7 @@ fn workspace(ui: &mut Ui, s: &mut State) {
         // One without a window leads nowhere else.
         if !s.is_headless() {
             ui.separator();
-            for p in s.servers_to_send_to() {
+            for (p, _) in s.recent_servers() {
                 if ui
                     .button(format!("{}  {}", icon::DESKTOP, p.name))
                     .clicked()
