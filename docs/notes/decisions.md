@@ -346,6 +346,9 @@ Postponed:
 - QUIC and not WebRTC: at home both take the same direct way, and WebRTC needs a meeting server for anything else — cost if wrong: `link/` is the only place that knows how data travels
 - it answers private addresses only — cost if wrong: people without a VPN can't use it on the way
 - everything is kept on the server, and a device keeps only the server's name, address and key, so nothing is set up twice — cost if wrong: none
+- it is shown in the window of the app instead of in one of its own, and stays connected after going back, so files on their way arrive — cost if wrong: two computers can't be seen side by side
+- the drives of the person's computer are served by rclone (SFTP, this computer only, with a password) and led through the connection to a port on the server, where they are an ordinary remote. So copies, syncs and schedules need nothing new — cost if wrong: `remote/drives.rs`
+- only the person at the computer can allow that, in a dialog that the server can't draw or click, and the server can only ask after a click — cost if wrong: a server could read a whole computer
 - one device sees it at a time, and the newest wins — cost if wrong: two windows would need two states of the interface
 - passwords are in a file that only the service can read, because servers have no store for them — cost if wrong: an administrator there can read them, who could anyway
 - on Linux the unit has no `NoNewPrivileges`, because mounting needs `fusermount3`, which becomes root for a moment — cost if wrong: one line
